@@ -9,6 +9,15 @@ desktop.ini
 # ── 出图临时目录（Edge headless 的独立 user-data-dir）──
 .shot-tmp/
 外观稿/.shot-tmp/
+外观稿/_edge_t3/
+
+# ── 出图脚本与截图产物：默认不入库，只保留已定稿对比图 ──
+外观稿/_shots*.sh
+外观稿/*.png
+!外观稿/chk-*.png
+!外观稿/settle-*.png
+外观稿$1.png
+外观稿$n.png
 
 # ── 签名与密钥：绝不入库（§二十一 规则 6 / M0 收尾要求）──
 key.properties
