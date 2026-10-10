@@ -1,0 +1,24 @@
+# ── 系统与编辑器 ──────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+.idea/
+.vscode/
+
+# ── 出图临时目录（Edge headless 的独立 user-data-dir）──
+.shot-tmp/
+外观稿/.shot-tmp/
+
+# ── 签名与密钥：绝不入库（§二十一 规则 6 / M0 收尾要求）──
+key.properties
+*.jks
+*.keystore
+*.pem
+*.env
+local.properties
+
+# ── 竞品参考图：仅本机留存，不入库（避免 TimeFinder 视觉外流）──
+外观稿/ref-截图原稿.png
+
+# ── Flutter/Gradle 产物由 calendar_app/.gitignore 与 android/.gitignore 负责 ──
