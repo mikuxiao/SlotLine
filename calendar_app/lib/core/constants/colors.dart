@@ -1,7 +1,5 @@
 import 'package:flutter/material.dart';
 
-import 'app_constants.dart';
-
 /// 颜色 token 唯一来源（§9.1）。亮／暗严格取两列，外观稿自造的 `#181D23`／`#101317` 一类不采（D45①）。
 class AppColors {
   const AppColors._();
@@ -46,6 +44,18 @@ class AppColors {
     Color(0xFF34495E), // 深蓝灰
   ];
 
+  /// 同上，ARGB int 形式（Event.color 存这个）
+  static const eventPaletteArgb = <int>[
+    0xFF4A90D9,
+    0xFF50C878,
+    0xFFF5A623,
+    0xFFE74C3C,
+    0xFF9B59B6,
+    0xFF1ABC9C,
+    0xFFE67E22,
+    0xFF34495E,
+  ];
+
   /// 暗色记录块底＝同色相压暗档（D42）；与白字实测 4.62–5.78:1。
   static const darkBlockFills = <int, Color>{
     0xFF4A90D9: Color(0xFF2278BF), // 4.66
@@ -65,31 +75,4 @@ class AppColors {
     final hsl = HSLColor.fromColor(c);
     return hsl.withLightness(hsl.lightness.clamp(0.0, 0.52)).toColor();
   }
-}
-
-/// 记录块两套配方（D42／§9.3）。图标默认不画（D46）。
-class EventBlockStyle {
-  const EventBlockStyle._();
-
-  /// 亮：底＝色 16% 混白；暗：底＝压暗档实色。
-  static Color fill(Color base, {required bool dark}) => dark
-      ? AppColors.darkFillFor(base)
-      : Color.lerp(Colors.white, base, .16)!;
-
-  /// 亮：1px 色 34% 环；暗：不画环。
-  static Color? ring(Color base, {required bool dark}) =>
-      dark ? null : Color.lerp(Colors.white, base, .34);
-
-  /// 亮：3dp 本色实条；暗：3dp white .6。
-  static Color stripe(Color base, {required bool dark}) => dark
-      ? Colors.white.withValues(alpha: AppConstants.blockDarkStripeAlpha)
-      : base;
-
-  /// 块内标题：亮＝#1A1A1A，暗＝纯白（onPrimary）
-  static Color titleColor(Color base, {required bool dark}) =>
-      dark ? AppColors.onPrimary : AppColors.textPrimary;
-
-  /// 块内小字：亮＝#4F5863，暗＝纯白
-  static Color metaColor(Color base, {required bool dark}) =>
-      dark ? AppColors.onPrimary : AppColors.eventTimeText;
 }

@@ -46,9 +46,9 @@ class TimeUtils {
   static String durationLabel(Duration d) {
     final h = d.inHours;
     final m = d.inMinutes % 60;
-    if (h == 0) return '${m}分钟';
-    if (m == 0) return '${h}小时';
-    return '${h}小时$m分';
+    if (h == 0) return '$m分钟';
+    if (m == 0) return '$h小时';
+    return '$h小时$m分';
   }
 
   /// `HH:mm`

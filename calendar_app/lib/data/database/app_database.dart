@@ -8,18 +8,7 @@ import 'tables.dart';
 
 part 'app_database.g.dart';
 
-@DriftDatabase(
-  tables: <Type>[Events],
-  indexes: <Index>[
-    // 查询模式固定 start_time < dayEnd AND end_time > dayStart（§5.3）
-    Index(
-      name: 'idx_events_range',
-      createStatement: Text(
-        'CREATE INDEX idx_events_range ON events(start_time, end_time);',
-      ),
-    ),
-  ],
-)
+@DriftDatabase(tables: <Type>[Events])
 class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 

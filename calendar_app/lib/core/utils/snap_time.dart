@@ -31,5 +31,5 @@ Duration deltaToDuration(double deltaY, double hourHeight) =>
 
 /// 开始时间不越 24:00：钳到「当天最后一格 − 最小时长」
 DateTime dayStartLimit(DateTime day) => DateTime(day.year, day.month, day.day)
-    .add(const Duration(days: 1)) -
-    const Duration(minutes: AppConstants.minEventMinutes);
+    .add(const Duration(days: 1))
+    .subtract(const Duration(minutes: AppConstants.minEventMinutes));

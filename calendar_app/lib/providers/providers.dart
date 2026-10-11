@@ -1,0 +1,119 @@
+import 'dart:async';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../data/database/app_database.dart';
+import '../data/models/event_model.dart';
+import '../data/repositories/event_repository.dart';
+import '../data/repositories/event_repository_impl.dart';
+import 'settings_provider.dart';
+
+/// 全局常驻：SharedPreferences（main 同步预加载后 override，§7.2）
+final sharedPreferencesProvider = Provider<SharedPreferences>(
+    (ref) => throw UnimplementedError('main 里必须 override'));
+
+/// 组合根；测试/预览用 override 换内存库
+final appDatabaseProvider = Provider<AppDatabase>((ref) {
+  final db = AppDatabase.open();
+  ref.onDispose(db.close);
+  return db;
+});
+
+final eventRepositoryProvider = Provider<EventRepository>((ref) {
+  final db = ref.watch(appDatabaseProvider);
+  final settings = ref.watch(settingsProvider);
+  return DriftEventRepository(db, settings: settings);
+});
+
+/// 撤销动作（§7.2）：撤销＝恢复 before 再写一次库
+class UndoAction {
+  const UndoAction({required this.before, this.after});
+
+  final Event before;
+  final Event? after;
+}
+
+class UndoStackNotifier extends Notifier<List<UndoAction>> {
+  static const _limit = 20;
+
+  @override
+  List<UndoAction> build() => const <UndoAction>[];
+
+  void push(UndoAction action) {
+    state = <UndoAction>[...state, action]
+        .skip(state.length + 1 > _limit ? 1 : 0)
+        .toList(growable: false);
+  }
+
+  UndoAction? peekLast() => state.isEmpty ? null : state.last;
+
+  /// 弹出并返回，供撤销按钮用
+  UndoAction? popLast() {
+    if (state.isEmpty) return null;
+    final action = state.last;
+    state = state.sublist(0, state.length - 1);
+    return action;
+  }
+
+  void clear() => state = const <UndoAction>[];
+}
+
+final undoStackProvider =
+    NotifierProvider<UndoStackNotifier, List<UndoAction>>(
+        UndoStackNotifier.new);
+
+/// 撤销一步：写回 before
+Future<Event?> performUndo(Ref ref) async {
+  final action = ref.read(undoStackProvider.notifier).popLast();
+  if (action == null) return null;
+  await ref.read(eventRepositoryProvider).restore(action.before);
+  return action.before;
+}
+
+/// UI 单向事件总线（§7.2）
+sealed class UiEvent {
+  const UiEvent();
+}
+
+class ShowSnackEvent extends UiEvent {
+  const ShowSnackEvent({required this.message, this.canUndo = false});
+
+  final String message;
+  final bool canUndo;
+}
+
+class UiEventBus {
+  final _controller = StreamController<UiEvent>.broadcast();
+
+  Stream<UiEvent> get stream => _controller.stream;
+
+  void emit(UiEvent event) => _controller.add(event);
+
+  void dispose() => _controller.close();
+}
+
+final uiEventBusProvider = Provider<UiEventBus>((ref) {
+  final bus = UiEventBus();
+  ref.onDispose(bus.dispose);
+  return bus;
+});
+
+final uiEventsProvider = StreamProvider<UiEvent>(
+    (ref) => ref.watch(uiEventBusProvider).stream);
+
+/// 每分钟一个心跳，供当前时间线与药丸刷新（§6.3 CurrentTimeIndicator）
+final currentTimeProvider =
+    NotifierProvider<CurrentTimeNotifier, DateTime>(CurrentTimeNotifier.new);
+
+class CurrentTimeNotifier extends Notifier<DateTime> {
+  @override
+  DateTime build() {
+    final timer = Timer.periodic(
+      const Duration(minutes: 1),
+      (_) => state = DateTime.now(),
+    );
+    ref.onDispose(timer.cancel);
+    return DateTime.now();
+  }
+}

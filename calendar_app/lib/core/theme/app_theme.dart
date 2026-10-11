@@ -237,7 +237,6 @@ class AppTheme {
           error: AppColors.danger,
           surface: AppColors.surface,
           onSurface: AppColors.textPrimary,
-          background: AppColors.background,
         ),
         scaffold: AppColors.background,
       );
@@ -251,7 +250,6 @@ class AppTheme {
           error: AppColors.dangerDarkTheme,
           surface: AppColors.surfaceDarkTheme,
           onSurface: AppColors.textPrimaryDarkTheme,
-          background: AppColors.backgroundDarkTheme,
         ),
         scaffold: AppColors.backgroundDarkTheme,
       );
@@ -283,16 +281,15 @@ class AppTheme {
         isDark ? TimelineTokens.dark : TimelineTokens.light,
       ],
       inputDecorationTheme: InputDecorationTheme(
-        // §9.3：surface 95% 底、圆角 8、无边框、isDense、光标 primary
+        // §9.3：surface 95% 底、圆角 8、无边框、isDense；光标默认取 colorScheme.primary
         filled: true,
         fillColor: Color.alphaBlend(
-            scheme.surface.withValues(alpha: .95), scheme.background),
+            scheme.surface.withValues(alpha: .95), scaffold),
         contentPadding:
             const EdgeInsets.symmetric(horizontal: AppConstants.sm, vertical: 6),
         border: InputBorder.none,
         enabledBorder: InputBorder.none,
         focusedBorder: InputBorder.none,
-        cursorColor: scheme.primary,
         isDense: true,
         helperStyle: const TextStyle(fontSize: 11),
       ),

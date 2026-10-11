@@ -7,6 +7,7 @@ class AppConstants {
   static const longPressDragDuration = Duration(milliseconds: 200); // D8
   static const crossDayHoverDuration = Duration(milliseconds: 300); // D12
   static const snapSettleDuration = Duration(milliseconds: 150); // §8.5
+  static const weekSnapDuration = Duration(milliseconds: 220); // D47 周条吸附到中心格
   static const undoSnackbarDuration = Duration(seconds: 3); // §7.2
   static const backToNowSettleDelay = Duration(milliseconds: 150); // D40 滚停判定
   static const backToNowFadeIn = Duration(milliseconds: 120);
@@ -17,22 +18,44 @@ class AppConstants {
   static const minutesPerDay = 1440;
   static const defaultDurationMinutes = 30; // D7
 
+  /// 创建的标准时长档（半小时／1 小时），默认取第一档
+  static const durationOptionsMinutes = <int>[30, 60];
+
   // 密度（§11.1：hourHeight = baseHourHeight × zoomLevel）
   static const baseHourHeight = 60.0;
   static const minZoom = 0.5;
   static const maxZoom = 2.5;
   static const defaultZoom = 1.17; // ≈70dp/时（D39→D44）
   static const denseZoom = 0.38; // ≈23dp/时，整日铺满
+  static const minHeightPerMinute = denseZoom * baseHourHeight / 60; // 库缩放下限
   static const offScrollHoursBeforeNow = 2; // 打开时滚到「当前时刻 − 2h」
 
   // 吸附
   static const fixedSnapMinutes = 30; // D29 出厂默认
   static const snapGranularityOptions = <int>[5, 10, 15, 30];
 
+  // 整体 UI 缩放（系统字体调大＝整棵界面等比变大，App 外壳一处生效）
+  static const uiScaleRefFontSize = 14.0; // 线性缩放参照字号＝记录块标题 14sp
+  static const uiScaleMin = 0.9;
+  static const uiScaleMax = 1.8; // 手机实测 font_scale＝1.6
+
   // 布局尺寸（§9.2）
   static const timeAxisWidth = 52.0; // Q31 收口
-  static const weekStripHeight = 62.0;
+  static const weekStripHeight = 62.0; // D43＝居中「10月」行＋周条＋1dp 下分隔线
+  static const weekMonthTopPad = 3.0;
+  static const weekMonthBottomPad = 0.0;
   static const weekCellWidth = 52.0;
+  static const weekCellPadding = 2.0; // 格内左右内边距
+  static const weekCellVPadding = 3.0; // 格内上下内边距（行高已含月份行，余量紧）
+  static const densityBarWidth = 16.0; // D45③ 记录密度条
+  static const densityBarHeight = 3.0;
+  static const densityBarRadius = 2.0;
+  static const densityBarGap = 3.0; // 日号与密度条间距
+  static const todayDotSize = 4.0; // D45③ 今日红点
+  static const todayDotOffset = 8.0; // 红点距日号中心（CSS: calc(50% + 8px)）
+  static const todayDotTop = 3.0;
+  static const todayDotRing = 1.5; // 选中格底是主色，红点要描边才压得住
+  static const weekEdgeFadeWidth = 24.0;
   static const bottomNavHeight = 60.0;
   static const bottomNavItemWidth = 82.0;
   static const edgeHotZone = 12.0; // D9
@@ -43,16 +66,25 @@ class AppConstants {
 
   // 记录块（D42）
   static const blockRadius = 8.0;
+  static const blockRadiusTiny = 6.0; // 17–26.5dp 单行档
+  static const blockRadiusSliver = 4.0; // <17dp 色条
   static const blockStripeWidth = 3.0;
   static const blockRingWidth = 1.0;
   static const blockLightFill = 0.16; // 亮色底＝色 16% 混白
+  static const blockSliverFill = 0.55; // 亮色色条底＝色 55% 混白
   static const blockLightRing = 0.34; // 亮色环＝色 34% 混白
   static const blockDarkStripeAlpha = 0.6; // 暗色左条＝white .6
+  static const blockPaddingHorizontal = 8.0;
+  static const blockPaddingVertical = 4.0;
+  static const blockPaddingVerticalTiny = 1.0; // 单行档上下各 1dp
+  static const blockTextGap = 6.0; // 标题与时长同行间距
+  static const blockGap = 2.0;
 
-  // 短块降级阈值（D41/D42，§9.2）
-  static const blockFullHeight = 41.5; // ≥ 全信息（标题＋时长／起止两行）
-  static const blockRangeHeight = 26.5; // ≥ 标题＋时长
-  static const blockTitleOnlyHeight = 17.0; // ≥ 12sp 标题单行
+  // 短块降级阈值（D41/D42，§9.2；备案5 实算：14sp 单行 18.2＋8＝26.2，
+  // 再加起止行 15＝41.2，12sp 单行 15.6＋2＝17.6）
+  static const blockFullHeight = 41.5; // ≥ 标题＋时长同行 ＋ 起止行
+  static const blockRangeHeight = 26.5; // ≥ 标题＋时长同行（14sp）
+  static const blockTitleOnlyHeight = 17.0; // ≥ 12sp 标题单行，再低＝色条不写字
   static const blockThinHeight = 7.0; // < 细条
 
   // 碎片色带（D41，算法 §11.4b）
@@ -65,6 +97,22 @@ class AppConstants {
 
   // 热区不渲染阈值（§十：块高 < 3×12dp 不给拉伸热区）
   static const resizeHandleMinHeight = 36.0;
+
+  // 当前时间线（§9.3）
+  static const nowTriangleSize = 7.0;
+  static const nowCapsuleLeft = 9.0; // 胶囊在刻度列内的左边距
+  static const nowCapsuleHeight = 16.0;
+
+  // 内联输入（§8.1，M2／T8）
+  static const inlineHandleHeight = 10.0; // 库的上下拉伸热区，只留手势不画皮
+  static const inlineBarGap = 8.0; // 输入工具条与导航／键盘的间距
+
+  // BackToNow 双态药丸（D40／§9.2）
+  static const backToNowHeight = 34.0;
+  static const backToNowRight = 14.0;
+  static const backToNowBottom = 78.0; // ＝导航 60 ＋ 8
+  static const backToNowHitPadding = 6.0; // 命中区外扩
+  static const backToNowNowGap = 0.33; // 回现在后，时间线落在视口上 1/3
 
   // 间距简写（同 AppSpace，供常量表内引用）
   static const xs = 4.0;
