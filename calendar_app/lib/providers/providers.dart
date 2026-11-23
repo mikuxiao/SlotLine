@@ -11,7 +11,8 @@ import 'settings_provider.dart';
 
 /// 全局常驻：SharedPreferences（main 同步预加载后 override，§7.2）
 final sharedPreferencesProvider = Provider<SharedPreferences>(
-    (ref) => throw UnimplementedError('main 里必须 override'));
+  (ref) => throw UnimplementedError('main 里必须 override'),
+);
 
 /// 组合根；测试/预览用 override 换内存库
 final appDatabaseProvider = Provider<AppDatabase>((ref) {
@@ -41,9 +42,10 @@ class UndoStackNotifier extends Notifier<List<UndoAction>> {
   List<UndoAction> build() => const <UndoAction>[];
 
   void push(UndoAction action) {
-    state = <UndoAction>[...state, action]
-        .skip(state.length + 1 > _limit ? 1 : 0)
-        .toList(growable: false);
+    state = <UndoAction>[
+      ...state,
+      action,
+    ].skip(state.length + 1 > _limit ? 1 : 0).toList(growable: false);
   }
 
   UndoAction? peekLast() => state.isEmpty ? null : state.last;
@@ -59,12 +61,12 @@ class UndoStackNotifier extends Notifier<List<UndoAction>> {
   void clear() => state = const <UndoAction>[];
 }
 
-final undoStackProvider =
-    NotifierProvider<UndoStackNotifier, List<UndoAction>>(
-        UndoStackNotifier.new);
+final undoStackProvider = NotifierProvider<UndoStackNotifier, List<UndoAction>>(
+  UndoStackNotifier.new,
+);
 
-/// 撤销一步：写回 before
-Future<Event?> performUndo(Ref ref) async {
+/// 撤销一步：写回 before。只由 UI 触发（Snackbar 的撤销按钮），故收 WidgetRef。
+Future<Event?> performUndo(WidgetRef ref) async {
   final action = ref.read(undoStackProvider.notifier).popLast();
   if (action == null) return null;
   await ref.read(eventRepositoryProvider).restore(action.before);
@@ -100,11 +102,13 @@ final uiEventBusProvider = Provider<UiEventBus>((ref) {
 });
 
 final uiEventsProvider = StreamProvider<UiEvent>(
-    (ref) => ref.watch(uiEventBusProvider).stream);
+  (ref) => ref.watch(uiEventBusProvider).stream,
+);
 
 /// 每分钟一个心跳，供当前时间线与药丸刷新（§6.3 CurrentTimeIndicator）
-final currentTimeProvider =
-    NotifierProvider<CurrentTimeNotifier, DateTime>(CurrentTimeNotifier.new);
+final currentTimeProvider = NotifierProvider<CurrentTimeNotifier, DateTime>(
+  CurrentTimeNotifier.new,
+);
 
 class CurrentTimeNotifier extends Notifier<DateTime> {
   @override

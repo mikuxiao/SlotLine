@@ -26,7 +26,29 @@ class CalendarApp extends ConsumerWidget {
       // 备案5 的短块档位（17／26.5／41.5dp）由字号 1.0 实算，故子树内部锁死不随
       // 系统字体单独膨胀；系统调大字体时由 UiScale 把整棵 UI 一起等比放大。
       builder: (context, child) => UiScale(
-        child: child ?? const SizedBox.shrink(),
+        child: Builder(
+          builder: (context) {
+            final theme = Theme.of(context);
+            final target = UiScale.minTouchTargetOf(context);
+            final minimum = ButtonStyle(
+              minimumSize: WidgetStatePropertyAll(Size(target, target)),
+              visualDensity: VisualDensity.standard,
+            );
+            return Theme(
+              data: theme.copyWith(
+                textButtonTheme: TextButtonThemeData(
+                  style: (theme.textButtonTheme.style ?? const ButtonStyle())
+                      .merge(minimum),
+                ),
+                iconButtonTheme: IconButtonThemeData(
+                  style: (theme.iconButtonTheme.style ?? const ButtonStyle())
+                      .merge(minimum),
+                ),
+              ),
+              child: child ?? const SizedBox.shrink(),
+            );
+          },
+        ),
       ),
       home: const DayViewPage(),
     );

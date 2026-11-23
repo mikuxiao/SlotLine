@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:infinite_calendar_view/infinite_calendar_view.dart' as icv;
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/constants/colors.dart';
@@ -9,18 +8,11 @@ import '../../../data/models/event_model.dart';
 import '../../../providers/inline_input_provider.dart';
 import 'event_block.dart';
 
-/// 内联输入块（§8.1／T8）：点空档后库托管的时间块里只有标题输入框，
-/// 不弹对话框。时间提示与标准时长档在页面层的 `InlineInputBar`，
-/// 因为块高等于选区高（30 分钟档＝35dp），放不下第二行。
+/// 块高等于选区高，时间提示与提交按钮放在页面层，避免短块溢出。
 class InlineInputCard extends ConsumerStatefulWidget {
-  const InlineInputCard({
-    super.key,
-    required this.selection,
-    required this.controller,
-  });
+  const InlineInputCard({super.key, required this.selection});
 
-  final icv.SlotSelection selection;
-  final icv.EventsController controller;
+  final SlotSelection selection;
 
   @override
   ConsumerState<InlineInputCard> createState() => _InlineInputCardState();
@@ -29,32 +21,16 @@ class InlineInputCard extends ConsumerStatefulWidget {
 class _InlineInputCardState extends ConsumerState<InlineInputCard> {
   final TextEditingController _text = TextEditingController();
   final FocusNode _focusNode = FocusNode();
-  bool _ready = false;
 
   @override
   void initState() {
     super.initState();
+    _text.text = ref.read(inlineInputProvider)?.draft ?? '';
     _text.addListener(_pushDraft);
-    // 首次可见即抢焦点弹键盘（§9.3）
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      _ready = true;
-      _pushSelection();
-      _focusNode.requestFocus();
+      if (mounted) _focusNode.requestFocus();
     });
   }
-
-  @override
-  void didUpdateWidget(covariant InlineInputCard oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (!_ready) return;
-    // 长按拖选／边缘拉伸会直接改写库的选区，跟一帧同步到 provider
-    WidgetsBinding.instance
-        .addPostFrameCallback((_) => mounted ? _pushSelection() : null);
-  }
-
-  void _pushSelection() =>
-      ref.read(inlineInputProvider.notifier).syncSelection(widget.selection);
 
   void _pushDraft() =>
       ref.read(inlineInputProvider.notifier).setDraft(_text.value.text);
@@ -62,7 +38,6 @@ class _InlineInputCardState extends ConsumerState<InlineInputCard> {
   Future<void> _submit() async {
     _focusNode.unfocus();
     await submitInlineInput(ref);
-    widget.controller.changeSlotSelection(null);
   }
 
   @override
@@ -105,8 +80,9 @@ class _InlineInputCardState extends ConsumerState<InlineInputCard> {
           ),
           Padding(
             padding: const EdgeInsets.symmetric(
-                horizontal: AppConstants.blockPaddingHorizontal,
-                vertical: AppConstants.blockPaddingVerticalTiny),
+              horizontal: AppConstants.blockPaddingHorizontal,
+              vertical: AppConstants.blockPaddingVerticalTiny,
+            ),
             child: TextField(
               key: const Key('inlineTitleField'),
               controller: _text,
@@ -116,7 +92,9 @@ class _InlineInputCardState extends ConsumerState<InlineInputCard> {
               textInputAction: TextInputAction.done,
               onSubmitted: (_) => _submit(),
               cursorColor: AppColors.primary,
-              style: AppTextStyles.blockTitle.copyWith(color: tokens.blockTitle),
+              style: AppTextStyles.blockTitle.copyWith(
+                color: tokens.blockTitle,
+              ),
               decoration: const InputDecoration(
                 hintText: '添加标题',
                 isDense: true,

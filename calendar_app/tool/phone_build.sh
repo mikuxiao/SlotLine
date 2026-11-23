@@ -6,15 +6,22 @@ set -euo pipefail
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DST=/f/work/calendar_build/app
-# sqlite3 3.7 的 build hook 每次要向 github 取 libsqlite3.so，本机直连超时；
+# sqlite3 3.x 通过 pubspec.yaml 的 hook 镜像下载原生库，并校验固定 SHA-256。
 # 下载结果落在 $DST/.dart_tool/hooks_runner/shared，会被下面的 rm -rf 一起抹掉，
-# 所以先存到镜像目录外，pub get 后放回。首次搭建需手工填一次该缓存（见 §十九）。
+# 所以先存到镜像目录外，pub get 后放回；缓存仅用于加速，缺失时由 hook 下载。
 CACHE=/f/work/calendar_build/hooks_shared
-FLUTTER=/f/work/poop/kuailebianbian_work/tools/flutter/flutter/bin
-JAVA=/f/work/poop/kuailebianbian_work/tools/jdk21
+# 工具链实体在 F:\work\poop开发（中文），而 Gradle 与 SDK 内的 flutter 插件都按 Latin-1 读
+# local.properties 的 flutter.sdk，路径必须纯 ASCII → 走目录联接（mklink /J，首次自动建）。
+# 必须调 flutter.bat：git-bash 版 bin/flutter 会 readlink 解开联接，又写回中文真实路径。
+TOOLS=/f/work/calendar_build/tools
+REAL_TOOLS='F:\work\poop开发\kuailebianbian_work\tools'
+[[ -d "$TOOLS/flutter/bin" ]] || { mkdir -p "$TOOLS"; cmd //c "mklink /J $(cygpath -w "$TOOLS")\\flutter $REAL_TOOLS\\flutter\\flutter" >/dev/null; }
+[[ -d "$TOOLS/jdk21/bin" ]] || { mkdir -p "$TOOLS"; cmd //c "mklink /J $(cygpath -w "$TOOLS")\\jdk21 $REAL_TOOLS\\jdk21" >/dev/null; }
+flutter() { "$TOOLS/flutter/bin/flutter.bat" "$@"; }
+JAVA=$TOOLS/jdk21
 ADB=/f/dev/android-sdk/platform-tools/adb.exe
 
-export PATH="$FLUTTER:$PATH" JAVA_HOME="$JAVA"
+export JAVA_HOME="$(cygpath -w "$JAVA")"
 
 restore_hooks() {
   [[ -d "$CACHE/sqlite3" ]] || return 0
@@ -39,10 +46,6 @@ restore_hooks
 cd "$DST"
 flutter pub get
 restore_hooks
-[[ -d "$DST/.dart_tool/hooks_runner/shared/sqlite3/build" ]] || {
-  echo "!! 缺 sqlite3 原生库缓存（$CACHE/sqlite3），构建会去 github 下载并超时" >&2
-  exit 1
-}
 # 分 ABI 出包：手机 arm64、模拟器 x86_64，各装各的那份，包体也小一截
 flutter build apk --release --split-per-abi
 

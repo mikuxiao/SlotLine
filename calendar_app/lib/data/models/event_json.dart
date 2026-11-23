@@ -9,23 +9,24 @@ class EventJsonCodec {
   static const appVersion = '0.1.0';
 
   static Map<String, Object> eventToJson(Event e) => <String, Object>{
-        'id': e.id,
-        'title': e.title,
-        'start': TimeUtils.wallClockIso(e.startTime),
-        'end': TimeUtils.wallClockIso(e.endTime),
-        'color': '0x${e.color.toRadixString(16).padLeft(8, '0').toUpperCase()}',
-        'allDay': e.isAllDay,
-        'createdAt': TimeUtils.wallClockIso(e.createdAt),
-        'updatedAt': TimeUtils.wallClockIso(e.updatedAt),
-        // 空值字段直接省略不写 null
-        if (e.location != null) 'location': e.location!,
-        if (e.notes != null) 'notes': e.notes!,
-      };
+    'id': e.id,
+    'title': e.title,
+    'start': TimeUtils.wallClockIso(e.startTime),
+    'end': TimeUtils.wallClockIso(e.endTime),
+    'color': '0x${e.color.toRadixString(16).padLeft(8, '0').toUpperCase()}',
+    'allDay': e.isAllDay,
+    'createdAt': TimeUtils.wallClockIso(e.createdAt),
+    'updatedAt': TimeUtils.wallClockIso(e.updatedAt),
+    // 空值字段直接省略不写 null
+    if (e.location != null) 'location': e.location!,
+    if (e.notes != null) 'notes': e.notes!,
+  };
 
   static Event eventFromJson(Map<String, Object?> json) {
     int parseColor(Object? raw) {
       if (raw is int) return raw;
-      if (raw is String) return int.parse(raw.replaceFirst('0x', ''), radix: 16);
+      if (raw is String)
+        return int.parse(raw.replaceFirst('0x', ''), radix: 16);
       return Event.defaultColorArgb;
     }
 

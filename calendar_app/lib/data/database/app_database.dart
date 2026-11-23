@@ -22,13 +22,13 @@ class AppDatabase extends _$AppDatabase {
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
-        // 改表结构：同一提交内 schemaVersion +1 且这里补分支（§5.6）
-        onCreate: (m) => m.createAll(),
-      );
+    // 改表结构：同一提交内 schemaVersion +1 且这里补分支（§5.6）
+    onCreate: (m) => m.createAll(),
+  );
 }
 
 LazyDatabase _openConnection() => LazyDatabase(() async {
-      final dir = await getApplicationDocumentsDirectory();
-      final file = File('${dir.path}/calendar_app.sqlite');
-      return NativeDatabase.createInBackground(file);
-    });
+  final dir = await getApplicationDocumentsDirectory();
+  final file = File('${dir.path}/calendar_app.sqlite');
+  return NativeDatabase.createInBackground(file);
+});

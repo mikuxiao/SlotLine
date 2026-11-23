@@ -1,31 +1,43 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:infinite_calendar_view/infinite_calendar_view.dart' as icv;
 
 import '../data/models/event_model.dart';
 import 'providers.dart';
 
-/// 内联输入状态（§7.1／§8.1）。选区手势全交给库，这里只存
-/// 「最近一次选区 ＋ 草稿文本」，所以点框外销毁输入块时草稿不丢。
+class SlotSelection {
+  const SlotSelection({
+    required this.startDateTime,
+    required this.durationInMinutes,
+  });
+
+  final DateTime startDateTime;
+  final int durationInMinutes;
+}
+
 class InlineInputState {
   const InlineInputState({required this.selection, required this.draft});
 
-  final icv.SlotSelection selection;
+  final SlotSelection selection;
   final String draft;
 
   DateTime get start => selection.startDateTime;
-  DateTime get end =>
-      start.add(Duration(minutes: selection.durationInMinutes));
+  DateTime get end => start.add(Duration(minutes: selection.durationInMinutes));
 }
 
 class InlineInputNotifier extends AutoDisposeNotifier<InlineInputState?> {
   @override
   InlineInputState? build() => null;
 
-  /// 卡片每帧把库的选区同步进来（长按拖选／拉伸会改 start 与 duration）。
-  void syncSelection(icv.SlotSelection selection) {
+  /// 页面在库开出选区时调用：开或更新。
+  void syncSelection(SlotSelection selection) {
     final current = state;
     if (current != null && _same(current.selection, selection)) return;
     state = InlineInputState(selection: selection, draft: current?.draft ?? '');
+  }
+
+  /// 提交后尚未结束的手势不能重新打开输入态。
+  void updateSelection(SlotSelection selection) {
+    if (state == null) return;
+    syncSelection(selection);
   }
 
   void setDraft(String draft) {
@@ -41,31 +53,15 @@ class InlineInputNotifier extends AutoDisposeNotifier<InlineInputState?> {
     return current;
   }
 
-  static bool _same(icv.SlotSelection a, icv.SlotSelection b) =>
-      a.columnIndex == b.columnIndex &&
+  static bool _same(SlotSelection a, SlotSelection b) =>
       a.startDateTime == b.startDateTime &&
       a.durationInMinutes == b.durationInMinutes;
 }
 
 final inlineInputProvider =
     NotifierProvider.autoDispose<InlineInputNotifier, InlineInputState?>(
-        InlineInputNotifier.new);
-
-/// 标准时长档：改库选区的 duration，块随之长／缩，提交仍以选区为准。
-void setInlineInputDuration(
-  WidgetRef ref,
-  icv.EventsController controller,
-  int minutes,
-) {
-  final selection = ref.read(inlineInputProvider)?.selection;
-  if (selection == null || selection.durationInMinutes == minutes) return;
-  controller.changeSlotSelection(icv.SlotSelection(
-    selection.columnIndex,
-    selection.initialStartDateTime,
-    selection.startDateTime,
-    minutes,
-  ));
-}
+      InlineInputNotifier.new,
+    );
 
 /// 点框外／Enter 的共同出口：有草稿就落库并立即渲染，空草稿＝取消不创建。
 Future<Event?> submitInlineInput(WidgetRef ref) async {

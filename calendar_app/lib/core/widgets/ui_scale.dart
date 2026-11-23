@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../constants/app_constants.dart';
@@ -19,6 +21,22 @@ class UiScale extends StatelessWidget {
           .clamp(AppConstants.uiScaleMin, AppConstants.uiScaleMax)
           .toDouble();
 
+  /// 子树内的实际缩放系数（无 UiScale＝1）。
+  ///
+  /// 原点相同（都＝屏幕左上角）但单位不同：[localToGlobal]、指针 `position` 出来的是**屏幕**
+  /// 坐标，子树里的布局值（块矩形、heightPerMinute、Positioned）是**子树 dp**＝屏幕 ÷ 本系数。
+  /// 两者混用就会在 font_scale 1.6 的手机上差出 1.6 倍——拖拽浮层不跟手就是这么来的（D54）。
+  static double factorOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_UiScaleScope>()?.factor ??
+      1.0;
+
+  static double minTouchTargetOf(BuildContext context) =>
+      math.max(48, 48 / factorOf(context));
+
+  /// 屏幕坐标 → 子树 dp 坐标
+  static Offset screenToLocal(BuildContext context, Offset global) =>
+      global / factorOf(context);
+
   @override
   Widget build(BuildContext context) {
     final mq = MediaQuery.of(context);
@@ -37,22 +55,35 @@ class UiScale extends StatelessWidget {
         return FittedBox(
           fit: BoxFit.fill,
           alignment: Alignment.topLeft,
-          child: MediaQuery(
-            data: mq.copyWith(
-              size: size,
-              padding: mq.padding / scale,
-              viewPadding: mq.viewPadding / scale,
-              viewInsets: mq.viewInsets / scale,
-              textScaler: TextScaler.noScaling,
-            ),
-            child: SizedBox(
-              width: size.width,
-              height: size.height,
-              child: child,
+          child: _UiScaleScope(
+            factor: scale,
+            child: MediaQuery(
+              data: mq.copyWith(
+                size: size,
+                padding: mq.padding / scale,
+                viewPadding: mq.viewPadding / scale,
+                viewInsets: mq.viewInsets / scale,
+                textScaler: TextScaler.noScaling,
+              ),
+              child: SizedBox(
+                width: size.width,
+                height: size.height,
+                child: child,
+              ),
             ),
           ),
         );
       },
     );
   }
+}
+
+class _UiScaleScope extends InheritedWidget {
+  const _UiScaleScope({required this.factor, required super.child});
+
+  final double factor;
+
+  @override
+  bool updateShouldNotify(_UiScaleScope oldWidget) =>
+      oldWidget.factor != factor;
 }

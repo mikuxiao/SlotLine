@@ -26,12 +26,11 @@ class TimeUtils {
   static DateTime dayStartOf(DateTime date) =>
       DateTime(date.year, date.month, date.day);
 
-  static DateTime dayEndOf(DateTime date) => dayStartOf(date)
-      .add(const Duration(days: 1));
+  static DateTime dayEndOf(DateTime date) =>
+      dayStartOf(date).add(const Duration(days: 1));
 
   /// 一天内的分钟数，DST 下用 difference 而非 hour*60+minute。
-  static int minutesOfDay(DateTime t) =>
-      t.difference(dayStartOf(t)).inMinutes;
+  static int minutesOfDay(DateTime t) => t.difference(dayStartOf(t)).inMinutes;
 
   static bool isSameDay(DateTime a, DateTime b) =>
       a.year == b.year && a.month == b.month && a.day == b.day;

@@ -1,21 +1,23 @@
 import 'dart:async';
 
+import 'package:calendar_view/calendar_view.dart' as cv;
 import 'package:flutter/material.dart';
-import 'package:infinite_calendar_view/infinite_calendar_view.dart' as icv;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/painters/timeline_painters.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/fragment_utils.dart';
 import '../../../core/utils/time_utils.dart';
+import '../../../core/widgets/ui_scale.dart';
 import '../../../data/models/event_model.dart';
+import '../../../providers/events_provider.dart';
+import '../../../providers/inline_input_provider.dart';
 import 'event_layer.dart';
+import 'fragment_band.dart';
 import 'inline_input_card.dart';
 
-/// 库可行性边界（§12.4）：
-/// · 不用库的 DraggableEventWidget（D26），事件块只有我们自己的手势；
-/// · 空白区点击走库的 onSlotTap（M2 内联输入接这里），拖选走 SlotSelectionParam（D27）；
-/// · 高度＝hourHeight/60，单位对齐见 §11.1。
-class CalendarBody extends StatefulWidget {
+class CalendarBody extends ConsumerStatefulWidget {
   const CalendarBody({
     super.key,
     required this.controller,
@@ -28,295 +30,422 @@ class CalendarBody extends StatefulWidget {
     this.onScrollIdle,
     this.scrollEnabled = true,
     this.onSlotSelection,
+    this.onDayChange,
+    this.keepScrollOnDayChange = false,
+    this.onEditEvent,
   });
 
-  final icv.EventsController controller;
+  final cv.EventController<Event> controller;
   final DateTime day;
   final List<Event> events;
   final double heightPerMinute;
   final int snapMinutes;
   final DateTime now;
   final ValueChanged<double>? onZoomChanged;
-
-  /// 滚动停下 150ms 后回调，供 BackToNow 判定（D40）
   final VoidCallback? onScrollIdle;
   final bool scrollEnabled;
-
-  /// 内联输入桥（§8.1／§9.3）：库的选区事件转给页面，状态与落库都归页面
-  final ValueChanged<icv.SlotSelection?>? onSlotSelection;
+  final ValueChanged<SlotSelection?>? onSlotSelection;
+  final ValueChanged<DateTime>? onDayChange;
+  final bool keepScrollOnDayChange;
+  final ValueChanged<Event>? onEditEvent;
 
   @override
-  State<CalendarBody> createState() => CalendarBodyState();
+  ConsumerState<CalendarBody> createState() => CalendarBodyState();
 }
 
-class CalendarBodyState extends State<CalendarBody> {
-  final plannerKey = GlobalKey<icv.EventsPlannerState>();
-
+class CalendarBodyState extends ConsumerState<CalendarBody> {
+  final plannerKey = GlobalKey<cv.DayViewState<Event>>();
+  final _positions = <DateTime, ScrollPosition>{};
+  final _paintOffset = ValueNotifier<double>(0);
+  final _pointers = <int, Offset>{};
   late double _heightPerMinute = widget.heightPerMinute;
-  DateTime? _lastSyncedDay;
-  bool _swappedDuringUpdate = false;
+  late DateTime _lastSyncedDay = widget.day;
+  Map<String, FragmentBand> _bands = const {};
+  Map<String, String> _expandedOwner = const {};
   Timer? _idleTimer;
-
-  /// 「点其他槽＝提交当前＋新槽重开」（§9.3）：库会先清掉旧选区，
-  /// 新选区只能在清理完成后的那一帧再开，否则同一帧里被它覆盖。
-  icv.SlotSelection? _pendingReopen;
-  bool _inputWasOpen = false;
-
-  void _onSlotTap(int column, DateTime exact, DateTime rounded) {
-    if (!_inputWasOpen) return;
-    _pendingReopen = icv.SlotSelection(
-        column, rounded, rounded, AppConstants.defaultDurationMinutes);
-  }
-
-  void _onSlotSelectionChange(icv.SlotSelection? selection) {
-    if (selection != null) {
-      _pendingReopen = null;
-      _inputWasOpen = true;
-    } else {
-      _inputWasOpen = false;
-    }
-    widget.onSlotSelection?.call(selection);
-    if (selection != null) return;
-    final pending = _pendingReopen;
-    _pendingReopen = null;
-    if (pending == null) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _openSelection(pending);
-    });
-  }
-
-  /// 我们自己开选区时库不会回调，得手动转给页面。
-  void _openSelection(icv.SlotSelection selection) {
-    _inputWasOpen = true;
-    widget.controller.changeSlotSelection(selection);
-    widget.onSlotSelection?.call(selection);
-  }
-
-  @override
-  void dispose() {
-    _idleTimer?.cancel();
-    super.dispose();
-  }
-
-  /// 每次滚动都重置 150ms 计时器，停下才判定（D40）
-  bool _onScrollNotification(ScrollNotification notification) {
-    if (notification is ScrollUpdateNotification && notification.depth == 0) {
-      _viewportHeight = notification.metrics.viewportDimension;
-      _idleTimer?.cancel();
-      _idleTimer = Timer(AppConstants.backToNowSettleDelay, () {
-        if (mounted) widget.onScrollIdle?.call();
-      });
-    }
-    return false;
-  }
-
-  /// 当前密度下的视口高，供 BackToNow 判定「当前时刻是否滚出视口」。
-  /// 库的 `height` 是 late 字段，首帧布局前读取会 LateError，所以取滚动指标记一份。
-  double get viewportHeight => _viewportHeight;
+  bool _syncScheduled = false;
+  DateTime? _swipedDay;
+  double? _pendingOffset;
   double _viewportHeight = 0;
+  int _selectionSerial = 0;
+  double? _pinchDistance;
+  double _pinchHeight = 0;
+  double _pinchMinute = 0;
 
+  double get viewportHeight => _viewportHeight;
   double get heightPerMinute => _heightPerMinute;
-
-  double get scrollOffset {
-    final controller = plannerKey.currentState?.mainVerticalController;
-    if (controller == null || !controller.hasClients) return 0;
-    return controller.offset;
-  }
-
+  double get scrollOffset =>
+      _positions[widget.day]?.pixels ?? _paintOffset.value;
   double get dayOffset => _heightPerMinute * AppConstants.minutesPerDay;
-
-  /// 当前时刻线在当天内容坐标系里的 y
   double get nowContentOffset =>
       TimeUtils.minutesOfDay(widget.now) * _heightPerMinute;
+  bool get nowLineOutOfView =>
+      viewportHeight > 0 &&
+      (nowContentOffset < scrollOffset ||
+          nowContentOffset > scrollOffset + viewportHeight);
 
-  /// 当前时刻线是否滚出视口（非今天时无意义，调用方自行判断）
-  bool get nowLineOutOfView {
-    if (plannerKey.currentState == null || viewportHeight <= 0) return false;
-    final top = scrollOffset;
-    return nowContentOffset < top || nowContentOffset > top + viewportHeight;
-  }
+  double centeredNowOffset() =>
+      (nowContentOffset - viewportHeight * AppConstants.backToNowNowGap).clamp(
+        0.0,
+        dayOffset,
+      );
 
-  /// 把当前时刻线放到视口上 1/3 处
-  double centeredNowOffset() => (nowContentOffset -
-          viewportHeight * AppConstants.backToNowNowGap)
-      .clamp(0.0, dayOffset)
-      .toDouble();
-
-  /// 打开时滚到「当前时刻 − 2h」，非今天滚到 00:00（D39/D44）
   double initialOffsetFor(DateTime day) {
-    final isToday = TimeUtils.isSameDay(day, widget.now);
-    final minutes = isToday
-        ? (widget.now.hour * 60 + widget.now.minute) -
-            AppConstants.offScrollHoursBeforeNow * 60
+    final minutes = TimeUtils.isSameDay(day, widget.now)
+        ? TimeUtils.minutesOfDay(widget.now) -
+              AppConstants.offScrollHoursBeforeNow * 60
         : 0;
-    return (minutes * _heightPerMinute).clamp(0.0, dayOffset).toDouble();
+    return (minutes * _heightPerMinute).clamp(0.0, dayOffset);
   }
 
   void jumpToOffset(double offset) {
-    final controller = plannerKey.currentState?.mainVerticalController;
-    if (controller == null ||
-        !controller.hasClients ||
-        !controller.position.hasContentDimensions) {
-      return;
-    }
-    controller.jumpTo(
-        offset.clamp(0.0, controller.position.maxScrollExtent).toDouble());
+    _pendingOffset = offset;
+    _applyOffset();
   }
 
-  /// 设置页两档密度走这条路：库的 didUpdateWidget 不会重读 heightPerMinute（§11.1）
-  void applyHeightPerMinute(double heightPerMinute) {
-    if (!mounted) return;
-    setState(() => _heightPerMinute = heightPerMinute);
-    plannerKey.currentState?.updateHeightPerMinute(heightPerMinute);
+  void _applyOffset() {
+    final position = _positions[widget.day];
+    final offset = _pendingOffset;
+    if (position == null || !position.hasContentDimensions || offset == null) {
+      return;
+    }
+    _pendingOffset = null;
+    position.jumpTo(
+      offset.clamp(position.minScrollExtent, position.maxScrollExtent),
+    );
+    _recordScroll(widget.day, position);
+  }
+
+  void _attachPosition(DateTime day, ScrollPosition position) {
+    _positions[day] = position;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _positions[day] != position || day != widget.day) return;
+      _applyOffset();
+      _recordScroll(day, position);
+    });
+  }
+
+  void _detachPosition(DateTime day, ScrollPosition position) {
+    if (_positions[day] == position) _positions.remove(day);
+  }
+
+  void _recordScroll(DateTime day, ScrollPosition position) {
+    if (!mounted || day != widget.day || !position.hasContentDimensions) return;
+    _viewportHeight = position.viewportDimension;
+    _paintOffset.value = position.pixels;
+    _idleTimer?.cancel();
+    _idleTimer = Timer(AppConstants.backToNowSettleDelay, () {
+      if (mounted) widget.onScrollIdle?.call();
+    });
+  }
+
+  void applyHeightPerMinute(double value) {
+    if (!mounted || value == _heightPerMinute) return;
+    final wasDense =
+        _heightPerMinute * 60 < AppConstants.fragBandDenseHourHeight;
+    final isDense = value * 60 < AppConstants.fragBandDenseHourHeight;
+    _pendingOffset ??= scrollOffset / _heightPerMinute * value;
+    setState(() => _heightPerMinute = value);
+    if (wasDense != isDense) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final provider = expandedBandsProvider(widget.day);
+        if (ref.read(provider).isNotEmpty) {
+          ref.read(provider.notifier).state = <String>{};
+        }
+      });
+    }
+  }
+
+  void _pointerDown(PointerDownEvent event) {
+    _pointers[event.pointer] = event.localPosition;
+    if (_pointers.length != 2 || !widget.scrollEnabled) return;
+    final points = _pointers.values.toList();
+    _pinchDistance = (points[0] - points[1]).distance;
+    _pinchHeight = _heightPerMinute;
+    _pinchMinute =
+        (scrollOffset + (points[0].dy + points[1].dy) / 2) / _heightPerMinute;
+    setState(() {});
+  }
+
+  void _pointerMove(PointerMoveEvent event) {
+    if (!_pointers.containsKey(event.pointer)) return;
+    _pointers[event.pointer] = event.localPosition;
+    final distance = _pinchDistance;
+    if (distance == null || distance <= 0 || _pointers.length != 2) return;
+    final points = _pointers.values.toList();
+    final value = (_pinchHeight * (points[0] - points[1]).distance / distance)
+        .clamp(AppConstants.minHeightPerMinute, AppConstants.maxZoom);
+    _pendingOffset = _pinchMinute * value - (points[0].dy + points[1].dy) / 2;
+    applyHeightPerMinute(value);
+    widget.onZoomChanged?.call(value);
+  }
+
+  void _pointerEnd(PointerEvent event) {
+    _pointers.remove(event.pointer);
+    // 第二指离开后仍锁到最后一指抬起，避免余下的一指突然滚动。
+    if (_pointers.isEmpty && _pinchDistance != null) {
+      setState(() => _pinchDistance = null);
+    }
+  }
+
+  void _onDayChange(DateTime day) {
+    if (TimeUtils.isSameDay(day, widget.day)) return;
+    _swipedDay = day;
+    widget.onDayChange?.call(day);
+  }
+
+  void _openSelection(SlotSelection selection) {
+    if (_pinchDistance != null || !widget.scrollEnabled) return;
+    if (ref.read(inlineInputProvider) != null) {
+      widget.onSlotSelection?.call(null);
+    }
+    _selectionSerial++;
+    widget.onSlotSelection?.call(selection);
+  }
+
+  void _updateSelection(SlotSelection selection) {
+    if (_pinchDistance != null || !widget.scrollEnabled) return;
+    ref.read(inlineInputProvider.notifier).updateSelection(selection);
+  }
+
+  Rect? rectForEvent(Event event) {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return null;
+    final width = box.size.width.floorToDouble() - AppConstants.timeAxisWidth;
+    final arranged = const DayOverlapArranger().arrange(
+      events: toLibEvents(
+        layoutDay(
+          widget.events,
+          expanded: ref.read(expandedBandsProvider(widget.day)),
+        ).events,
+      ),
+      height: dayOffset,
+      width: width,
+      heightPerMinute: _heightPerMinute,
+      startHour: 0,
+      calendarViewDate: widget.day,
+    );
+    for (final item in arranged) {
+      if (domainOf(item.events.single)?.id != event.id) continue;
+      final origin = UiScale.screenToLocal(
+        context,
+        box.localToGlobal(Offset.zero),
+      );
+      return Rect.fromLTWH(
+        origin.dx + AppConstants.timeAxisWidth + item.left,
+        origin.dy + item.top - scrollOffset,
+        width - item.left - item.right,
+        (dayOffset - item.top - item.bottom).clamp(1.0, double.infinity),
+      );
+    }
+    return null;
+  }
+
+  Widget _buildDayEvent(LibEvent libEvent, double height, double width) {
+    final event = domainOf(libEvent);
+    if (event == null) return const SizedBox.shrink();
+    final band = _bands[event.id];
+    if (band != null) {
+      return AbsorbPointer(
+        child: FragmentBandView(
+          band: band,
+          width: width,
+          heightPerMinute: _heightPerMinute,
+        ),
+      );
+    }
+    final owner = _expandedOwner[event.id];
+    final block = buildEventBlock(
+      libEvent,
+      height,
+      width,
+      _heightPerMinute,
+      onTap: () => widget.onEditEvent?.call(event),
+    );
+    return owner == null ? block : FragmentFadeIn(child: block);
   }
 
   @override
   void initState() {
     super.initState();
+    _paintOffset.value = initialOffsetFor(widget.day);
     _syncController();
-    _lastSyncedDay = widget.day;
   }
 
   @override
   void didUpdateWidget(CalendarBody oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final dataChanged = widget.day != oldWidget.day ||
-        !identical(widget.events, oldWidget.events);
-    if (dataChanged) {
-      _swappedDuringUpdate = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) => _applyPendingSwap());
+    if (widget.day != oldWidget.day ||
+        !identical(widget.events, oldWidget.events)) {
+      if (widget.day != oldWidget.day) {
+        _pendingOffset =
+            widget.keepScrollOnDayChange || _swipedDay == widget.day
+            ? _paintOffset.value
+            : initialOffsetFor(widget.day);
+      }
+      _scheduleSync();
     }
-    if (widget.heightPerMinute != oldWidget.heightPerMinute &&
-        widget.heightPerMinute != _heightPerMinute) {
+    if (widget.heightPerMinute != oldWidget.heightPerMinute) {
       applyHeightPerMinute(widget.heightPerMinute);
     }
   }
 
-  void _applyPendingSwap() {
-    if (!mounted) return;
-    if (!_swappedDuringUpdate) return;
-    _swappedDuringUpdate = false;
-    final dayChanged = _lastSyncedDay != widget.day;
-    _syncController();
-    _lastSyncedDay = widget.day;
-    if (dayChanged) {
-      // 换日：输入块属于旧日，按「点框外」同一条口径提交掉
-      if (_inputWasOpen) _closeSelection();
-      // 换日后时间轴滚至 00:00，今天滚到当前时刻 − 2h 附近（§6.3）
-      plannerKey.currentState?.jumpToDate(widget.day);
-      jumpToOffset(initialOffsetFor(widget.day));
-    }
-  }
-
-  void _closeSelection() {
-    _inputWasOpen = false;
-    _pendingReopen = null;
-    widget.controller.changeSlotSelection(null);
-    widget.onSlotSelection?.call(null);
+  void _scheduleSync() {
+    if (_syncScheduled) return;
+    _syncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _syncScheduled = false;
+      if (!mounted) return;
+      _syncController();
+      if (_lastSyncedDay != widget.day) {
+        _lastSyncedDay = widget.day;
+        if (ref.read(inlineInputProvider) != null) {
+          widget.onSlotSelection?.call(null);
+        }
+        if (_swipedDay != widget.day) {
+          plannerKey.currentState?.jumpToDate(widget.day);
+        }
+        _swipedDay = null;
+      }
+      _applyOffset();
+    });
   }
 
   void _syncController() {
-    widget.controller.updateCalendarData((data) {
-      data.clearAll();
-      data.addEvents(toLibEvents(widget.events));
-    });
+    final layout = layoutDay(
+      widget.events,
+      expanded: ref.read(expandedBandsProvider(widget.day)),
+    );
+    _bands = layout.bands;
+    _expandedOwner = layout.expandedOwner;
+    widget.controller
+      ..clear()
+      ..addAll(toLibEvents(layout.events));
+  }
+
+  @override
+  void dispose() {
+    _idleTimer?.cancel();
+    _paintOffset.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.timelineTokens;
-    final theme = Theme.of(context);
-    final scaffoldColor = theme.scaffoldBackgroundColor;
-    final isToday = TimeUtils.isSameDay(widget.day, widget.now);
-
-    return NotificationListener<ScrollNotification>(
-      onNotification: _onScrollNotification,
-      child: icv.EventsPlanner(
-        key: plannerKey,
-        controller: widget.controller,
-        initialDate: widget.day,
-        daysShowed: 1,
-        daySeparationWidth: 0,
-        heightPerMinute: _heightPerMinute,
-        maxPreviousDays: 400,
-        maxNextDays: 400,
-        automaticAdjustHorizontalScrollToDay: false,
-        verticalScrollPhysics:
-            widget.scrollEnabled ? null : const NeverScrollableScrollPhysics(),
-        initialVerticalScrollOffset: initialOffsetFor(widget.day),
-        timesIndicatorsParam: icv.TimesIndicatorsParam(
-          timesIndicatorsWidth: AppConstants.timeAxisWidth,
-          timesIndicatorsHorizontalPadding: AppConstants.xs,
-          timesIndicatorsCustomPainter: (heightPerMinute) =>
-              TimelineLabelsPainter(
-            heightPerMinute: heightPerMinute,
-            labelColor: tokens.axisLabel,
-            now: widget.now,
-            showNowCapsule: isToday,
-            capsuleColor: tokens.nowCapsule,
-            capsuleTextColor: tokens.nowCapsuleText,
-          ),
-        ),
-        daysHeaderParam: const icv.DaysHeaderParam(daysHeaderVisibility: false),
-        fullDayParam:
-            const icv.FullDayParam(fullDayEventsBarVisibility: false),
-        offTimesParam: const icv.OffTimesParam(
-            offTimesAllDaysRanges: <icv.OffTimeRange>[]),
-        currentHourIndicatorParam: icv.CurrentHourIndicatorParam(
-          currentHourIndicatorHourVisibility:
-              false, // 胶囊由刻度列自己画（§9.3）
-          currentHourIndicatorCustomPainter: (heightPerMinute, _) =>
-              NowLinePainter(
-            heightPerMinute: heightPerMinute,
-            now: widget.now,
-            color: tokens.nowLine,
-            visible: isToday,
-          ),
-        ),
-        dayEventsArranger: const DayOverlapArranger(),
-        pinchToZoomParam: icv.PinchToZoomParameters(
-          pinchToZoom: true,
-          // 23dp/时档＝0.383 hpm，低于库默认下限 0.5，故放宽（§11.1 单位对齐）
-          pinchToZoomMinHeightPerMinute: AppConstants.minHeightPerMinute,
-          pinchToZoomMaxHeightPerMinute: AppConstants.maxZoom,
-          onZoomChange: (value) {
-            _heightPerMinute = value;
-            widget.onZoomChanged?.call(value);
-          },
-        ),
-        dayParam: icv.DayParam(
-          dayTopPadding: 0,
-          dayBottomPadding: 0,
-          dayColor: scaffoldColor,
-          todayColor: scaffoldColor,
-          onSlotMinutesRound: widget.snapMinutes,
-          onSlotRoundAlwaysBefore: false, // 四舍五入，与 §11.2 一致
-          dayCustomPainter: (heightPerMinute, _) => GridLinesPainter(
-            heightPerMinute: heightPerMinute,
-            hourColor: tokens.hourLine,
-            halfHourColor: tokens.halfHourLine,
-            trackBorderColor: tokens.trackBorder,
-          ),
-          dayEventBuilder: buildEventBlock,
-          onSlotTap: _onSlotTap,
-          slotSelectionParam: icv.SlotSelectionParam(
-            enableTapSlotSelection: true, // T8：点空档出时间块＋内联输入
-            enableLongPressSlotSelection: true, // T8：长按拖选同样接内联输入
-            slotSelectionDefaultDurationInMinutes: (column, date) =>
-                AppConstants.defaultDurationMinutes,
-            enableSlotSelectionResize: true,
-            canDragSlotSelectionAfterShow: true,
-            clearWhenBackgroundTap: true,
-            slotSelectionContentBuilder: (slot) => InlineInputCard(
-              selection: slot,
-              controller: widget.controller,
+    final selection = ref.watch(inlineInputProvider)?.selection;
+    final enabled = widget.scrollEnabled && _pinchDistance == null;
+    ref.listen<Set<String>>(
+      expandedBandsProvider(widget.day),
+      (_, _) => _scheduleSync(),
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) => Align(
+        alignment: Alignment.topLeft,
+        // 长日期分页在小数页宽下积累精度误差，统一绘制与命中宽度。
+        child: SizedBox(
+          width: constraints.maxWidth.floorToDouble(),
+          child: Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: _pointerDown,
+            onPointerMove: _pointerMove,
+            onPointerUp: _pointerEnd,
+            onPointerCancel: _pointerEnd,
+            child: ClipRect(
+              child: CustomPaint(
+                foregroundPainter: _TimelineForeground(
+                  offset: _paintOffset,
+                  heightPerMinute: _heightPerMinute,
+                  labels: TimelineLabelsPainter(
+                    heightPerMinute: _heightPerMinute,
+                    labelColor: tokens.axisLabel,
+                    now: widget.now,
+                    showNowCapsule: TimeUtils.isSameDay(widget.day, widget.now),
+                    capsuleColor: tokens.nowCapsule,
+                    capsuleTextColor: tokens.nowCapsuleText,
+                  ),
+                  nowLine: NowLinePainter(
+                    heightPerMinute: _heightPerMinute,
+                    now: widget.now,
+                    color: tokens.nowLine,
+                    visible: TimeUtils.isSameDay(widget.day, widget.now),
+                  ),
+                ),
+                child: cv.DayView<Event>(
+                  key: plannerKey,
+                  controller: widget.controller,
+                  initialDay: widget.day,
+                  heightPerMinute: _heightPerMinute,
+                  scrollOffset: initialOffsetFor(widget.day),
+                  keepScrollOffset: true,
+                  scrollPhysics: enabled
+                      ? const ClampingScrollPhysics()
+                      : const NeverScrollableScrollPhysics(),
+                  pageViewPhysics: enabled
+                      ? const PageScrollPhysics()
+                      : const NeverScrollableScrollPhysics(),
+                  onPageChange: (day, _) => _onDayChange(day),
+                  safeAreaOption: const cv.SafeAreaOption(
+                    top: false,
+                    bottom: false,
+                    left: false,
+                    right: false,
+                  ),
+                  dayTitleBuilder: cv.DayHeader.hidden,
+                  fullDayEventBuilder: (_, _) => const SizedBox.shrink(),
+                  timeLineWidth: AppConstants.timeAxisWidth,
+                  timeLineBuilder: (_) => const SizedBox.shrink(),
+                  showVerticalLine: false,
+                  verticalLineOffset: 0,
+                  hourIndicatorSettings: const cv.HourIndicatorSettings(
+                    color: Colors.transparent,
+                    height: 0,
+                    offset: 0,
+                  ),
+                  liveTimeIndicatorSettings: const cv.LiveTimeIndicatorSettings(
+                    height: 0,
+                  ),
+                  backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+                  eventArranger: const DayOverlapArranger(),
+                  eventTileBuilder: (day, events, bounds, start, end) =>
+                      _buildDayEvent(
+                        events.single,
+                        bounds.height,
+                        bounds.width,
+                      ),
+                  dayDetectorBuilder:
+                      ({
+                        required date,
+                        required height,
+                        required width,
+                        required heightPerMinute,
+                        required minuteSlotSize,
+                      }) => _CalendarDaySurface(
+                        day: date,
+                        height: height,
+                        width: width,
+                        heightPerMinute: heightPerMinute,
+                        snapMinutes: widget.snapMinutes,
+                        enabled: enabled,
+                        selection:
+                            selection != null &&
+                                TimeUtils.isSameDay(
+                                  selection.startDateTime,
+                                  date,
+                                )
+                            ? selection
+                            : null,
+                        selectionSerial: _selectionSerial,
+                        onOpen: _openSelection,
+                        onUpdate: _updateSelection,
+                        onAttach: _attachPosition,
+                        onDetach: _detachPosition,
+                        onScroll: _recordScroll,
+                      ),
+                ),
+              ),
             ),
-            // 拉伸热区只留手势，不画库默认的 drag_handle 图标（§9.2 皮由我们出）
-            slotSelectionTopHandleBuilder: () =>
-                const _TransparentResizeHandle(),
-            slotSelectionBottomHandleBuilder: () =>
-                const _TransparentResizeHandle(),
-            onSlotSelectionChange: _onSlotSelectionChange,
           ),
         ),
       ),
@@ -324,15 +453,268 @@ class CalendarBodyState extends State<CalendarBody> {
   }
 }
 
-/// 拉伸热区：库默认的 15dp drag_handle 图标与备案5 不符，这里只保留手势。
-/// alpha 取 1/255 而非 0——ColoredBox 全透明时不参与命中测试。
-class _TransparentResizeHandle extends StatelessWidget {
-  const _TransparentResizeHandle();
+class _CalendarDaySurface extends StatefulWidget {
+  const _CalendarDaySurface({
+    required this.day,
+    required this.height,
+    required this.width,
+    required this.heightPerMinute,
+    required this.snapMinutes,
+    required this.enabled,
+    required this.selection,
+    required this.selectionSerial,
+    required this.onOpen,
+    required this.onUpdate,
+    required this.onAttach,
+    required this.onDetach,
+    required this.onScroll,
+  });
+  final DateTime day;
+  final double height;
+  final double width;
+  final double heightPerMinute;
+  final int snapMinutes;
+  final bool enabled;
+  final SlotSelection? selection;
+  final int selectionSerial;
+  final ValueChanged<SlotSelection> onOpen;
+  final ValueChanged<SlotSelection> onUpdate;
+  final void Function(DateTime, ScrollPosition) onAttach;
+  final void Function(DateTime, ScrollPosition) onDetach;
+  final void Function(DateTime, ScrollPosition) onScroll;
 
   @override
-  Widget build(BuildContext context) => const SizedBox(
-        height: AppConstants.inlineHandleHeight,
-        width: double.infinity,
-        child: ColoredBox(color: Color(0x01000000)),
-      );
+  State<_CalendarDaySurface> createState() => _CalendarDaySurfaceState();
+}
+
+class _CalendarDaySurfaceState extends State<_CalendarDaySurface> {
+  ScrollPosition? _position;
+  SlotSelection? _dragSelection;
+  double _dragY = 0;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final position = Scrollable.of(context).position;
+    if (_position == position) return;
+    _detach();
+    _position = position;
+    position.addListener(_onScroll);
+    widget.onAttach(widget.day, position);
+  }
+
+  void _onScroll() => widget.onScroll(widget.day, _position!);
+
+  void _detach() {
+    final position = _position;
+    if (position == null) return;
+    position.removeListener(_onScroll);
+    widget.onDetach(widget.day, position);
+  }
+
+  @override
+  void dispose() {
+    _detach();
+    super.dispose();
+  }
+
+  double _localY(Offset global) =>
+      (context.findRenderObject() as RenderBox).globalToLocal(global).dy;
+  int _snap(double minutes) =>
+      (minutes / widget.snapMinutes).round() * widget.snapMinutes;
+
+  SlotSelection _slot(double y) => SlotSelection(
+    startDateTime: widget.day.add(
+      Duration(
+        minutes: _snap(y / widget.heightPerMinute)
+            .clamp(0, AppConstants.minutesPerDay - widget.snapMinutes),
+      ),
+    ),
+    durationInMinutes: AppConstants.defaultDurationMinutes,
+  );
+
+  void _startMove(Offset global, {bool create = false}) {
+    _dragY = _localY(global);
+    _dragSelection = create ? _slot(_dragY) : widget.selection;
+    if (create) widget.onOpen(_dragSelection!);
+  }
+
+  void _move(Offset global, {bool? topEdge}) {
+    final original = _dragSelection;
+    if (original == null) return;
+    final delta = _snap((_localY(global) - _dragY) / widget.heightPerMinute);
+    final startMinute = original.startDateTime.difference(widget.day).inMinutes;
+    final endMinute = startMinute + original.durationInMinutes;
+    final start = topEdge == false
+        ? startMinute
+        : (startMinute + delta).clamp(
+            0,
+            topEdge == true
+                ? endMinute - widget.snapMinutes
+                : AppConstants.minutesPerDay - widget.snapMinutes,
+          );
+    final end = topEdge == null
+        ? start + original.durationInMinutes
+        : topEdge
+        ? endMinute
+        : (endMinute + delta).clamp(
+            start + widget.snapMinutes,
+            AppConstants.minutesPerDay * 2,
+          );
+    widget.onUpdate(
+      SlotSelection(
+        startDateTime: widget.day.add(Duration(minutes: start)),
+        durationInMinutes: end - start,
+      ),
+    );
+  }
+
+  Widget _resizeHandle(bool top) => Positioned(
+    left: 0,
+    right: 0,
+    top: top ? 0 : null,
+    bottom: top ? null : 0,
+    height: UiScale.minTouchTargetOf(context),
+    child: GestureDetector(
+      key: Key(top ? 'inlineResizeTop' : 'inlineResizeBottom'),
+      behavior: HitTestBehavior.opaque,
+      onVerticalDragStart: (details) => _startMove(details.globalPosition),
+      onVerticalDragUpdate: (details) =>
+          _move(details.globalPosition, topEdge: top),
+      child: const ColoredBox(color: Color(0x01000000)),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.timelineTokens;
+    final selection = widget.selection;
+    final target = UiScale.minTouchTargetOf(context);
+    final hasHandles =
+        selection != null &&
+        selection.durationInMinutes * widget.heightPerMinute >= target * 3 &&
+        widget.width - AppConstants.timeAxisWidth >= target * 2;
+    return SizedBox(
+      width: widget.width,
+      height: widget.height,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Positioned.fill(
+            left: AppConstants.timeAxisWidth,
+            child: CustomPaint(
+              painter: GridLinesPainter(
+                heightPerMinute: widget.heightPerMinute,
+                hourColor: tokens.hourLine,
+                halfHourColor: tokens.halfHourLine,
+                trackBorderColor: tokens.trackBorder,
+              ),
+            ),
+          ),
+          Positioned.fill(
+            left: AppConstants.timeAxisWidth,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapUp: widget.enabled
+                  ? (details) =>
+                        widget.onOpen(_slot(_localY(details.globalPosition)))
+                  : null,
+              onLongPressStart: widget.enabled
+                  ? (details) =>
+                        _startMove(details.globalPosition, create: true)
+                  : null,
+              onLongPressMoveUpdate: widget.enabled
+                  ? (details) => _move(details.globalPosition)
+                  : null,
+            ),
+          ),
+          if (selection != null)
+            Positioned(
+              left: AppConstants.timeAxisWidth,
+              right: AppConstants.blockGap,
+              top:
+                  selection.startDateTime.difference(widget.day).inMinutes *
+                  widget.heightPerMinute,
+              height: selection.durationInMinutes * widget.heightPerMinute,
+              child: IgnorePointer(
+                ignoring: !widget.enabled,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Positioned.fill(
+                      top: hasHandles ? target : 0,
+                      bottom: hasHandles ? target : 0,
+                      right: hasHandles ? target : 0,
+                      child: InlineInputCard(
+                        key: ValueKey(widget.selectionSerial),
+                        selection: selection,
+                      ),
+                    ),
+                    if (hasHandles)
+                      Positioned(
+                        right: 0,
+                        top: target,
+                        bottom: target,
+                        width: target,
+                        child: GestureDetector(
+                          key: const Key('inlineMoveGrip'),
+                          behavior: HitTestBehavior.opaque,
+                          onLongPressStart: (details) =>
+                              _startMove(details.globalPosition),
+                          onLongPressMoveUpdate: (details) =>
+                              _move(details.globalPosition),
+                          child: const Center(
+                            child: Icon(Icons.drag_indicator, size: 16),
+                          ),
+                        ),
+                      ),
+                    if (hasHandles) _resizeHandle(true),
+                    if (hasHandles) _resizeHandle(false),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TimelineForeground extends CustomPainter {
+  _TimelineForeground({
+    required this.offset,
+    required this.heightPerMinute,
+    required this.labels,
+    required this.nowLine,
+  }) : super(repaint: offset);
+  final ValueNotifier<double> offset;
+  final double heightPerMinute;
+  final TimelineLabelsPainter labels;
+  final NowLinePainter nowLine;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+    canvas.translate(AppConstants.xs, -offset.value);
+    labels.paint(
+      canvas,
+      Size(
+        AppConstants.timeAxisWidth - AppConstants.xs * 2,
+        AppConstants.minutesPerDay * heightPerMinute,
+      ),
+    );
+    canvas.translate(AppConstants.timeAxisWidth - AppConstants.xs, 0);
+    nowLine.paint(
+      canvas,
+      Size(
+        size.width - AppConstants.timeAxisWidth,
+        AppConstants.minutesPerDay * heightPerMinute,
+      ),
+    );
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_TimelineForeground oldDelegate) => true;
 }

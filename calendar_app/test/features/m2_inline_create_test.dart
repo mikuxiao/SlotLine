@@ -2,10 +2,12 @@ import 'package:calendar_app/app.dart';
 import 'package:calendar_app/core/constants/app_constants.dart';
 import 'package:calendar_app/core/utils/time_utils.dart';
 import 'package:calendar_app/data/database/app_database.dart';
+import 'package:calendar_app/data/models/event_model.dart';
 import 'package:calendar_app/data/repositories/event_repository_impl.dart';
 import 'package:calendar_app/features/calendar/pages/day_view_page.dart';
 import 'package:calendar_app/features/calendar/widgets/back_to_now.dart';
 import 'package:calendar_app/features/calendar/widgets/calendar_body.dart';
+import 'package:calendar_app/features/calendar/widgets/event_edit_sheet.dart';
 import 'package:calendar_app/features/calendar/widgets/inline_input_card.dart';
 import 'package:calendar_app/features/calendar/widgets/week_strip.dart';
 import 'package:calendar_app/providers/inline_input_provider.dart';
@@ -17,7 +19,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// M2／T8 验收（§8.1）：点空档出时间块＋内联输入，不弹对话框；
-/// Enter／点框外＝落库并立即渲染，空内容＝取消；时长只有半小时／1 小时两档。
+/// Enter／点框外＝落库并立即渲染，空内容＝取消；默认一小时，小选区不提供微小手柄。
 
 /// currentTimeProvider 每分钟心跳，禁 pumpAndSettle（同 M1 约定）
 Future<void> settle(WidgetTester tester) async {
@@ -39,15 +41,26 @@ void main() {
 
   tearDown(() => db.close());
 
-  /// 空白库：整日无事件，点哪一格都是空档
-  Future<void> pumpEmptyHome(WidgetTester tester) async {
-    await tester.pumpWidget(ProviderScope(
-      overrides: <Override>[
-        sharedPreferencesProvider.overrideWithValue(prefs),
-        appDatabaseProvider.overrideWithValue(db),
-      ],
-      child: const CalendarApp(),
-    ));
+  /// 空白库：整日无事件，点哪一格都是空档。
+  /// [slowWrites]：真机 drift 在后台 isolate 写库，await 会跨好几帧；内存库同帧就回来，
+  /// 不加延迟复现不了「await 期间页面重建」那条时序。
+  Future<void> pumpEmptyHome(
+    WidgetTester tester, {
+    bool slowWrites = false,
+  }) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          appDatabaseProvider.overrideWithValue(db),
+          if (slowWrites)
+            eventRepositoryProvider.overrideWithValue(
+              _SlowCreateRepository(db),
+            ),
+        ],
+        child: const CalendarApp(),
+      ),
+    );
     await settle(tester);
   }
 
@@ -103,37 +116,69 @@ void main() {
     // 输入态不出现右下角回当前药丸（§6.3 层级）
     expect(find.byType(BackToNow), findsNothing);
 
-    // 默认档＝30 分钟，起始吸附到 30 分整
-    expect(slotOf(tester).durationInMinutes,
-        AppConstants.defaultDurationMinutes);
+    // 起始吸附到 30 分整；时长不给选（D50），一律 1 小时
+    expect(
+      slotOf(tester).durationInMinutes,
+      AppConstants.defaultDurationMinutes,
+    );
     final range = rangeMinutes(tester);
     expect(range[0] % 30, 0);
-    expect(range[1] - range[0], 30);
-    // 两个标准档胶囊都在
-    expect(find.byKey(const Key('durationChip30分钟')), findsOneWidget);
-    expect(find.byKey(const Key('durationChip1小时')), findsOneWidget);
+    expect(range[1] - range[0], 60);
+    expect(find.byKey(const Key('durationChip1小时')), findsNothing);
 
     await unmount(tester);
   });
 
-  testWidgets('输入标题 → 切 1 小时 → Enter 落库并立即渲染（§8.1）', (tester) async {
-    await pumpEmptyHome(tester);
+  for (final minutes in [120, -90]) {
+    testWidgets('空白长按平移 $minutes 分钟保留默认时长并按新起点保存', (tester) async {
+      await pumpEmptyHome(tester);
+      final body = tester.state<CalendarBodyState>(find.byType(CalendarBody));
+      body.jumpToOffset(300 * body.heightPerMinute);
+      await settle(tester);
+      final origin = tester.getRect(find.byType(CalendarBody)).center;
+      final beforeOffset = body.scrollOffset;
+      final gesture = await tester.startGesture(origin);
+      await tester.pump(const Duration(milliseconds: 600));
+      final anchor = slotOf(tester).startDateTime;
+      await gesture.moveBy(Offset(0, minutes * body.heightPerMinute));
+      await tester.pump();
+      await gesture.up();
+      await settle(tester);
+      final selection = slotOf(tester);
+      expect(selection.durationInMinutes, AppConstants.defaultDurationMinutes);
+      expect(selection.startDateTime, anchor.add(Duration(minutes: minutes)));
+      expect(body.scrollOffset, closeTo(beforeOffset, 1));
+      await tester.enterText(find.byType(TextField), '拖选范围');
+      await commitByDone(tester);
+      final saved = await DriftEventRepository(db).getEventsForDate(today);
+      expect(
+        saved.single.duration.inMinutes,
+        AppConstants.defaultDurationMinutes,
+      );
+      expect(saved.single.startTime, selection.startDateTime);
+      expect(tester.takeException(), isNull);
+      await unmount(tester);
+    });
+  }
+
+  testWidgets('输入标题 → Enter 落库并立即渲染，默认 1 小时（§8.1／D50）', (tester) async {
+    await pumpEmptyHome(tester, slowWrites: true);
     await tapEmptySlot(tester);
     final startMinutes = slotOf(tester).startDateTime
-            .difference(today)
-            .inMinutes;
+        .difference(today)
+        .inMinutes;
 
     await tester.enterText(find.byType(TextField), '夜跑');
     await settle(tester);
-    await tester.tap(find.byKey(const Key('durationChip1小时')));
-    await settle(tester);
 
-    expect(slotOf(tester).durationInMinutes, 60);
     expect(rangeMinutes(tester)[1] - rangeMinutes(tester)[0], 60);
 
     await commitByDone(tester);
 
     expect(find.byType(InlineInputCard), findsNothing);
+    // 模拟器实测回归：卡片拆树前那一帧回推选区，曾把输入态复活、底部工具条残留
+    expect(find.byKey(const Key('inlineRangeText')), findsNothing);
+    expect(container(tester).read(inlineInputProvider), isNull);
     final saved = await DriftEventRepository(db).getEventsForDate(today);
     expect(saved, hasLength(1));
     expect(saved.single.title, '夜跑');
@@ -141,6 +186,25 @@ void main() {
     expect(saved.single.startTime.difference(today).inMinutes, startMinutes);
     // 事件流回推，块立即渲染
     expect(find.text('夜跑'), findsOneWidget);
+
+    await unmount(tester);
+  });
+
+  testWidgets('点工具条「完成」＝落库，工具条与输入块一起收起', (tester) async {
+    await pumpEmptyHome(tester, slowWrites: true);
+    await tapEmptySlot(tester);
+    await tester.enterText(find.byType(TextField), '写周报');
+    await settle(tester);
+
+    await tester.tap(find.byKey(const Key('inlineSubmit')));
+    await settle(tester);
+
+    expect(find.byType(InlineInputCard), findsNothing);
+    expect(find.byKey(const Key('inlineRangeText')), findsNothing);
+    expect(container(tester).read(inlineInputProvider), isNull);
+    expect(find.byType(BackToNow), findsOneWidget);
+    final saved = await DriftEventRepository(db).getEventsForDate(today);
+    expect(saved.single.title, '写周报');
 
     await unmount(tester);
   });
@@ -177,7 +241,7 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('长按拖选同样接内联输入，时长仍是标准档', (tester) async {
+  testWidgets('长按拖选同样接内联输入，拖拽只平移选区、时长保持默认档', (tester) async {
     await pumpEmptyHome(tester);
     final rect = tester.getRect(find.byType(CalendarBody));
     final from = Offset(rect.center.dx, rect.center.dy - 40);
@@ -198,8 +262,107 @@ void main() {
     final after = slotOf(tester);
     expect(after.startDateTime.isAfter(before.startDateTime), isTrue);
     expect(TimeUtils.minutesOfDay(after.startDateTime) % 30, 0);
-    expect(after.durationInMinutes, 30);
+    expect(after.durationInMinutes, AppConstants.defaultDurationMinutes);
 
+    await unmount(tester);
+  });
+
+  for (final scale in [0.9, 1.8]) {
+    testWidgets('缩放 $scale：默认一小时选区无小手柄，保存后可从列表编辑时间', (tester) async {
+      const size = Size(800, 1000);
+      await tester.binding.setSurfaceSize(size);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            sharedPreferencesProvider.overrideWithValue(prefs),
+            appDatabaseProvider.overrideWithValue(db),
+          ],
+          child: MediaQuery(
+            data: MediaQueryData(
+              size: size,
+              textScaler: TextScaler.linear(scale),
+            ),
+            child: const CalendarApp(),
+          ),
+        ),
+      );
+      await settle(tester);
+      final body = tester.state<CalendarBodyState>(find.byType(CalendarBody));
+      body.jumpToOffset(300 * body.heightPerMinute);
+      await settle(tester);
+      await tapEmptySlot(tester);
+      final before = slotOf(tester);
+      expect(before.durationInMinutes, 60);
+      for (final key in [
+        'inlineResizeTop',
+        'inlineResizeBottom',
+        'inlineMoveGrip',
+      ]) {
+        expect(find.byKey(Key(key)), findsNothing);
+      }
+      await tester.enterText(find.byType(TextField), '短选区草稿');
+      await commitByDone(tester);
+      final saved = (await DriftEventRepository(db).getEventsForDate(today))
+          .single;
+      expect(saved.startTime, before.startDateTime);
+      expect(saved.duration.inMinutes, 60);
+      expect(saved.title, '短选区草稿');
+      await tester.tap(find.byKey(const Key('drawerMenu')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('dayRecords')));
+      await settle(tester);
+      final edit = find.byKey(Key('edit-${saved.id}'));
+      await tester.ensureVisible(edit);
+      await settle(tester);
+      await tester.tap(edit);
+      await settle(tester);
+      expect(
+        tester.widget<EventEditSheet>(find.byType(EventEditSheet)).event.id,
+        saved.id,
+      );
+      expect(find.byKey(const Key('eventEditStartTime')), findsOneWidget);
+      expect(find.byKey(const Key('eventEditEndTime')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await unmount(tester);
+    });
+  }
+
+  testWidgets('双指缩放保持焦点时刻、不误建选区，松手恢复滚动', (tester) async {
+    await pumpEmptyHome(tester);
+    final body = tester.state<CalendarBodyState>(find.byType(CalendarBody));
+    body.jumpToOffset(300);
+    await settle(tester);
+    final rect = tester.getRect(find.byType(CalendarBody));
+    final center = rect.center;
+    final initial = body.heightPerMinute;
+    final minute = (body.scrollOffset + rect.height / 2) / initial;
+    final first = await tester.startGesture(
+      center - const Offset(0, 50),
+      pointer: 1,
+    );
+    final second = await tester.startGesture(
+      center + const Offset(0, 50),
+      pointer: 2,
+    );
+    await tester.pump();
+    await first.moveBy(const Offset(0, -20));
+    await tester.pump();
+    await second.moveBy(const Offset(0, 20));
+    await settle(tester);
+    expect(body.heightPerMinute, closeTo(initial * 1.4, 0.01));
+    expect(
+      (body.scrollOffset + rect.height / 2) / body.heightPerMinute,
+      closeTo(minute, 1),
+    );
+    await second.up();
+    await first.up();
+    await settle(tester);
+    expect(find.byType(InlineInputCard), findsNothing);
+    final offset = body.scrollOffset;
+    await tester.dragFrom(center, const Offset(0, -80));
+    await settle(tester);
+    expect(body.scrollOffset, greaterThan(offset));
     await unmount(tester);
   });
 
@@ -209,16 +372,21 @@ void main() {
     await tester.binding.setSurfaceSize(outer);
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
-    await tester.pumpWidget(ProviderScope(
-      overrides: <Override>[
-        sharedPreferencesProvider.overrideWithValue(prefs),
-        appDatabaseProvider.overrideWithValue(db),
-      ],
-      child: MediaQuery(
-        data: const MediaQueryData(size: outer, textScaler: TextScaler.linear(scale)),
-        child: const CalendarApp(),
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          appDatabaseProvider.overrideWithValue(db),
+        ],
+        child: MediaQuery(
+          data: const MediaQueryData(
+            size: outer,
+            textScaler: TextScaler.linear(scale),
+          ),
+          child: const CalendarApp(),
+        ),
       ),
-    ));
+    );
     await settle(tester);
 
     final inner = MediaQuery.of(tester.element(find.byType(DayViewPage)));
@@ -230,8 +398,21 @@ void main() {
     // 物理尺寸＝设计尺寸 × scale（getRect 走全局坐标，含 Transform）
     final strip = tester.getRect(find.byType(WeekStrip));
     expect(strip.width, closeTo(outer.width, 0.5));
-    expect(strip.height, closeTo(AppConstants.weekStripHeight * scale, 0.5));
+    expect(
+      strip.height,
+      closeTo(tester.getSize(find.byType(WeekStrip)).height * scale, 0.5),
+    );
 
     await unmount(tester);
   });
+}
+
+class _SlowCreateRepository extends DriftEventRepository {
+  _SlowCreateRepository(super.db);
+
+  @override
+  Future<void> createEvent(Event event) async {
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    return super.createEvent(event);
+  }
 }

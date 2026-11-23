@@ -1,414 +1,364 @@
+import 'package:calendar_view/calendar_view.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:infinite_calendar_view/infinite_calendar_view.dart';
 
-/// M0 技术验证（Q12 / T4）
-/// 对象：infinite_calendar_view 2.12.0 + 我们自研的手势层。
-/// 这些用例是"事实记录"，不是回归测试；M1 起可删可留。
+/// Executable calendar_view 2.0.0 contracts, independent of the demo's gestures.
 void main() {
   final day = DateTime(2026, 10, 8);
+  late EventController<String> controller;
+  late GlobalKey<DayViewState<String>> viewKey;
+  late Map<String, Rect> tiles;
+  late List<DateTime> taps;
+  late List<DateTime> holds;
+  late List<String> moves;
+  late List<DateTime> pages;
 
-  late EventsController controller;
-  late List<String> log;
+  CalendarEventData<String> event(
+    String id,
+    DateTime date,
+    int start,
+    int end,
+  ) => CalendarEventData<String>(
+    date: date,
+    title: id,
+    event: id,
+    startTime: date.add(Duration(minutes: start)),
+    endTime: date.add(Duration(minutes: end)),
+  );
 
   setUp(() {
-    controller = EventsController();
-    log = <String>[];
-    // 事件放在 01:00–02:00，heightPerMinute=2 时落在初始视口内
-    controller.updateCalendarData(
-      (data) => data.addEvents([
-        Event(
-          startTime: day.add(const Duration(hours: 1)),
-          endTime: day.add(const Duration(hours: 2)),
-          title: '测试事件',
-        ),
-      ]),
-    );
+    controller = EventController<String>()..add(event('first', day, 540, 600));
+    viewKey = GlobalKey<DayViewState<String>>();
+    tiles = {};
+    taps = [];
+    holds = [];
+    moves = [];
+    pages = [];
   });
+  tearDown(() => controller.dispose());
 
   Widget host({
-    bool emptyOverlay = false,
-    bool longPressMoveLayer = false,
-  }) {
-    return MaterialApp(
-      home: Scaffold(
-        body: SizedBox(
-          width: 400,
-          height: 600,
-          child: Stack(
-            children: [
-              EventsPlanner(
-                controller: controller,
-                initialDate: day,
-                daysShowed: 1,
-                heightPerMinute: 2,
-                onVerticalScrollChange: (offset) =>
-                    log.add('scroll:${offset.round()}'),
-                dayParam: DayParam(
-                  onSlotMinutesRound: 30,
-                  onSlotTap: (c, exact, round) => log.add('libTap'),
-                  onSlotLongTap: (c, exact, round) => log.add('libLongTap'),
-                  dayEventBuilder: (event, height, width, hpm) =>
-                      longPressMoveLayer
-                          ? _BlockLongPressMove(
-                              log: log, height: height, width: width)
-                          : _BlockTwoRecognizers(
-                              log: log, height: height, width: width),
-                ),
-              ),
-              if (emptyOverlay)
-                Positioned.fill(child: _EmptyAreaPanLayer(log: log)),
-            ],
-          ),
+    double hpm = 2,
+    DateTime? initialDay,
+    bool moveLayer = false,
+    DetectorBuilder? detector,
+    EventArranger<String>? arranger,
+  }) => MaterialApp(
+    home: Scaffold(
+      body: SizedBox(
+        width: 400,
+        height: 600,
+        child: DayView<String>(
+          key: viewKey,
+          controller: controller,
+          initialDay: initialDay ?? day,
+          minDay: day.subtract(const Duration(days: 2)),
+          maxDay: day.add(const Duration(days: 2)),
+          dayTitleBuilder: DayHeader.hidden,
+          startHour: 8,
+          heightPerMinute: hpm,
+          timeLineWidth: 50,
+          verticalLineOffset: 10,
+          hourIndicatorSettings: const HourIndicatorSettings(offset: 5),
+          liveTimeIndicatorSettings: LiveTimeIndicatorSettings.none(),
+          keepScrollOffset: false,
+          scrollPhysics: const ClampingScrollPhysics(),
+          minuteSlotSize: MinuteSlotSize.minutes30,
+          onDateTap: taps.add,
+          onDateLongPress: detector == null ? holds.add : null,
+          dayDetectorBuilder: detector,
+          onPageChange: (date, _) => pages.add(date),
+          eventArranger: arranger,
+          eventTileBuilder: (date, events, bounds, start, end) {
+            final id = events.single.event!;
+            tiles[id] = bounds;
+            final box = ColoredBox(key: ValueKey(id), color: Colors.blue);
+            return moveLayer ? _MoveProbe(log: moves, child: box) : box;
+          },
         ),
       ),
-    );
-  }
-
-  /// 库每次 build 都用 `Future(()=>...)` 排一个零时长 timer（events_planner.dart:492），
-  /// 测试结束前必须让它跑掉，否则报 "Timer is still pending"。
-  Future<void> finish(WidgetTester tester) async {
-    await tester.pumpAndSettle();
-    await tester.pump(const Duration(milliseconds: 100));
-  }
-
-  Future<void> pressHoldDrag(
-    WidgetTester tester,
-    Offset from,
-    Offset delta, {
-    Duration hold = const Duration(milliseconds: 250),
-  }) async {
-    final gesture = await tester.startGesture(from);
-    await tester.pump(hold);
-    for (var i = 0; i < 10; i++) {
-      await gesture.moveBy(delta / 10);
-      await tester.pump(const Duration(milliseconds: 16));
-    }
-    await gesture.up();
-    await finish(tester);
-  }
+    ),
+  );
 
   Offset emptySpot(WidgetTester tester) =>
-      tester.getTopLeft(find.byType(EventsPlanner)) + const Offset(250, 450);
+      tester.getTopLeft(find.byType(DayView<String>)) + const Offset(250, 460);
 
-  testWidgets('V1 库自带拖拽是 opt-in：不套 DraggableEventWidget 时树里没有 Draggable',
-      (tester) async {
+  testWidgets('V1 day geometry subtracts startHour and timeline gutter', (
+    tester,
+  ) async {
     await tester.pumpWidget(host());
-    await finish(tester);
-
-    expect(find.byWidgetPredicate((w) => w is Draggable), findsNothing);
+    await tester.pumpAndSettle();
+    // 400 - timeline 50 - line offset 5 - vertical offset 10 = 335.
+    expect(tiles['first'], const Rect.fromLTWH(0, 120, 335, 120));
+    expect(
+      tester.getRect(find.byKey(const ValueKey('first'))),
+      const Rect.fromLTWH(65, 120, 335, 120),
+    );
+    expect(
+      find.byWidgetPredicate((widget) => widget is Draggable),
+      findsNothing,
+    );
   });
 
-  testWidgets('V2 文档原方案（长按识别器 + pan 识别器并存）：pan 永远不触发',
-      (tester) async {
+  testWidgets('V2 SideEventArranger lays overlapping events side by side', (
+    tester,
+  ) async {
+    controller.add(event('second', day, 570, 630));
     await tester.pumpWidget(host());
-    await finish(tester);
-
-    await pressHoldDrag(
-        tester, tester.getCenter(find.byKey(const Key('block'))), const Offset(0, 60));
-
-    debugPrint('V2 log = $log');
-    expect(log, contains('two:longPress'), reason: '200ms 长按识别器触发');
-    expect(log.any((e) => e.startsWith('two:pan')), isFalse,
-        reason: '长按先赢下竞技场后，同一指针序列的 pan 不可能再触发');
+    await tester.pumpAndSettle();
+    final first = tiles['first']!;
+    final second = tiles['second']!;
+    expect(first.top, 120);
+    expect(second.top, 180);
+    expect(first.height, 120);
+    expect(second.height, 120);
+    expect(first.width, 167.5);
+    expect(second.width, 167.5);
+    expect(first.overlaps(second), isFalse);
+    expect([first.left, second.left]..sort(), [0, 167.5]);
   });
 
-  testWidgets('V3 修正方案（长按识别器的 move 回调）：拖拽生效且能拿到全局坐标，期间不滚动',
-      (tester) async {
-    await tester.pumpWidget(host(longPressMoveLayer: true));
-    await finish(tester);
-
-    await pressHoldDrag(
-        tester, tester.getCenter(find.byKey(const Key('block'))), const Offset(0, 60));
-
-    debugPrint('V3 log = $log');
-    expect(log.any((e) => e.startsWith('lp:start')), isTrue);
-    expect(log.where((e) => e.startsWith('lp:update:global=')).length,
-        greaterThan(0),
-        reason: 'onLongPressMoveUpdate 的 globalPosition 可用（跨日判定依赖它）');
-    expect(log.any((e) => e == 'lp:end'), isTrue);
-    expect(log.any((e) => e.startsWith('scroll:')), isFalse,
-        reason: '拖事件期间不应带动时间轴滚动');
+  testWidgets('V3 custom long-press move owns the pointer without scrolling', (
+    tester,
+  ) async {
+    await tester.pumpWidget(host(moveLayer: true));
+    await tester.pumpAndSettle();
+    final scroll = viewKey.currentState!.scrollController;
+    final before = scroll.offset;
+    final origin = tester.getCenter(find.byKey(const ValueKey('first')));
+    final gesture = await tester.startGesture(origin);
+    await tester.pump(const Duration(milliseconds: 250));
+    await gesture.moveBy(const Offset(0, 60));
+    await tester.pump();
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(moves.first, 'start');
+    expect(moves, contains('move:60.0'));
+    expect(moves.last, 'end');
+    expect(scroll.offset, before);
+    expect(
+      holds,
+      isEmpty,
+      reason: 'Event tiles intercept the detector below them',
+    );
   });
 
-  testWidgets('V4 基线：没有覆盖层时，空白区单指拖动 = 时间轴滚动', (tester) async {
+  testWidgets('V4 empty-area quick drag scrolls instead of long pressing', (
+    tester,
+  ) async {
     await tester.pumpWidget(host());
-    await finish(tester);
-
-    await pressHoldDrag(tester, emptySpot(tester), const Offset(0, -120),
-        hold: Duration.zero);
-
-    debugPrint('V4 log = $log');
-    expect(log.any((e) => e.startsWith('scroll:')), isTrue);
+    await tester.pumpAndSettle();
+    final scroll = viewKey.currentState!.scrollController;
+    expect(scroll.hasClients, isTrue);
+    await tester.dragFrom(emptySpot(tester), const Offset(0, -120));
+    await tester.pumpAndSettle();
+    expect(scroll.offset, greaterThan(0));
+    expect(holds, isEmpty);
+    expect(taps, isEmpty);
   });
 
-  testWidgets('V5 D10 冲突：空白区加一层按下即拖的 pan 层后，时间轴滚不动了',
-      (tester) async {
-    await tester.pumpWidget(host(emptyOverlay: true));
-    await finish(tester);
-
-    await pressHoldDrag(tester, emptySpot(tester), const Offset(0, -120),
-        hold: Duration.zero);
-
-    debugPrint('V5 log = $log');
-    expect(log.any((e) => e == 'overlay:panStart'), isTrue);
-    expect(log.any((e) => e.startsWith('scroll:')), isFalse,
-        reason: '证实：拖选层与纵向滚动互斥，二者只能取其一');
-  });
-
-  testWidgets('V6 空白区静止按住 600ms：库的长按仍触发，必须显式中和', (tester) async {
-    await tester.pumpWidget(host(emptyOverlay: true));
-    await finish(tester);
-
+  testWidgets('V5 default hold reports one slot, not a drag-selection range', (
+    tester,
+  ) async {
+    await tester.pumpWidget(host());
+    await tester.pumpAndSettle();
     final gesture = await tester.startGesture(emptySpot(tester));
     await tester.pump(const Duration(milliseconds: 600));
+    expect(holds, [day.add(const Duration(hours: 11, minutes: 30))]);
+    await gesture.moveBy(const Offset(0, 90));
+    await tester.pump();
     await gesture.up();
-    await finish(tester);
-
-    debugPrint('V6 log = $log');
-    expect(log.any((e) => e == 'libLongTap'), isTrue,
-        reason: '库在空白区无条件注册 tap/双击/长按，需按需关掉入口回调');
+    await tester.pumpAndSettle();
+    expect(holds, hasLength(1));
+    expect(viewKey.currentState!.scrollController.offset, 0);
+    expect(taps, isEmpty);
   });
 
-  testWidgets('V7 空白区轻点：库的 onSlotTap 要等多久才回调', (tester) async {
-    await tester.pumpWidget(host());
-    await finish(tester);
-
-    await tester.tapAt(emptySpot(tester));
-    await tester.pump(const Duration(milliseconds: 100));
-    debugPrint('V7 @100ms log = $log');
-    expect(log.any((e) => e == 'libTap'), isFalse,
-        reason: '库把 tap 与 doubleTap 绑进同一竞技场，单击要等 doubleTap 超时');
-
-    await tester.pump(const Duration(milliseconds: 400));
-    debugPrint('V7 @500ms log = $log');
-    expect(log.any((e) => e == 'libTap'), isTrue);
-    await finish(tester);
-  });
-
-  testWidgets('V8 缩放参数：heightPerMinute 即每分钟像素，pinch 可关', (tester) async {
-    await tester.pumpWidget(host());
-    await finish(tester);
-
-    final state = tester.state<EventsPlannerState>(find.byType(EventsPlanner));
-    debugPrint('V8 heightPerMinute=${state.heightPerMinute} '
-        'dayWidth=${state.dayWidth} controllers 可见=${state.mainVerticalController.hasClients}');
-    expect(state.heightPerMinute, 2);
-    expect(state.mainVerticalController.hasClients, isTrue,
-        reason: '自研层可读写滚动位置');
-  });
-
-  testWidgets('V9 D30：自定义 EventArranger 被调用，且 left/right/top/bottom 是四边内缩',
-      (tester) async {
-    controller.updateCalendarData((data) => data.addEvents([
-          Event(
-            startTime: day.add(const Duration(hours: 3)),
-            endTime: day.add(const Duration(hours: 4)),
-            title: '第二个重叠事件',
-          ),
-        ]));
-
-    final builderArgs = <String>[];
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
-        body: SizedBox(
-          width: 400,
-          height: 600,
-          child: EventsPlanner(
-            controller: controller,
-            initialDate: day,
-            daysShowed: 1,
-            heightPerMinute: 2,
-            dayEventsArranger: _FixedArranger(log, left: 100, right: 100),
-            dayParam: DayParam(
-              onSlotMinutesRound: 30,
-              dayEventBuilder: (event, height, width, hpm) {
-                builderArgs.add('builder:h=${height.round()}:w=${width.round()}');
-                return _BlockTwoRecognizers(
-                    log: log, height: height, width: width);
+  testWidgets(
+    'V6 custom dayDetectorBuilder replaces the default slot detector',
+    (tester) async {
+      DateTime? detectedDate;
+      Size? detectedSize;
+      double? detectedHpm;
+      MinuteSlotSize? detectedSlot;
+      var customTaps = 0;
+      await tester.pumpWidget(
+        host(
+          detector:
+              ({
+                required date,
+                required height,
+                required width,
+                required heightPerMinute,
+                required minuteSlotSize,
+              }) {
+                detectedDate = date;
+                detectedSize = Size(width, height);
+                detectedHpm = heightPerMinute;
+                detectedSlot = minuteSlotSize;
+                return GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => customTaps++,
+                  child: SizedBox(width: width, height: height),
+                );
               },
-            ),
-          ),
         ),
-      ),
-    ));
-    await finish(tester);
+      );
+      await tester.pumpAndSettle();
+      expect(detectedDate, day);
+      expect(detectedSize, const Size(400, 1920));
+      expect(detectedHpm, 2);
+      expect(detectedSlot, MinuteSlotSize.minutes30);
+      await tester.tapAt(emptySpot(tester));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(customTaps, 1);
+      expect(
+        taps,
+        isEmpty,
+        reason: 'No implicit library tap behind a custom detector',
+      );
+      expect(find.byType(DefaultPressDetector), findsNothing);
+    },
+  );
 
-    debugPrint('V9 log = $log');
-    debugPrint('V9 builderArgs = $builderArgs');
-    final arrangeCall = log.firstWhere((e) => e.startsWith('arrange:'));
-    final dayWidth =
-        double.parse(RegExp(r'dayW=([\d.]+)').firstMatch(arrangeCall)!.group(1)!);
-    final dayHeight =
-        double.parse(RegExp(r'dayH=([\d.]+)').firstMatch(arrangeCall)!.group(1)!);
+  testWidgets(
+    'V7 default tap reports the 30-minute slot without double-tap delay',
+    (tester) async {
+      await tester.pumpWidget(host());
+      await tester.pumpAndSettle();
+      await tester.tapAt(emptySpot(tester));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(taps, [day.add(const Duration(hours: 11, minutes: 30))]);
+      expect(holds, isEmpty);
+    },
+  );
 
-    // 关键事实：left/right 是"距左右边的内缩"，top/bottom 是"距上下边的内缩"
-    expect(builderArgs, isNotEmpty);
-    for (final arg in builderArgs.toSet()) {
-      final w = double.parse(RegExp(r'w=([-\d.]+)').firstMatch(arg)!.group(1)!);
-      expect(w, closeTo(dayWidth - 200, 1),
-          reason: 'width = dayWidth - (left + right)，不是 right - left');
-      final h = double.parse(RegExp(r'h=([-\d.]+)').firstMatch(arg)!.group(1)!);
-      expect(h, closeTo(120, 1),
-          reason: 'height = plannerHeight - (top + bottom)；两段事件都是 1 小时 * 2px/分钟');
-      expect(h, lessThan(dayHeight));
-    }
-  });
+  testWidgets(
+    'V8 zoom rebuild updates geometry; day changes require jumpToDate',
+    (tester) async {
+      final tomorrow = day.add(const Duration(days: 1));
+      controller.add(event('tomorrow', tomorrow, 540, 600));
+      await tester.pumpWidget(host());
+      await tester.pumpAndSettle();
+      final state = viewKey.currentState!;
+      final scroll = state.scrollController;
+      scroll.jumpTo(80);
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(host(hpm: 3, initialDay: tomorrow));
+      await tester.pumpAndSettle();
+      expect(viewKey.currentState, same(state));
+      expect(
+        state.currentDate,
+        day,
+        reason: 'initialDay is initialization, not navigation',
+      );
+      expect(state.scrollController, same(scroll));
+      expect(scroll.positions, hasLength(1));
+      expect(tiles['first'], const Rect.fromLTWH(0, 180, 335, 180));
+      scroll.jumpTo(120); // The caller can restore a logical minute after zoom.
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(find.byKey(const ValueKey('first'))).dy, 60);
+      state.jumpToDate(tomorrow);
+      await tester.pumpAndSettle();
+      expect(state.currentDate, tomorrow);
+      expect(pages.last, tomorrow);
+      expect(find.byKey(const ValueKey('tomorrow')), findsOneWidget);
+      expect(tiles['tomorrow'], const Rect.fromLTWH(0, 180, 335, 180));
+      expect(scroll.positions, hasLength(1));
+      expect(
+        scroll.offset,
+        0,
+        reason: 'keepScrollOffset false resets to startDuration on day change',
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'V9 custom arranger receives date/startHour and returns edge insets',
+    (tester) async {
+      final arranger = _FixedArranger();
+      await tester.pumpWidget(host(arranger: arranger));
+      await tester.pumpAndSettle();
+      expect(arranger.date, day);
+      expect(arranger.start, 8);
+      expect(arranger.size, const Size(335, 1920));
+      expect(arranger.hpm, 2);
+      // left/right are insets within the event area; bounds are real coordinates.
+      expect(tiles['first'], const Rect.fromLTWH(20, 120, 285, 120));
+      expect(
+        tester.getRect(find.byKey(const ValueKey('first'))),
+        const Rect.fromLTWH(85, 120, 285, 120),
+      );
+    },
+  );
 }
 
-/// D30 探针：按库的真实语义返回四边内缩（top 距顶、bottom 距底、left/right 同）
-class _FixedArranger extends EventArranger {
-  _FixedArranger(this.log, {required this.left, required this.right});
-
+class _MoveProbe extends StatelessWidget {
+  const _MoveProbe({required this.log, required this.child});
   final List<String> log;
-  final double left;
-  final double right;
+  final Widget child;
 
   @override
-  List<OrganizedEvent> arrange({
-    required List<Event> events,
+  Widget build(BuildContext context) => RawGestureDetector(
+    behavior: HitTestBehavior.opaque,
+    gestures: {
+      LongPressGestureRecognizer:
+          GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
+            () => LongPressGestureRecognizer(
+              duration: const Duration(milliseconds: 200),
+            ),
+            (instance) => instance
+              ..onLongPressStart = (_) {
+                log.add('start');
+              }
+              ..onLongPressMoveUpdate = (details) {
+                log.add('move:${details.offsetFromOrigin.dy}');
+              }
+              ..onLongPressEnd = (_) {
+                log.add('end');
+              },
+          ),
+    },
+    child: child,
+  );
+}
+
+class _FixedArranger extends EventArranger<String> {
+  DateTime? date;
+  int? start;
+  Size? size;
+  double? hpm;
+
+  @override
+  List<OrganizedCalendarEventData<String>> arrange({
+    required List<CalendarEventData<String>> events,
     required double height,
     required double width,
     required double heightPerMinute,
+    required int startHour,
+    required DateTime calendarViewDate,
   }) {
-    log.add('arrange:n=${events.length}:dayH=${height.round()}'
-        ':dayW=${width.round()}:hpm=$heightPerMinute');
+    date = calendarViewDate;
+    start = startHour;
+    size = Size(width, height);
+    hpm = heightPerMinute;
+    final origin = calendarViewDate.add(Duration(hours: startHour));
     return [
-      for (final e in events)
-        () {
-          final dayStart =
-              DateTime(e.startTime.year, e.startTime.month, e.startTime.day);
-          final end =
-              e.endTime ?? e.startTime.add(const Duration(minutes: 30));
-          final topInset =
-              e.startTime.difference(dayStart).inMinutes * heightPerMinute;
-          final bottomInset = height -
-              end.difference(dayStart).inMinutes * heightPerMinute;
-          return OrganizedEvent(
-            startDuration: e.startTime,
-            endDuration: end,
-            top: topInset,
-            bottom: bottomInset,
-            left: left,
-            right: right,
-            event: e,
-          );
-        }(),
+      for (final event in events)
+        OrganizedCalendarEventData<String>(
+          events: [event],
+          calendarViewDate: calendarViewDate,
+          startDuration: event.startTime!,
+          endDuration: event.endTime!,
+          top: event.startTime!.difference(origin).inMinutes * heightPerMinute,
+          bottom:
+              height -
+              event.endTime!.difference(origin).inMinutes * heightPerMinute,
+          left: 20,
+          right: 30,
+        ),
     ];
-  }
-}
-
-/// 文档《核心 Widget 实现示例.md》现在的写法：长按 + pan 两条识别器
-class _BlockTwoRecognizers extends StatelessWidget {
-  const _BlockTwoRecognizers(
-      {required this.log, required this.height, required this.width});
-
-  final List<String> log;
-  final double height;
-  final double width;
-
-  @override
-  Widget build(BuildContext context) {
-    return RawGestureDetector(
-      behavior: HitTestBehavior.opaque,
-      gestures: <Type, GestureRecognizerFactory>{
-        LongPressGestureRecognizer:
-            GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
-          () => LongPressGestureRecognizer(
-              duration: const Duration(milliseconds: 200)),
-          (instance) => instance
-            ..onLongPressStart = (details) {
-              log.add('two:longPress');
-            },
-        ),
-        VerticalDragGestureRecognizer:
-            GestureRecognizerFactoryWithHandlers<VerticalDragGestureRecognizer>(
-          () => VerticalDragGestureRecognizer(),
-          (instance) => instance
-            ..onStart = (details) {
-              log.add('two:panStart');
-            }
-            ..onUpdate = (details) {
-              log.add('two:panUpdate:global=${details.globalPosition}');
-            },
-        ),
-      },
-      child: _box(),
-    );
-  }
-
-  Widget _box() => SizedBox(
-      key: const Key('block'),
-      height: height,
-      width: width,
-      child: const ColoredBox(color: Colors.blue));
-}
-
-/// 修正写法：只用一个长按识别器，拖动走它的 move 回调
-class _BlockLongPressMove extends StatelessWidget {
-  const _BlockLongPressMove(
-      {required this.log, required this.height, required this.width});
-
-  final List<String> log;
-  final double height;
-  final double width;
-
-  @override
-  Widget build(BuildContext context) {
-    return RawGestureDetector(
-      behavior: HitTestBehavior.opaque,
-      gestures: <Type, GestureRecognizerFactory>{
-        LongPressGestureRecognizer:
-            GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
-          () => LongPressGestureRecognizer(
-              duration: const Duration(milliseconds: 200)),
-          (instance) => instance
-            ..onLongPressStart = (details) {
-              log.add('lp:start:global=${details.globalPosition}');
-            }
-            ..onLongPressMoveUpdate = (details) {
-              log.add('lp:update:global=${details.globalPosition}');
-            }
-            ..onLongPressEnd = (details) {
-              log.add('lp:end');
-            },
-        ),
-      },
-      child: SizedBox(
-        key: const Key('block'),
-        height: height,
-        width: width,
-        child: const ColoredBox(color: Colors.blue),
-      ),
-    );
-  }
-}
-
-/// D10 的空白区拖选层：按下即拖，无长按
-class _EmptyAreaPanLayer extends StatelessWidget {
-  const _EmptyAreaPanLayer({required this.log});
-
-  final List<String> log;
-
-  @override
-  Widget build(BuildContext context) {
-    return RawGestureDetector(
-      behavior: HitTestBehavior.translucent,
-      gestures: <Type, GestureRecognizerFactory>{
-        VerticalDragGestureRecognizer:
-            GestureRecognizerFactoryWithHandlers<VerticalDragGestureRecognizer>(
-          () => VerticalDragGestureRecognizer(),
-          (instance) => instance
-            ..onStart = (details) {
-              log.add('overlay:panStart');
-            }
-            ..onUpdate = (details) {
-              log.add('overlay:panUpdate:global=${details.globalPosition}');
-            },
-        ),
-      },
-      child: const SizedBox.expand(),
-    );
   }
 }

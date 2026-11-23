@@ -68,20 +68,19 @@ class Event {
     String? calendarId,
     DateTime? createdAt,
     DateTime? updatedAt,
-  }) =>
-      Event(
-        id: id,
-        title: title ?? this.title,
-        startTime: startTime ?? this.startTime,
-        endTime: endTime ?? this.endTime,
-        color: color ?? this.color,
-        location: location ?? this.location,
-        notes: notes ?? this.notes,
-        isAllDay: isAllDay ?? this.isAllDay,
-        calendarId: calendarId ?? this.calendarId,
-        createdAt: createdAt ?? this.createdAt,
-        updatedAt: updatedAt ?? DateTime.now(),
-      );
+  }) => Event(
+    id: id,
+    title: title ?? this.title,
+    startTime: startTime ?? this.startTime,
+    endTime: endTime ?? this.endTime,
+    color: color ?? this.color,
+    location: location ?? this.location,
+    notes: notes ?? this.notes,
+    isAllDay: isAllDay ?? this.isAllDay,
+    calendarId: calendarId ?? this.calendarId,
+    createdAt: createdAt ?? this.createdAt,
+    updatedAt: updatedAt ?? DateTime.now(),
+  );
 
   @override
   bool operator ==(Object other) =>
@@ -97,8 +96,17 @@ class Event {
       other.calendarId == calendarId;
 
   @override
-  int get hashCode => Object.hash(id, title, startTime, endTime, color, location,
-      notes, isAllDay, calendarId);
+  int get hashCode => Object.hash(
+    id,
+    title,
+    startTime,
+    endTime,
+    color,
+    location,
+    notes,
+    isAllDay,
+    calendarId,
+  );
 
   @override
   String toString() => 'Event($id, $title, $startTime→$endTime)';

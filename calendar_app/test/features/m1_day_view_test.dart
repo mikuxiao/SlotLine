@@ -1,5 +1,4 @@
 import 'package:calendar_app/app.dart';
-import 'package:calendar_app/core/constants/app_constants.dart';
 import 'package:calendar_app/core/utils/time_utils.dart';
 import 'package:calendar_app/data/database/app_database.dart';
 import 'package:calendar_app/data/repositories/event_repository_impl.dart';
@@ -46,14 +45,16 @@ void main() {
       await repo.createEvent(e);
     }
 
-    await tester.pumpWidget(ProviderScope(
-      overrides: <Override>[
-        sharedPreferencesProvider.overrideWithValue(prefs),
-        appDatabaseProvider.overrideWithValue(db),
-      ],
-      // 走真实 App：备案5 的 TimelineTokens 由 AppTheme 挂到主题扩展上
-      child: const CalendarApp(),
-    ));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          appDatabaseProvider.overrideWithValue(db),
+        ],
+        // 走真实 App：备案5 的 TimelineTokens 由 AppTheme 挂到主题扩展上
+        child: const CalendarApp(),
+      ),
+    );
     await settle(tester);
   }
 
@@ -87,8 +88,10 @@ void main() {
   testWidgets('备案5 记录块渲染：重叠并排、短块降级（T9/T56）', (tester) async {
     await pumpHome(tester);
 
-    expect(find.byType(EventBlock),
-        findsNWidgets(DriftEventRepository.demoEvents(today).length));
+    expect(
+      find.byType(EventBlock),
+      findsNWidgets(DriftEventRepository.demoEvents(today).length),
+    );
     expect(find.text('晨会'), findsOneWidget);
     expect(find.text('写代码'), findsOneWidget);
     expect(find.text('与设计对齐'), findsOneWidget); // 与「写代码」重叠 → 并排
@@ -111,8 +114,10 @@ void main() {
     await tester.tap(tomorrowCell);
     await settle(tester);
 
-    expect(tester.state<CalendarBodyState>(find.byType(CalendarBody)).widget.day,
-        isNot(before));
+    expect(
+      tester.state<CalendarBodyState>(find.byType(CalendarBody)).widget.day,
+      isNot(before),
+    );
     await unmountHome(tester);
   });
 
@@ -132,42 +137,93 @@ void main() {
 
     // 密度条要留在格内：ListView 给格子的只是松散高度，不显式撑满行高时
     // 选中底色矮于一行、末行的密度条会溢到框外被裁（D47 真机截图踩到）
-    final listRect = tester.getRect(find.descendant(
-        of: find.byType(WeekStrip), matching: find.byType(ListView)));
+    final listRect = tester.getRect(
+      find.descendant(
+        of: find.byType(WeekStrip),
+        matching: find.byType(ListView),
+      ),
+    );
     final bars = find.byKey(const Key('weekDensityBar')); // 每格一条，取居中那格
     final barRects = <Rect>[
       for (final e in bars.evaluate()) tester.getRect(find.byWidget(e.widget)),
     ];
-    final centerBar = barRects.reduce((a, b) => (a.center - strip.center).distance <=
-            (b.center - strip.center).distance
-        ? a
-        : b);
+    final centerBar = barRects.reduce(
+      (a, b) =>
+          (a.center - strip.center).distance <=
+              (b.center - strip.center).distance
+          ? a
+          : b,
+    );
     expect(centerBar.bottom, lessThanOrEqualTo(listRect.bottom));
     expect(centerBar.top, greaterThanOrEqualTo(listRect.top));
 
-    final before =
-        tester.state<CalendarBodyState>(find.byType(CalendarBody)).widget.day;
+    final before = tester
+        .state<CalendarBodyState>(find.byType(CalendarBody))
+        .widget
+        .day;
     // 向左拖三格：分步 move＋pump，松手不带惯性，只看吸附判定
-    final gesture = await tester.startGesture(strip.center);
+    final cells = find.byType(WeekCell);
+    final cellWidth = tester.getRect(cells.first).width;
+    final gesture = await tester.startGesture(listRect.center);
     for (var i = 0; i < 6; i++) {
-      await gesture.moveBy(const Offset(-AppConstants.weekCellWidth / 2, 0));
+      await gesture.moveBy(Offset(-cellWidth / 2, 0));
       await tester.pump();
     }
     await gesture.up();
     await settle(tester);
 
     final after = container(tester).read(currentDateProvider);
-    expect(TimeUtils.dayStartOf(after),
-        TimeUtils.dayStartOf(before).add(const Duration(days: 3)));
+    expect(
+      TimeUtils.dayStartOf(after),
+      TimeUtils.dayStartOf(before).add(const Duration(days: 3)),
+    );
     final afterCell = find.descendant(
       of: find.byType(WeekStrip),
       matching: find.text('${after.day}'),
     );
     expect(
-      (tester.getCenter(afterCell).dx - tester.getRect(find.byType(WeekStrip)).center.dx)
+      (tester.getCenter(afterCell).dx -
+              tester.getRect(find.byType(WeekStrip)).center.dx)
           .abs(),
       lessThan(1.0),
     );
+    await unmountHome(tester);
+  });
+
+  testWidgets('缩放0.9时撤销与关闭命中至少48，关闭只移除提示', (tester) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 0.9;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await pumpHome(tester);
+    final scope = container(tester);
+    final event = DriftEventRepository.demoEvents(today).first;
+    scope
+        .read(undoStackProvider.notifier)
+        .push(
+          UndoAction(
+            before: event,
+            after: event.copyWith(title: '更新'),
+          ),
+        );
+    scope
+        .read(uiEventBusProvider)
+        .emit(const ShowSnackEvent(message: '已更新记录', canUndo: true));
+    await settle(tester);
+    final snack = find.byType(SnackBar);
+    for (final control in [
+      find.descendant(of: snack, matching: find.byType(TextButton)),
+      find.descendant(of: snack, matching: find.byType(IconButton)),
+    ]) {
+      final rect = tester.getRect(control);
+      expect(rect.width, greaterThanOrEqualTo(48));
+      expect(rect.height, greaterThanOrEqualTo(48));
+    }
+    await tester.tap(
+      find.descendant(of: snack, matching: find.byType(IconButton)),
+    );
+    await settle(tester);
+    expect(snack, findsNothing);
+    expect(scope.read(undoStackProvider), hasLength(1));
+    expect(tester.takeException(), isNull);
     await unmountHome(tester);
   });
 
@@ -177,11 +233,16 @@ void main() {
     // 时间轴开局滚到「当前时刻−2h」，「写代码」在 14:00：傍晚跑真实时钟时它在屏外，
     // 直接 tap 会打空、下面两条 findsNothing 假通过，所以先滚进视口再确认能命中
     final body = tester.state<CalendarBodyState>(find.byType(CalendarBody));
-    body.jumpToOffset(13 * 60 * container(tester).read(heightPerMinuteProvider));
+    body.jumpToOffset(
+      13 * 60 * container(tester).read(heightPerMinuteProvider),
+    );
     await settle(tester);
 
     final blockCenter = tester.getRect(find.text('写代码')).center;
-    expect(tester.getRect(find.byType(CalendarBody)).contains(blockCenter), isTrue);
+    expect(
+      tester.getRect(find.byType(CalendarBody)).contains(blockCenter),
+      isTrue,
+    );
 
     await tester.tap(find.text('写代码'));
     await settle(tester);

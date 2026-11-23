@@ -4,9 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/constants/app_constants.dart';
-import '../../../core/constants/colors.dart';
-import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/time_utils.dart';
+import '../../../core/widgets/ui_scale.dart';
 import '../../../providers/events_provider.dart';
 import '../../../providers/providers.dart';
 import 'calendar_body.dart';
@@ -80,8 +79,9 @@ class _BackToNowState extends ConsumerState<BackToNow> {
 
     if (target == _Target.today) {
       // 换日由 CalendarBody 负责滚到「当前时刻 − 2h」（§6.3）
-      ref.read(currentDateProvider.notifier).state =
-          TimeUtils.dayStartOf(DateTime.now());
+      ref.read(currentDateProvider.notifier).state = TimeUtils.dayStartOf(
+        DateTime.now(),
+      );
       return;
     }
     final body = widget.bodyKey.currentState;
@@ -93,7 +93,7 @@ class _BackToNowState extends ConsumerState<BackToNow> {
     final day = ref.watch(currentDateProvider);
     final now = ref.watch(currentTimeProvider);
     final target = _evaluate(day, now);
-    final tokens = context.timelineTokens;
+    final minimum = UiScale.minTouchTargetOf(context);
     final label = switch (target) {
       _Target.now => '回现在',
       _Target.today => '回今天',
@@ -106,58 +106,36 @@ class _BackToNowState extends ConsumerState<BackToNow> {
     };
 
     return Positioned(
+      left: AppConstants.backToNowRight,
       right: AppConstants.backToNowRight,
-      bottom: AppConstants.backToNowBottom,
-      child: AnimatedOpacity(
-        opacity: target == _Target.none ? 0 : 1,
-        duration: target == _Target.none
-            ? AppConstants.backToNowFadeOut
-            : AppConstants.backToNowFadeIn,
-        child: IgnorePointer(
-          ignoring: target == _Target.none,
-          child: Padding(
-            // 命中区外扩 6dp（D40）
-            padding: const EdgeInsets.all(AppConstants.backToNowHitPadding),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: tokens.selectedCell,
-                borderRadius:
-                    BorderRadius.circular(AppConstants.backToNowHeight / 2),
-              ),
-              child: Material(
-                type: MaterialType.transparency,
-                child: InkWell(
-                  onTap: () => _onTap(target),
-                  borderRadius: BorderRadius.circular(
-                      AppConstants.backToNowHeight / 2),
-                  child: SizedBox(
-                    height: AppConstants.backToNowHeight,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Text(
-                            label,
-                            style: AppTextStyles.pill
-                                .copyWith(color: AppColors.onPrimary),
-                          ),
-                          if (target != _Target.none) ...<Widget>[
-                            Text(
-                              ' · ',
-                              style: AppTextStyles.pill
-                                  .copyWith(color: AppColors.onPrimary),
-                            ),
-                            Text(
-                              value,
-                              style: AppTextStyles.pillTarget
-                                  .copyWith(color: AppColors.onPrimary),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ),
+      bottom: AppConstants.inlineBarGap,
+      child: Align(
+        alignment: Alignment.centerRight,
+        child: ExcludeSemantics(
+          excluding: target == _Target.none,
+          child: IgnorePointer(
+            ignoring: target == _Target.none,
+            child: AnimatedOpacity(
+              opacity: target == _Target.none ? 0 : 1,
+              duration: MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : AppConstants.backToNowFadeIn,
+              child: FilledButton(
+                key: const Key('backToNowButton'),
+                style: FilledButton.styleFrom(
+                  minimumSize: Size(minimum, minimum),
+                  visualDensity: VisualDensity.standard,
+                  tapTargetSize: MaterialTapTargetSize.padded,
+                  textStyle: Theme.of(context).textTheme.labelMedium,
+                ),
+                onPressed: () => _onTap(target),
+                child: Wrap(
+                  alignment: WrapAlignment.center,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: <Widget>[
+                    Text(label),
+                    if (target != _Target.none) Text(' · $value'),
+                  ],
                 ),
               ),
             ),

@@ -33,11 +33,17 @@ class GridLinesPainter extends CustomPainter {
     for (var i = 0; i < 24; i++) {
       final hourY = i * cellHeight;
       canvas.drawLine(Offset(0, hourY), Offset(size.width, hourY), hourPaint);
-      canvas.drawLine(Offset(0, hourY + cellHeight / 2),
-          Offset(size.width, hourY + cellHeight / 2), halfPaint);
+      canvas.drawLine(
+        Offset(0, hourY + cellHeight / 2),
+        Offset(size.width, hourY + cellHeight / 2),
+        halfPaint,
+      );
     }
-    canvas.drawLine(Offset(0, 24 * cellHeight),
-        Offset(size.width, 24 * cellHeight), hourPaint);
+    canvas.drawLine(
+      Offset(0, 24 * cellHeight),
+      Offset(size.width, 24 * cellHeight),
+      hourPaint,
+    );
     canvas.drawLine(const Offset(0, 0), Offset(0, size.height), borderPaint);
   }
 
@@ -75,11 +81,16 @@ class NowLinePainter extends CustomPainter {
     );
     final triangle = Path()
       ..moveTo(0, y)
-      ..lineTo(AppConstants.nowTriangleSize, y - AppConstants.nowTriangleSize / 2)
-      ..lineTo(AppConstants.nowTriangleSize, y + AppConstants.nowTriangleSize / 2)
+      ..lineTo(
+        AppConstants.nowTriangleSize,
+        y - AppConstants.nowTriangleSize / 2,
+      )
+      ..lineTo(
+        AppConstants.nowTriangleSize,
+        y + AppConstants.nowTriangleSize / 2,
+      )
       ..close();
-    canvas.drawPath(
-        triangle, Paint()..color = color);
+    canvas.drawPath(triangle, Paint()..color = color);
   }
 
   @override
@@ -149,7 +160,10 @@ class TimelineLabelsPainter extends CustomPainter {
   void _paintCapsule(Canvas canvas, double centerY) {
     final text = _hhmm(now);
     final painter = TextPainter(
-      text: TextSpan(text: text, style: _capsuleStyle.copyWith(color: capsuleTextColor)),
+      text: TextSpan(
+        text: text,
+        style: _capsuleStyle.copyWith(color: capsuleTextColor),
+      ),
       textDirection: TextDirection.ltr,
     )..layout();
     const height = 16.0;
@@ -165,14 +179,18 @@ class TimelineLabelsPainter extends CustomPainter {
       Paint()..color = capsuleColor,
     );
     painter.paint(
-        canvas, Offset(rect.left + 5, rect.top + (height - painter.height) / 2));
+      canvas,
+      Offset(rect.left + 5, rect.top + (height - painter.height) / 2),
+    );
   }
 
-  void _paintRightAligned(Canvas canvas,
-      {required String text,
-      required TextStyle style,
-      required double width,
-      required double top}) {
+  void _paintRightAligned(
+    Canvas canvas, {
+    required String text,
+    required TextStyle style,
+    required double width,
+    required double top,
+  }) {
     final painter = TextPainter(
       text: TextSpan(text: text, style: style),
       textDirection: TextDirection.ltr,

@@ -5,9 +5,15 @@ class AppConstants {
 
   // 手势
   static const longPressDragDuration = Duration(milliseconds: 200); // D8
+  static const dragCopyScale = 1.05; // §8.5 浮层副本
+  static const dragSourceOpacity = 0.4; // §8.5 原块压淡
+  static const dragBubbleGap = 6.0; // 气泡与副本间距
   static const crossDayHoverDuration = Duration(milliseconds: 300); // D12
   static const snapSettleDuration = Duration(milliseconds: 150); // §8.5
   static const weekSnapDuration = Duration(milliseconds: 220); // D47 周条吸附到中心格
+  static const navIndicatorDuration = Duration(
+    milliseconds: 180,
+  ); // D57 下划线滑到当前项
   static const undoSnackbarDuration = Duration(seconds: 3); // §7.2
   static const backToNowSettleDelay = Duration(milliseconds: 150); // D40 滚停判定
   static const backToNowFadeIn = Duration(milliseconds: 120);
@@ -16,10 +22,7 @@ class AppConstants {
   // 时间
   static const minEventMinutes = 5; // §11.3
   static const minutesPerDay = 1440;
-  static const defaultDurationMinutes = 30; // D7
-
-  /// 创建的标准时长档（半小时／1 小时），默认取第一档
-  static const durationOptionsMinutes = <int>[30, 60];
+  static const defaultDurationMinutes = 60; // D50（取代 D7 的 30min 默认）
 
   // 密度（§11.1：hourHeight = baseHourHeight × zoomLevel）
   static const baseHourHeight = 60.0;
@@ -41,9 +44,13 @@ class AppConstants {
 
   // 布局尺寸（§9.2）
   static const timeAxisWidth = 52.0; // Q31 收口
-  static const weekStripHeight = 62.0; // D43＝居中「10月」行＋周条＋1dp 下分隔线
+  static const weekStripHeight =
+      74.0; // D58＝3 顶垫 ＋ 24 月份行（左角让给抽屉入口）＋ 46 周条 ＋ 1 分隔线
   static const weekMonthTopPad = 3.0;
   static const weekMonthBottomPad = 0.0;
+  static const weekMonthRowHeight = 24.0; // D58：10sp「10月」行独立成带，左上角入口按整带走
+  static const drawerMenuIconSize = 20.0; // D52 左上角抽屉入口
+  static const drawerMenuHitWidth = 44.0;
   static const weekCellWidth = 52.0;
   static const weekCellPadding = 2.0; // 格内左右内边距
   static const weekCellVPadding = 3.0; // 格内上下内边距（行高已含月份行，余量紧）
@@ -57,9 +64,14 @@ class AppConstants {
   static const todayDotRing = 1.5; // 选中格底是主色，红点要描边才压得住
   static const weekEdgeFadeWidth = 24.0;
   static const bottomNavHeight = 60.0;
-  static const bottomNavItemWidth = 82.0;
+  static const navIndicatorWidth = 20.0; // D57 一条横线下滑到当前项（参考 SimpleTime）
+  static const navIndicatorHeight = 2.0;
+  static const navIndicatorBottom = 6.0;
   static const edgeHotZone = 12.0; // D9
   static const crossDayZoneWidth = 40.0; // D12
+  static const crossDayZoneAlpha = 0.15; // §12.4 皮＝secondary 15% 底
+  static const crossDayZoneHoverAlpha = 0.28; // 手指停在区内＝加深，提示计时中
+  static const crossDayZoneChevronSize = 20.0; // §12.4 chevron 指向翻页方向
   static const minEventWidth = 40.0; // §6.3 OverlapGroup
   static const minTouchTarget = 48.0;
   static const maxOverlapColumns = 3; // D11
@@ -80,8 +92,15 @@ class AppConstants {
   static const blockTextGap = 6.0; // 标题与时长同行间距
   static const blockGap = 2.0;
 
-  // 短块降级阈值（D41/D42，§9.2；备案5 实算：14sp 单行 18.2＋8＝26.2，
-  // 再加起止行 15＝41.2，12sp 单行 15.6＋2＝17.6）
+  // 块中三点手柄（D53：按住即可直接拖，不等 200ms 长按）
+  static const blockGripMinHeight = 55.0; // 低于此高度不放手柄，只留长按
+  static const gripDotSize = 3.0;
+  static const gripDotGap = 3.0;
+  static const gripHitWidth = 44.0;
+  static const gripHitHeight = 34.0;
+  static const blockGripLightMix = 0.75; // 亮色手柄点＝本色 75% 混白
+
+  // 短块降级阈值（D41/D42，§9.2；备案5 实算：14sp 单行 18.2＋8＝26.2，  // 再加起止行 15＝41.2，12sp 单行 15.6＋2＝17.6）
   static const blockFullHeight = 41.5; // ≥ 标题＋时长同行 ＋ 起止行
   static const blockRangeHeight = 26.5; // ≥ 标题＋时长同行（14sp）
   static const blockTitleOnlyHeight = 17.0; // ≥ 12sp 标题单行，再低＝色条不写字
@@ -91,12 +110,15 @@ class AppConstants {
   static const fragMergeMinutes = 20;
   static const fragBandHeight = 12.0;
   static const fragBandHeightDense = 8.0;
+  static const fragBandDenseHourHeight = 34.0; // hourHeight 低于此＝23dp 档，色带压到 8dp
   static const fragBandRadius = 3.0;
   static const fragBandGapWidth = 1.5;
   static const fragBandExpandWidth = 14.0;
+  static const fragExpandDuration = Duration(milliseconds: 180); // 点按展开/收起
 
   // 热区不渲染阈值（§十：块高 < 3×12dp 不给拉伸热区）
   static const resizeHandleMinHeight = 36.0;
+  static const resizeEdgeHeight = 12.0; // §11.3 上下边缘拉伸热区
 
   // 当前时间线（§9.3）
   static const nowTriangleSize = 7.0;

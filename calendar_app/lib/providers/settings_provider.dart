@@ -18,8 +18,9 @@ class SettingsNotifier extends Notifier<AppSettings> {
   }
 }
 
-final settingsProvider =
-    NotifierProvider<SettingsNotifier, AppSettings>(SettingsNotifier.new);
+final settingsProvider = NotifierProvider<SettingsNotifier, AppSettings>(
+  SettingsNotifier.new,
+);
 
 /// 可变构造器，避免每个设置项写一遍 copyWith。
 /// 不用 copyWith 传 null：那里的 `??` 分不开「不改」与「清空」。
@@ -33,39 +34,41 @@ class AppSettingsBuilder {
   void setDefaultDurationMinutes(int v) =>
       _next = _next.copyWith(defaultDurationMinutes: v);
 
-  void setSnapGranularity(String v) => _next = _next.copyWith(snapGranularity: v);
+  void setSnapGranularity(String v) =>
+      _next = _next.copyWith(snapGranularity: v);
 
-  void setFixedSnapMinutes(int v) => _next = _next.copyWith(fixedSnapMinutes: v);
+  void setFixedSnapMinutes(int v) =>
+      _next = _next.copyWith(fixedSnapMinutes: v);
 
   void setTimelineRange(String v) => _next = _next.copyWith(timelineRange: v);
 
   void setCustomStartHour(int? v) => _next = AppSettings(
-        defaultDurationMinutes: _next.defaultDurationMinutes,
-        snapGranularity: _next.snapGranularity,
-        fixedSnapMinutes: _next.fixedSnapMinutes,
-        timelineRange: _next.timelineRange,
-        customStartHour: v,
-        customEndHour: _next.customEndHour,
-        firstDayOfWeek: _next.firstDayOfWeek,
-        themeMode: _next.themeMode,
-        defaultEventColor: _next.defaultEventColor,
-        zoomLevel: _next.zoomLevel,
-        blockIconMode: _next.blockIconMode,
-      );
+    defaultDurationMinutes: _next.defaultDurationMinutes,
+    snapGranularity: _next.snapGranularity,
+    fixedSnapMinutes: _next.fixedSnapMinutes,
+    timelineRange: _next.timelineRange,
+    customStartHour: v,
+    customEndHour: _next.customEndHour,
+    firstDayOfWeek: _next.firstDayOfWeek,
+    themeMode: _next.themeMode,
+    defaultEventColor: _next.defaultEventColor,
+    zoomLevel: _next.zoomLevel,
+    blockIconMode: _next.blockIconMode,
+  );
 
   void setCustomEndHour(int? v) => _next = AppSettings(
-        defaultDurationMinutes: _next.defaultDurationMinutes,
-        snapGranularity: _next.snapGranularity,
-        fixedSnapMinutes: _next.fixedSnapMinutes,
-        timelineRange: _next.timelineRange,
-        customStartHour: _next.customStartHour,
-        customEndHour: v,
-        firstDayOfWeek: _next.firstDayOfWeek,
-        themeMode: _next.themeMode,
-        defaultEventColor: _next.defaultEventColor,
-        zoomLevel: _next.zoomLevel,
-        blockIconMode: _next.blockIconMode,
-      );
+    defaultDurationMinutes: _next.defaultDurationMinutes,
+    snapGranularity: _next.snapGranularity,
+    fixedSnapMinutes: _next.fixedSnapMinutes,
+    timelineRange: _next.timelineRange,
+    customStartHour: _next.customStartHour,
+    customEndHour: v,
+    firstDayOfWeek: _next.firstDayOfWeek,
+    themeMode: _next.themeMode,
+    defaultEventColor: _next.defaultEventColor,
+    zoomLevel: _next.zoomLevel,
+    blockIconMode: _next.blockIconMode,
+  );
 
   void setThemeMode(String v) => _next = _next.copyWith(themeMode: v);
 

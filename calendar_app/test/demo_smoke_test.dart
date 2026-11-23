@@ -1,13 +1,7 @@
 import 'package:calendar_app/m0_demo/hand_feel_demo.dart';
+import 'package:calendar_view/calendar_view.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:infinite_calendar_view/infinite_calendar_view.dart';
-
-/// demo 自身的冒烟 + Q21 方案一回归：headless 里先验一遍手感逻辑接得上
-Future<void> settle(WidgetTester tester) async {
-  await tester.pumpAndSettle();
-  await tester.pump(const Duration(milliseconds: 100));
-}
 
 void main() {
   setUp(() {
@@ -19,93 +13,290 @@ void main() {
     addTearDown(view.resetDevicePixelRatio);
   });
 
-  Future<void> pumpDemo(WidgetTester tester) async {
-    await tester.pumpWidget(const DemoApp());
-    await settle(tester);
-    // 1px = 1 分钟，滚到 0 点后坐标可预测
-    tester
-        .state<EventsPlannerState>(find.byType(EventsPlanner))
-        .mainVerticalController
-        .jumpTo(0);
-    await settle(tester);
+  DayViewState<String> state(WidgetTester tester) =>
+      tester.state<DayViewState<String>>(find.byType(DayView<String>));
+  Finder block(String id) => find.byKey(ValueKey('demo-event-$id'));
+  Future<void> scrollTo(WidgetTester tester, double minute) async {
+    final view = state(tester);
+    view.scrollController.jumpTo(minute * view.widget.heightPerMinute);
+    await tester.pumpAndSettle();
   }
 
-  testWidgets('冷启动：日历在、状态栏在、三个演示事件已渲染', (tester) async {
+  Future<void> pumpDemo(WidgetTester tester) async {
+    await tester.pumpWidget(const DemoApp());
+    await tester.pumpAndSettle();
+    await scrollTo(tester, 0);
+  }
+
+  Offset emptySpot(WidgetTester tester) =>
+      tester.getTopLeft(find.byKey(const Key('demo-day-surface'))) +
+      const Offset(250, 240);
+
+  testWidgets('Standalone entrypoint shows calendar, status and three events', (
+    tester,
+  ) async {
     await pumpDemo(tester);
     expect(find.text('M0 手感 demo'), findsOneWidget);
-    expect(find.byType(EventsPlanner), findsOneWidget);
+    expect(find.byType(DayView<String>), findsOneWidget);
     expect(find.textContaining('吸附 30 min'), findsOneWidget);
-    expect(find.text('晨会'), findsOneWidget);
-    expect(find.text('长按我 0.2 秒再拖'), findsOneWidget);
+    expect(state(tester).controller.allEvents, hasLength(3));
+    expect(block('meeting'), findsOneWidget);
+    expect(block('overlap'), findsOneWidget);
+    expect(block('move'), findsOneWidget);
+    expect(tester.getSize(block('meeting')).height, 90);
+    expect(tester.getSize(block('overlap')).height, 60);
   });
 
-  testWidgets('两个调参按钮循环生效', (tester) async {
+  testWidgets('Snap and hold controls cycle and update the actual recognizer', (
+    tester,
+  ) async {
     await pumpDemo(tester);
-    await tester.tap(find.byTooltip('切换吸附粒度'));
-    await settle(tester);
-    expect(find.textContaining('吸附 15 min'), findsOneWidget);
-    await tester.tap(find.byTooltip('切换吸附粒度'));
-    await settle(tester);
-    expect(find.textContaining('吸附 5 min'), findsOneWidget);
+    for (final minutes in [15, 5, 30]) {
+      await tester.tap(find.byTooltip('切换吸附粒度'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('吸附 $minutes min'), findsOneWidget);
+    }
     await tester.tap(find.byTooltip('切换长按阈值 200ms / 500ms'));
-    await settle(tester);
+    await tester.pumpAndSettle();
     expect(find.textContaining('长按 500 ms'), findsOneWidget);
-  });
-
-  testWidgets('Q21 方案一：空白区单指快拖 = 只滚动，不出现选区', (tester) async {
-    await pumpDemo(tester);
-    final planner = find.byType(EventsPlanner);
-    final before = tester
-        .state<EventsPlannerState>(planner)
-        .mainVerticalController
-        .offset;
-    // 中心点约 05:40，避开 9 点起的事件块
-    await tester.drag(planner, const Offset(0, -160));
-    await settle(tester);
-    final after = tester
-        .state<EventsPlannerState>(planner)
-        .mainVerticalController
-        .offset;
-    expect(after, greaterThan(before), reason: '单指快拖必须滚得动');
-    expect(find.textContaining('拖选 无'), findsOneWidget,
-        reason: '轻拖不应激活库的长按拖选');
-  });
-
-  testWidgets('Q21 方案一：空白区长按后再拖 = 库的选区出现', (tester) async {
-    await pumpDemo(tester);
-    final origin = tester.getCenter(find.byType(EventsPlanner));
-    final gesture = await tester.startGesture(origin);
-    await tester.pump(const Duration(milliseconds: 600));
-    await gesture.moveTo(origin + const Offset(0, 120));
-    await tester.pump();
+    await scrollTo(tester, 780);
+    final gesture = await tester.startGesture(
+      tester.getTopLeft(block('move')) + const Offset(40, 20),
+    );
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.byKey(const Key('demo-drag-preview')), findsNothing);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byKey(const Key('demo-drag-preview')), findsOneWidget);
+    expect(find.textContaining('长按 500ms 达成'), findsOneWidget);
     await gesture.up();
-    await settle(tester);
-    expect(find.textContaining('拖选 无'), findsNothing,
-        reason: '长按 500ms 后拖动应由库画出选区并回调 onSlotSelectionChange');
-    expect(find.textContaining('拖选 '), findsOneWidget);
+    await tester.pumpAndSettle();
   });
 
-  testWidgets('D25：事件块长按 200ms 后拖动，松手吸附写回库', (tester) async {
+  testWidgets('Quick empty-area drag scrolls without creating a selection', (
+    tester,
+  ) async {
     await pumpDemo(tester);
-    // 1px = 1 分钟：滚到 13:00，14:00 的事件块才在视口里
-    tester
-        .state<EventsPlannerState>(find.byType(EventsPlanner))
-        .mainVerticalController
-        .jumpTo(780);
-    await settle(tester);
-    final block = find.text('长按我 0.2 秒再拖');
-    expect(block, findsOneWidget);
-    final origin = tester.getCenter(block);
-    final gesture = await tester.startGesture(origin);
-    await tester.pump(const Duration(milliseconds: 260));
-    expect(find.textContaining('达成，开始拖'), findsOneWidget);
-    await gesture.moveTo(origin + const Offset(0, 60));
-    await tester.pump();
-    expect(find.textContaining('跟随 → 预览'), findsOneWidget);
-    await gesture.up();
-    await settle(tester);
-    expect(find.textContaining('松手 → '), findsOneWidget);
-    // 14:00 → 15:00（60px @1px/min，吸附 30min 格）
-    expect(find.text('15:00 → 16:30'), findsOneWidget);
+    await tester.dragFrom(emptySpot(tester), const Offset(0, -160));
+    await tester.pumpAndSettle();
+    expect(state(tester).scrollController.offset, greaterThan(0));
+    expect(find.byKey(const Key('demo-selection')), findsNothing);
+    expect(find.textContaining('拖选 无'), findsOneWidget);
   });
+
+  testWidgets(
+    'Custom blank hold-drag selects a snapped range without scrolling',
+    (tester) async {
+      await pumpDemo(tester);
+      final origin = emptySpot(tester);
+      final gesture = await tester.startGesture(origin);
+      await tester.pump(const Duration(milliseconds: 250));
+      await gesture.moveTo(origin + const Offset(0, 120));
+      await tester.pump();
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('拖选 120 min'), findsOneWidget);
+      expect(
+        tester.getSize(find.byKey(const Key('demo-selection'))).height,
+        120,
+      );
+      expect(state(tester).scrollController.offset, 0);
+      await tester.tapAt(origin + const Offset(0, -60));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('拖选 无'), findsOneWidget);
+      expect(find.textContaining('自研空白点击'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Event drag previews outside its clipped tile then commits once',
+    (tester) async {
+      await pumpDemo(tester);
+      await scrollTo(tester, 780);
+      final view = state(tester);
+      final before = view.scrollController.offset;
+      final originalTop = tester.getTopLeft(block('move')).dy;
+      final origin = tester.getTopLeft(block('move')) + const Offset(40, 20);
+      final gesture = await tester.startGesture(origin);
+      await tester.pump(const Duration(milliseconds: 250));
+      await gesture.moveTo(origin + const Offset(0, 60));
+      await tester.pump();
+      expect(find.textContaining('跟随 → 预览 15:00'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.byKey(const Key('demo-drag-preview'))).dy,
+        originalTop + 60,
+      );
+      expect(
+        view.controller.allEvents
+            .singleWhere((e) => e.event == 'move')
+            .startTime!
+            .hour,
+        14,
+        reason: 'Preview must not update stored event data',
+      );
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(find.text('15:00 → 16:30'), findsOneWidget);
+      expect(find.byKey(const Key('demo-drag-preview')), findsNothing);
+      expect(view.controller.allEvents, hasLength(3));
+      expect(view.scrollController.offset, before);
+    },
+  );
+
+  testWidgets('Cancelled event drag removes feedback without committing', (
+    tester,
+  ) async {
+    await pumpDemo(tester);
+    await scrollTo(tester, 780);
+    final event = state(tester).controller.allEvents
+        .singleWhere((e) => e.event == 'move');
+    final origin = tester.getTopLeft(block('move')) + const Offset(40, 20);
+    final gesture = await tester.startGesture(origin);
+    await tester.pump(const Duration(milliseconds: 250));
+    await gesture.moveBy(const Offset(0, 60));
+    await tester.pump();
+    expect(find.byKey(const Key('demo-drag-preview')), findsOneWidget);
+    await gesture.cancel();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('demo-drag-preview')), findsNothing);
+    expect(
+      state(tester).controller.allEvents.singleWhere((e) => e.event == 'move'),
+      event,
+    );
+    expect(find.textContaining('松手 →'), findsNothing);
+  });
+
+  testWidgets(
+    'Minimum zoom keeps short overlapping tiles free of layout overflow',
+    (tester) async {
+      await pumpDemo(tester);
+      for (var i = 0; i < 3; i++) {
+        await tester.tap(find.byTooltip('缩小时间轴'));
+        await tester.pumpAndSettle();
+      }
+      expect(state(tester).widget.heightPerMinute, 0.5);
+      expect(tester.getSize(block('overlap')).height, 30);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Bottom resize handle changes duration without activating event move',
+    (tester) async {
+      await pumpDemo(tester);
+      await scrollTo(tester, 780);
+      final scroll = state(tester).scrollController;
+      final before = scroll.offset;
+      final origin = tester.getCenter(
+        find.byKey(const ValueKey('demo-resize-move')),
+      );
+      final gesture = await tester.startGesture(origin);
+      await gesture.moveTo(origin + const Offset(0, 60));
+      await tester.pump();
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(find.text('14:00 → 16:30'), findsOneWidget);
+      expect(tester.getSize(block('move')).height, 150);
+      expect(find.textContaining('拉伸 → 时长 150 分钟'), findsOneWidget);
+      expect(find.byKey(const Key('demo-drag-preview')), findsNothing);
+      expect(scroll.offset, before);
+    },
+  );
+
+  testWidgets(
+    'Zoom rebuild preserves the day and top minute, then drag uses new scale',
+    (tester) async {
+      await pumpDemo(tester);
+      await scrollTo(tester, 300);
+      final view = state(tester);
+      final day = view.currentDate;
+      await tester.tap(find.byTooltip('放大时间轴'));
+      await tester.pumpAndSettle();
+      expect(state(tester), same(view));
+      expect(view.currentDate, day);
+      expect(view.widget.heightPerMinute, 1.25);
+      expect(view.scrollController.offset, 375);
+      expect(tester.getSize(block('meeting')).height, 112.5);
+      await scrollTo(tester, 780);
+      final origin = tester.getTopLeft(block('move')) + const Offset(40, 20);
+      final gesture = await tester.startGesture(origin);
+      await tester.pump(const Duration(milliseconds: 250));
+      await gesture.moveTo(origin + const Offset(0, 75));
+      await tester.pump();
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(
+        find.text('15:00 → 16:30'),
+        findsOneWidget,
+        reason: '75px at 1.25px/min is 60 minutes',
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Two-finger zoom applies on release without a spurious selection',
+    (tester) async {
+      await pumpDemo(tester);
+      final top = tester.getTopLeft(find.byKey(const Key('demo-day-surface')));
+      final first = await tester.startGesture(
+        top + const Offset(120, 240),
+        pointer: 1,
+      );
+      final second = await tester.startGesture(
+        top + const Offset(220, 240),
+        pointer: 2,
+      );
+      await tester.pump();
+      await first.moveTo(top + const Offset(70, 240));
+      await second.moveTo(top + const Offset(270, 240));
+      await tester.pump();
+      expect(
+        state(tester).widget.heightPerMinute,
+        1,
+        reason: 'Keep the day page stable while fingers are down',
+      );
+      await first.up();
+      await second.up();
+      await tester.pumpAndSettle();
+      expect(state(tester).widget.heightPerMinute, 2);
+      expect(tester.getSize(block('meeting')).height, 180);
+      expect(find.byKey(const Key('demo-selection')), findsNothing);
+      expect(find.textContaining('拖选 无'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Changing day clears selection and zoom does not return to initialDay',
+    (tester) async {
+      await pumpDemo(tester);
+      final day = state(tester).currentDate;
+      final gesture = await tester.startGesture(emptySpot(tester));
+      await tester.pump(const Duration(milliseconds: 250));
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('demo-selection')), findsOneWidget);
+      await tester.tap(find.byTooltip('后一天'));
+      await tester.pumpAndSettle();
+      final tomorrow = DateTime(day.year, day.month, day.day + 1);
+      expect(state(tester).currentDate, tomorrow);
+      expect(find.byKey(const Key('demo-selection')), findsNothing);
+      expect(find.textContaining('拖选 无'), findsOneWidget);
+      expect(block('meeting'), findsNothing);
+      await tester.tap(find.byTooltip('放大时间轴'));
+      await tester.pumpAndSettle();
+      expect(state(tester).currentDate, tomorrow);
+      expect(
+        find.text('${tomorrow.year}-${tomorrow.month}-${tomorrow.day}'),
+        findsOneWidget,
+      );
+      expect(state(tester).scrollController.positions, hasLength(1));
+      await tester.tap(find.byTooltip('前一天'));
+      await tester.pumpAndSettle();
+      expect(state(tester).currentDate, day);
+      expect(block('meeting'), findsOneWidget);
+      expect(tester.getSize(block('meeting')).height, 112.5);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

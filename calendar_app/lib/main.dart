@@ -16,14 +16,18 @@ Future<void> main() async {
   final prefs = await SharedPreferences.getInstance();
   final db = AppDatabase.open();
   // M1 尚无创建入口（内联输入属 M2/T8），首启灌示例记录以便核对备案5 外观
-  await DriftEventRepository(db, settings: AppSettings.load(prefs))
-      .seedIfEmpty(DateTime.now());
+  await DriftEventRepository(
+    db,
+    settings: AppSettings.load(prefs),
+  ).seedIfEmpty(DateTime.now());
 
-  runApp(ProviderScope(
-    overrides: <Override>[
-      sharedPreferencesProvider.overrideWithValue(prefs),
-      appDatabaseProvider.overrideWithValue(db),
-    ],
-    child: const CalendarApp(),
-  ));
+  runApp(
+    ProviderScope(
+      overrides: <Override>[
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        appDatabaseProvider.overrideWithValue(db),
+      ],
+      child: const CalendarApp(),
+    ),
+  );
 }

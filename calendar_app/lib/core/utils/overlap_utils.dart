@@ -81,7 +81,10 @@ List<OverlapGroup> buildOverlapGroups(List<Event> events) {
     final hits = <int>[];
     for (var i = 0; i < groups.length; i++) {
       if (groups[i].any(
-          (x) => x.startTime.isBefore(event.endTime) && event.startTime.isBefore(x.endTime))) {
+        (x) =>
+            x.startTime.isBefore(event.endTime) &&
+            event.startTime.isBefore(x.endTime),
+      )) {
         hits.add(i);
       }
     }
@@ -91,7 +94,8 @@ List<OverlapGroup> buildOverlapGroups(List<Event> events) {
       groups[hits.first].add(event);
     } else {
       final target = groups[hits.first];
-      for (final other in hits.skip(1).map((i) => groups[i]).toList().reversed) {
+      for (final other
+          in hits.skip(1).map((i) => groups[i]).toList().reversed) {
         target.addAll(other);
         groups.remove(other);
       }
