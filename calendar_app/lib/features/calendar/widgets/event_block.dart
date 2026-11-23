@@ -56,8 +56,14 @@ class EventBlock extends ConsumerWidget {
           : null,
     );
     if (!draggable) return visual;
+    final rangeLabel =
+        '${TimeUtils.hhmm(event.startTime)} 至 ${TimeUtils.hhmm(event.endTime)}';
     if (!canInteract) {
-      return AbsorbPointer(child: visual);
+      return Semantics(
+        label: '${event.title}，$rangeLabel，请从菜单当前日记录操作',
+        excludeSemantics: true,
+        child: AbsorbPointer(child: visual),
+      );
     }
 
     final isSource = ref.watch(
@@ -67,48 +73,59 @@ class EventBlock extends ConsumerWidget {
 
     final showResize = showGrip;
 
-    return RawGestureDetector(
-      behavior: HitTestBehavior.opaque,
-      gestures: <Type, GestureRecognizerFactory>{
-        TapGestureRecognizer:
-            GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
-              TapGestureRecognizer.new,
-              (TapGestureRecognizer instance) => instance..onTap = onTap,
-            ),
-        LongPressGestureRecognizer:
-            GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
-              () => LongPressGestureRecognizer(
-                duration: AppConstants.longPressDragDuration,
+    return Semantics(
+      container: true,
+      button: true,
+      label: '${event.title}，$rangeLabel',
+      hint: '点按编辑，长按拖动',
+      onTap: onTap,
+      child: RawGestureDetector(
+        behavior: HitTestBehavior.opaque,
+        excludeFromSemantics: true,
+        gestures: <Type, GestureRecognizerFactory>{
+          TapGestureRecognizer:
+              GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+                TapGestureRecognizer.new,
+                (TapGestureRecognizer instance) => instance..onTap = onTap,
               ),
-              (LongPressGestureRecognizer instance) => instance
-                ..onLongPressStart = (LongPressStartDetails details) {
-                  _beginDrag(context, ref, details.globalPosition.dy);
-                }
-                ..onLongPressMoveUpdate = (LongPressMoveUpdateDetails details) {
-                  _moveTo(context, ref, details.globalPosition.dy);
-                }
-                ..onLongPressEnd = (LongPressEndDetails details) {
-                  unawaited(notifier.finish());
-                }
-                ..onLongPressCancel = () => notifier.cancelFromLongPress(),
-            ),
-      },
-      child: Opacity(
-        // 拖动中的原块压淡，副本由 DragOverlay 画（§8.5）
-        opacity: isSource ? AppConstants.dragSourceOpacity : 1,
-        child: showResize
-            ? SizedBox(
-                width: width,
-                height: height,
-                child: Stack(
-                  children: <Widget>[
-                    Positioned.fill(child: visual),
-                    _resizeHandle(context, ref, top: true),
-                    _resizeHandle(context, ref, top: false),
-                  ],
+          LongPressGestureRecognizer:
+              GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
+                () => LongPressGestureRecognizer(
+                  duration: AppConstants.longPressDragDuration,
                 ),
-              )
-            : visual,
+                (LongPressGestureRecognizer instance) => instance
+                  ..onLongPressStart = (LongPressStartDetails details) {
+                    _beginDrag(context, ref, details.globalPosition.dy);
+                  }
+                  ..onLongPressMoveUpdate =
+                      (LongPressMoveUpdateDetails details) {
+                        _moveTo(context, ref, details.globalPosition.dy);
+                      }
+                  ..onLongPressEnd = (LongPressEndDetails details) {
+                    unawaited(notifier.finish());
+                  }
+                  ..onLongPressCancel = () => notifier.cancelFromLongPress(),
+              ),
+        },
+        child: Opacity(
+          // 拖动中的原块压淡，副本由 DragOverlay 画（§8.5）
+          opacity: isSource ? AppConstants.dragSourceOpacity : 1,
+          child: showResize
+              ? SizedBox(
+                  width: width,
+                  height: height,
+                  child: Stack(
+                    children: <Widget>[
+                      Positioned.fill(
+                        child: ExcludeSemantics(child: visual),
+                      ),
+                      _resizeHandle(context, ref, top: true),
+                      _resizeHandle(context, ref, top: false),
+                    ],
+                  ),
+                )
+              : ExcludeSemantics(child: visual),
+        ),
       ),
     );
   }
@@ -192,16 +209,25 @@ class EventBlock extends ConsumerWidget {
       top: top ? 0 : null,
       bottom: top ? null : 0,
       height: UiScale.minTouchTargetOf(context),
-      child: GestureDetector(
-        key: Key(top ? 'blockResizeTop' : 'blockResizeBottom'),
-        behavior: HitTestBehavior.opaque,
-        onVerticalDragStart: (DragStartDetails details) =>
-            _beginResize(context, ref, details.globalPosition.dy, topEdge: top),
-        onVerticalDragUpdate: (DragUpdateDetails details) =>
-            _moveTo(context, ref, details.globalPosition.dy),
-        onVerticalDragEnd: (DragEndDetails details) =>
-            unawaited(notifier.finish()),
-        onVerticalDragCancel: () => notifier.cancel(),
+      child: Semantics(
+        container: true,
+        label: top ? '拖动调整开始时间' : '拖动调整结束时间',
+        child: GestureDetector(
+          key: Key(top ? 'blockResizeTop' : 'blockResizeBottom'),
+          behavior: HitTestBehavior.opaque,
+          excludeFromSemantics: true,
+          onVerticalDragStart: (DragStartDetails details) => _beginResize(
+            context,
+            ref,
+            details.globalPosition.dy,
+            topEdge: top,
+          ),
+          onVerticalDragUpdate: (DragUpdateDetails details) =>
+              _moveTo(context, ref, details.globalPosition.dy),
+          onVerticalDragEnd: (DragEndDetails details) =>
+              unawaited(notifier.finish()),
+          onVerticalDragCancel: () => notifier.cancel(),
+        ),
       ),
     );
   }

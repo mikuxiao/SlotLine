@@ -590,9 +590,13 @@ class _CalendarDaySurfaceState extends State<_CalendarDaySurface> {
     final tokens = context.timelineTokens;
     final selection = widget.selection;
     final target = UiScale.minTouchTargetOf(context);
+    final selectionHeight = selection == null
+        ? 0.0
+        : selection.durationInMinutes * widget.heightPerMinute;
+    final inlineEditable = selectionHeight >= target;
     final hasHandles =
         selection != null &&
-        selection.durationInMinutes * widget.heightPerMinute >= target * 3 &&
+        selectionHeight >= target * 3 &&
         widget.width - AppConstants.timeAxisWidth >= target * 2;
     return SizedBox(
       width: widget.width,
@@ -648,6 +652,7 @@ class _CalendarDaySurfaceState extends State<_CalendarDaySurface> {
                       child: InlineInputCard(
                         key: ValueKey(widget.selectionSerial),
                         selection: selection,
+                        inlineEditable: inlineEditable,
                       ),
                     ),
                     if (hasHandles)

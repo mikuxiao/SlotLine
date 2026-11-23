@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/constants/app_constants.dart';
+import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/fragment_utils.dart';
 import '../../../core/utils/time_utils.dart';
 import '../../../core/widgets/ui_scale.dart';
@@ -178,7 +179,7 @@ class _SectionLabel extends StatelessWidget {
     child: Text(
       text,
       style: Theme.of(context).textTheme.labelMedium
-          ?.copyWith(color: Theme.of(context).colorScheme.outline),
+          ?.copyWith(color: context.timelineTokens.axisLabel),
     ),
   );
 }

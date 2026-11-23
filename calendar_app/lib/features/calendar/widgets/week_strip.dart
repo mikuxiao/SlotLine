@@ -409,9 +409,11 @@ class WeekCell extends StatelessWidget {
     final dark = context.isDark;
     final hasRecords = eventCount > 0;
     final faded = !selected && !hasRecords ? tokens.fadedText : null;
+    // 无记录日仍是有效可点日期（§9.2/§9.4），文字改用 axisLabel 保证 ≥4.5:1 对比度；
+    // 密度条保留 fadedText 区分有无记录层次。
     final textColor = selected
         ? tokens.selectedCellText
-        : (faded ?? tokens.unselectedText);
+        : (!hasRecords ? tokens.axisLabel : tokens.unselectedText);
     final densityColor = selected
         ? AppColors.onPrimary.withValues(
             alpha: AppConstants.blockDarkStripeAlpha,

@@ -53,30 +53,32 @@ class DragOverlay extends StatelessWidget {
           top: rect.top,
           width: rect.width,
           height: rect.height,
-          child: IgnorePointer(
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: <Widget>[
-                // 拉伸时边跟手指走，不能再放大 1.05（放大会让手指对不上边）
-                if (state.isResizing)
-                  copy()
-                else
-                  Transform.scale(
-                    scale: AppConstants.dragCopyScale,
-                    child: copy(),
+          child: ExcludeSemantics(
+            child: IgnorePointer(
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: <Widget>[
+                  // 拉伸时边跟手指走，不能再放大 1.05（放大会让手指对不上边）
+                  if (state.isResizing)
+                    copy()
+                  else
+                    Transform.scale(
+                      scale: AppConstants.dragCopyScale,
+                      child: copy(),
+                    ),
+                  Positioned(
+                    bottom: rect.height + AppConstants.dragBubbleGap,
+                    left: 0,
+                    child: _TimeBubble(
+                      key: const Key('dragBubble'),
+                      // 跨日后带日期前缀（§8.5），否则落点看不出是哪天
+                      range:
+                          '${state.dayShift == 0 ? '' : '${TimeUtils.monthDay(start)} '}'
+                          '${TimeUtils.hhmm(start)} – ${TimeUtils.hhmm(end)}',
+                    ),
                   ),
-                Positioned(
-                  bottom: rect.height + AppConstants.dragBubbleGap,
-                  left: 0,
-                  child: _TimeBubble(
-                    key: const Key('dragBubble'),
-                    // 跨日后带日期前缀（§8.5），否则落点看不出是哪天
-                    range:
-                        '${state.dayShift == 0 ? '' : '${TimeUtils.monthDay(start)} '}'
-                        '${TimeUtils.hhmm(start)} – ${TimeUtils.hhmm(end)}',
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         );

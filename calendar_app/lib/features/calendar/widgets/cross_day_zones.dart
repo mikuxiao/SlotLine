@@ -58,7 +58,9 @@ class _Zone extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final secondary = Theme.of(context).colorScheme.secondary;
+    final scheme = Theme.of(context).colorScheme;
+    final secondary = scheme.secondary;
+    final foreground = scheme.onSurface;
     return Container(
       width: UiScale.minTouchTargetOf(context),
       color: secondary.withValues(
@@ -74,14 +76,14 @@ class _Zone extends StatelessWidget {
           Icon(
             chevron,
             size: AppConstants.crossDayZoneChevronSize,
-            color: secondary,
+            color: foreground,
           ),
           Text(
             label.split('').join('\n'),
             textAlign: TextAlign.center,
             style: AppTextStyles.caption.copyWith(
               fontWeight: FontWeight.w600,
-              color: secondary,
+              color: foreground,
             ),
           ),
         ],
