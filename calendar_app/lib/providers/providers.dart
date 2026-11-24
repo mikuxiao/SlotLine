@@ -105,19 +105,33 @@ final uiEventsProvider = StreamProvider<UiEvent>(
   (ref) => ref.watch(uiEventBusProvider).stream,
 );
 
-/// 每分钟一个心跳，供当前时间线与药丸刷新（§6.3 CurrentTimeIndicator）
+/// 每分钟一个心跳，供当前时间线与药丸刷新（§6.3 / §7.1）。
+/// 无监听时经 `onCancel` 自动停表省电，恢复监听时经 `onResume` 立即刷新并重启。
 final currentTimeProvider = NotifierProvider<CurrentTimeNotifier, DateTime>(
   CurrentTimeNotifier.new,
 );
 
 class CurrentTimeNotifier extends Notifier<DateTime> {
-  @override
-  DateTime build() {
-    final timer = Timer.periodic(
+  Timer? _timer;
+
+  void _start() {
+    _timer ??= Timer.periodic(
       const Duration(minutes: 1),
       (_) => state = DateTime.now(),
     );
-    ref.onDispose(timer.cancel);
+  }
+
+  void _stop() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  @override
+  DateTime build() {
+    _start();
+    ref.onCancel(_stop);
+    ref.onResume(_start);
+    ref.onDispose(_stop);
     return DateTime.now();
   }
 }

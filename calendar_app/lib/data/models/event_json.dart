@@ -25,8 +25,9 @@ class EventJsonCodec {
   static Event eventFromJson(Map<String, Object?> json) {
     int parseColor(Object? raw) {
       if (raw is int) return raw;
-      if (raw is String)
+      if (raw is String) {
         return int.parse(raw.replaceFirst('0x', ''), radix: 16);
+      }
       return Event.defaultColorArgb;
     }
 
