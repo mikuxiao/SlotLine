@@ -27,6 +27,8 @@ class CalendarBody extends ConsumerStatefulWidget {
     required this.snapMinutes,
     required this.now,
     this.defaultDurationMinutes = AppConstants.defaultDurationMinutes,
+    this.startHour = 0,
+    this.endHour = 24,
     this.onZoomChanged,
     this.onScrollIdle,
     this.scrollEnabled = true,
@@ -43,6 +45,8 @@ class CalendarBody extends ConsumerStatefulWidget {
   final int snapMinutes;
   final DateTime now;
   final int defaultDurationMinutes;
+  final int startHour;
+  final int endHour;
   final ValueChanged<double>? onZoomChanged;
   final VoidCallback? onScrollIdle;
   final bool scrollEnabled;
@@ -78,9 +82,11 @@ class CalendarBodyState extends ConsumerState<CalendarBody> {
   double get heightPerMinute => _heightPerMinute;
   double get scrollOffset =>
       _positions[widget.day]?.pixels ?? _paintOffset.value;
-  double get dayOffset => _heightPerMinute * AppConstants.minutesPerDay;
+  int get _visibleMinutes => (widget.endHour - widget.startHour) * 60;
+  double get dayOffset => _heightPerMinute * _visibleMinutes;
   double get nowContentOffset =>
-      TimeUtils.minutesOfDay(widget.now) * _heightPerMinute;
+      (TimeUtils.minutesOfDay(widget.now) - widget.startHour * 60) *
+      _heightPerMinute;
   bool get nowLineOutOfView =>
       viewportHeight > 0 &&
       (nowContentOffset < scrollOffset ||
@@ -95,7 +101,8 @@ class CalendarBodyState extends ConsumerState<CalendarBody> {
   double initialOffsetFor(DateTime day) {
     final minutes = TimeUtils.isSameDay(day, widget.now)
         ? TimeUtils.minutesOfDay(widget.now) -
-              AppConstants.offScrollHoursBeforeNow * 60
+              AppConstants.offScrollHoursBeforeNow * 60 -
+              widget.startHour * 60
         : 0;
     return (minutes * _heightPerMinute).clamp(0.0, dayOffset);
   }
@@ -225,7 +232,7 @@ class CalendarBodyState extends ConsumerState<CalendarBody> {
       height: dayOffset,
       width: width,
       heightPerMinute: _heightPerMinute,
-      startHour: 0,
+      startHour: widget.startHour,
       calendarViewDate: widget.day,
     );
     for (final item in arranged) {
@@ -362,6 +369,7 @@ class CalendarBodyState extends ConsumerState<CalendarBody> {
                     foregroundPainter: _TimelineForeground(
                       offset: _paintOffset,
                       heightPerMinute: _heightPerMinute,
+                      visibleMinutes: _visibleMinutes,
                       labels: TimelineLabelsPainter(
                         heightPerMinute: _heightPerMinute,
                         labelColor: tokens.axisLabel,
@@ -372,18 +380,24 @@ class CalendarBodyState extends ConsumerState<CalendarBody> {
                         ),
                         capsuleColor: tokens.nowCapsule,
                         capsuleTextColor: tokens.nowCapsuleText,
+                        startHour: widget.startHour,
+                        endHour: widget.endHour,
                       ),
                       nowLine: NowLinePainter(
                         heightPerMinute: _heightPerMinute,
                         now: widget.now,
                         color: tokens.nowLine,
                         visible: TimeUtils.isSameDay(widget.day, widget.now),
+                        startHour: widget.startHour,
+                        endHour: widget.endHour,
                       ),
                     ),
                     child: cv.DayView<Event>(
                       key: plannerKey,
                       controller: widget.controller,
                       initialDay: widget.day,
+                      startHour: widget.startHour,
+                      endHour: widget.endHour,
                       heightPerMinute: _heightPerMinute,
                       scrollOffset: initialOffsetFor(widget.day),
                       keepScrollOffset: true,
@@ -438,6 +452,8 @@ class CalendarBodyState extends ConsumerState<CalendarBody> {
                             width: width,
                             heightPerMinute: heightPerMinute,
                             snapMinutes: widget.snapMinutes,
+                            startHour: widget.startHour,
+                            endHour: widget.endHour,
                             enabled: enabled,
                             onOpen: _openSelection,
                             onUpdate: _updateSelection,
@@ -455,6 +471,7 @@ class CalendarBodyState extends ConsumerState<CalendarBody> {
                       offset: _paintOffset,
                       heightPerMinute: _heightPerMinute,
                       snapMinutes: widget.snapMinutes,
+                      startHour: widget.startHour,
                       enabled: enabled,
                       selection: selection,
                       selectionSerial: _selectionSerial,
@@ -478,6 +495,8 @@ class _CalendarDaySurface extends StatefulWidget {
     required this.width,
     required this.heightPerMinute,
     required this.snapMinutes,
+    required this.startHour,
+    required this.endHour,
     required this.enabled,
     required this.onOpen,
     required this.onUpdate,
@@ -491,6 +510,8 @@ class _CalendarDaySurface extends StatefulWidget {
   final double width;
   final double heightPerMinute;
   final int snapMinutes;
+  final int startHour;
+  final int endHour;
   final bool enabled;
   final ValueChanged<SlotSelection> onOpen;
   final ValueChanged<SlotSelection> onUpdate;
@@ -542,16 +563,18 @@ class _CalendarDaySurfaceState extends State<_CalendarDaySurface> {
   /// 向下对齐所在槽位顶部，时长等于当前颗粒度 `snapMinutes`（如 5min 格默认 5min、
   /// 30min 格默认 30min），若槽内后半段已有事件则收敛到该事件起点，不覆盖已有记录。
   SlotSelection _slot(double y) {
-    final rawMinutes = (y / widget.heightPerMinute)
-        .clamp(0.0, (AppConstants.minutesPerDay - 1).toDouble());
+    final minMinute = widget.startHour * 60;
+    final maxMinute = widget.endHour * 60;
+    final rawMinutes = (minMinute + y / widget.heightPerMinute)
+        .clamp(minMinute.toDouble(), (maxMinute - 1).toDouble());
     final slotStart =
         ((rawMinutes / widget.snapMinutes).floor() * widget.snapMinutes).clamp(
-          0,
-          AppConstants.minutesPerDay - widget.snapMinutes,
+          minMinute,
+          (maxMinute - widget.snapMinutes).clamp(minMinute, maxMinute),
         );
     var slotEnd = (slotStart + widget.snapMinutes).clamp(
       slotStart + AppConstants.minEventMinutes,
-      AppConstants.minutesPerDay,
+      maxMinute,
     );
     for (final event in widget.events) {
       final eventStart = event.startTime.difference(widget.day).inMinutes;
@@ -609,6 +632,8 @@ class _CalendarDaySurfaceState extends State<_CalendarDaySurface> {
                 hourColor: tokens.hourLine,
                 halfHourColor: tokens.halfHourLine,
                 trackBorderColor: tokens.trackBorder,
+                startHour: widget.startHour,
+                endHour: widget.endHour,
               ),
             ),
           ),
@@ -643,6 +668,7 @@ class _SelectionOverlay extends StatefulWidget {
     required this.offset,
     required this.heightPerMinute,
     required this.snapMinutes,
+    required this.startHour,
     required this.enabled,
     required this.selection,
     required this.selectionSerial,
@@ -654,6 +680,7 @@ class _SelectionOverlay extends StatefulWidget {
   final ValueNotifier<double> offset;
   final double heightPerMinute;
   final int snapMinutes;
+  final int startHour;
   final bool enabled;
   final SlotSelection selection;
   final int selectionSerial;
@@ -734,7 +761,8 @@ class _SelectionOverlayState extends State<_SelectionOverlay> {
         selectionHeight >= target * 3 &&
         widget.width - AppConstants.timeAxisWidth >= target * 2;
     final startTop =
-        selection.startDateTime.difference(widget.day).inMinutes *
+        (selection.startDateTime.difference(widget.day).inMinutes -
+            widget.startHour * 60) *
         widget.heightPerMinute;
 
     return AnimatedBuilder(
@@ -797,11 +825,13 @@ class _TimelineForeground extends CustomPainter {
   _TimelineForeground({
     required this.offset,
     required this.heightPerMinute,
+    required this.visibleMinutes,
     required this.labels,
     required this.nowLine,
   }) : super(repaint: offset);
   final ValueNotifier<double> offset;
   final double heightPerMinute;
+  final int visibleMinutes;
   final TimelineLabelsPainter labels;
   final NowLinePainter nowLine;
 
@@ -814,7 +844,7 @@ class _TimelineForeground extends CustomPainter {
       canvas,
       Size(
         AppConstants.timeAxisWidth - AppConstants.xs * 2,
-        AppConstants.minutesPerDay * heightPerMinute,
+        visibleMinutes * heightPerMinute,
       ),
     );
     canvas.translate(AppConstants.timeAxisWidth - AppConstants.xs, 0);
@@ -822,7 +852,7 @@ class _TimelineForeground extends CustomPainter {
       canvas,
       Size(
         size.width - AppConstants.timeAxisWidth,
-        AppConstants.minutesPerDay * heightPerMinute,
+        visibleMinutes * heightPerMinute,
       ),
     );
     canvas.restore();

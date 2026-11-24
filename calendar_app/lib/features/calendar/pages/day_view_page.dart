@@ -140,9 +140,9 @@ class _DayViewPageState extends ConsumerState<DayViewPage> {
     final events = ref.watch(eventsProvider(day)).value ?? const <Event>[];
     final heightPerMinute = ref.watch(heightPerMinuteProvider);
     final snapMinutes = ref.watch(snapMinutesProvider);
-    final defaultDurationMinutes = ref.watch(
-      settingsProvider.select((s) => s.defaultDurationMinutes),
-    );
+    final settings = ref.watch(settingsProvider);
+    final startHour = settings.isFull24h ? 0 : (settings.customStartHour ?? 8);
+    final endHour = settings.isFull24h ? 24 : (settings.customEndHour ?? 22);
     final now = ref.watch(currentTimeProvider);
     final inputOpen = ref.watch(inlineInputProvider.select((s) => s != null));
     final drag = ref.watch(dragStateProvider);
@@ -201,7 +201,10 @@ class _DayViewPageState extends ConsumerState<DayViewPage> {
                               events: events,
                               heightPerMinute: heightPerMinute,
                               snapMinutes: snapMinutes,
-                              defaultDurationMinutes: defaultDurationMinutes,
+                              defaultDurationMinutes:
+                                  settings.defaultDurationMinutes,
+                              startHour: startHour,
+                              endHour: endHour,
                               now: now,
                               onEditEvent: _editEvent,
                               onZoomChanged: _onZoomChanged,

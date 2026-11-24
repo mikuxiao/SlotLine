@@ -235,6 +235,47 @@ void main() {
     await unmount(tester);
   });
 
+  testWidgets('§6.4：自定义时间轴显示范围（09:00–22:00）真实裁剪高度且点击偏移准确', (tester) async {
+    await pumpApp(tester);
+    await tester.tap(find.byKey(const ValueKey<String>('nav-设置')));
+    await _settle(tester);
+
+    // 开启自定义显示范围并将起始小时从 08:00 调整为 09:00
+    await tester.tap(find.text('自定义'));
+    await _settle(tester);
+    await tester.tap(find.byKey(const Key('settingsStartHourPlus')));
+    await _settle(tester);
+
+    // 返回日视图：验证 CalendarBody 已应用 startHour=9, endHour=22，总高 = 13h
+    await tester.tap(find.byKey(const ValueKey<String>('nav-时间轴')));
+    await _settle(tester);
+    final bodyWidget = tester.widget<CalendarBody>(find.byType(CalendarBody));
+    expect(bodyWidget.startHour, 9);
+    expect(bodyWidget.endHour, 22);
+    final bodyState = tester.state<CalendarBodyState>(find.byType(CalendarBody));
+    expect(
+      bodyState.dayOffset,
+      closeTo(13 * 60 * bodyState.heightPerMinute, 0.5),
+    );
+
+    // 滚到顶部（09:00）并点击 15 分钟处，创建的选区起点应为 09:00（而非 00:00）
+    bodyState.jumpToOffset(0);
+    await _settle(tester);
+    final rect = tester.getRect(find.byType(CalendarBody));
+    await tester.tapAt(
+      Offset(rect.center.dx, rect.top + 15 * bodyState.heightPerMinute),
+    );
+    await _settle(tester);
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(DayViewPage)),
+    );
+    expect(
+      container.read(inlineInputProvider)?.selection.startDateTime,
+      today.add(const Duration(hours: 9)),
+    );
+    await unmount(tester);
+  });
+
   for (final scale in <double>[0.9, 1.8]) {
     testWidgets('T70：设置页关键交互控件在 scale=$scale 下屏幕命中高度 ≥48dp', (
       tester,
