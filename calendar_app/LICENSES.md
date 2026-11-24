@@ -1,0 +1,24 @@
+# 开源软件许可声明（Third-Party Licenses）
+
+本项目所有直接与传递依赖均严格选用宽松开源许可（MIT / BSD-2-Clause / BSD-3-Clause / Apache-2.0），**不包含任何 GPL / AGPL / LGPL 或商业受限授权依赖**，可合规用于闭源商业分发。
+
+## 直接依赖清单（对齐 `pubspec.yaml`）
+
+| 包名 | 版本 | 许可证 | 用途 |
+|---|---|---|---|
+| `flutter` (SDK) | 3.x | BSD-3-Clause | 跨平台 UI 框架 |
+| `calendar_view` | 2.0.0 | MIT | 日视图分页、滚动与事件布局承载 |
+| `flutter_riverpod` | 2.6.1 | MIT | 状态管理 |
+| `drift` | 2.35.4 | MIT | 本地 SQLite ORM |
+| `sqlite3` | 3.9.1 | MIT | SQLite 绑定与原生库构建钩子 |
+| `shared_preferences` | 2.5.6 | BSD-3-Clause | 轻量偏好设置持久化 |
+| `path_provider` | 2.1.6 | BSD-3-Clause | 应用私有目录路径 |
+| `uuid` | 4.6.0 | MIT | 事件唯一标识符生成 |
+| `intl` | 0.19.0 | BSD-3-Clause | 日期与时间格式化 |
+| `cupertino_icons` | 1.0.9 | MIT | 图标资源 |
+| `flutter_lints` (dev) | 6.0.0 | BSD-3-Clause | 静态代码检查规则 |
+| `build_runner` (dev) | 2.17.1 | BSD-3-Clause | 代码生成驱动 |
+| `drift_dev` (dev) | 2.35.3 | MIT | Drift 编译期代码生成 |
+
+## 应用内查看方式
+用户可在应用内 **设置 → 关于 → 开源许可** 中随时查看 Flutter 框架与全部依赖包的完整开源许可正文。

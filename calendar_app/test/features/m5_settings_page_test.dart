@@ -220,6 +220,21 @@ void main() {
     await unmount(tester);
   });
 
+  testWidgets('§20.1：设置页「开源许可」入口可打开标准 LicensePage', (tester) async {
+    await pumpApp(tester);
+    await tester.tap(find.byKey(const ValueKey<String>('nav-设置')));
+    await _settle(tester);
+
+    final licenses = find.byKey(const Key('settingsLicenses'));
+    await tester.scrollUntilVisible(licenses, 200);
+    await _settle(tester);
+    await tester.tap(licenses);
+    await _settle(tester);
+
+    expect(find.byType(LicensePage), findsOneWidget);
+    await unmount(tester);
+  });
+
   for (final scale in <double>[0.9, 1.8]) {
     testWidgets('T70：设置页关键交互控件在 scale=$scale 下屏幕命中高度 ≥48dp', (
       tester,

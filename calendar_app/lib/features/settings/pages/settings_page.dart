@@ -455,6 +455,20 @@ class SettingsPage extends ConsumerWidget {
             subtitle: const Text('1.0.0+1 · 本地优先、零权限离线'),
           ),
           ListTile(
+            key: const Key('settingsLicenses'),
+            contentPadding: EdgeInsets.zero,
+            minTileHeight: target,
+            leading: const Icon(Icons.description_outlined),
+            title: const Text('开源许可'),
+            subtitle: const Text('查看应用及全部依赖的开源许可协议'),
+            onTap: () => showLicensePage(
+              context: context,
+              applicationName: '日程',
+              applicationVersion: '1.0.0+1',
+              applicationLegalese: '本应用为独立开发的本地离线日历工具，不收集或上传任何日程数据。',
+            ),
+          ),
+          ListTile(
             contentPadding: EdgeInsets.zero,
             minTileHeight: target,
             title: const Text('独立开发声明'),
