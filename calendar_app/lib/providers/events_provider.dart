@@ -1,6 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../core/constants/app_constants.dart';
 import '../core/utils/overlap_utils.dart';
 import '../core/utils/snap_time.dart';
 import '../core/utils/time_utils.dart';
@@ -13,9 +12,9 @@ final currentDateProvider = StateProvider.autoDispose<DateTime>(
   (ref) => TimeUtils.dayStartOf(DateTime.now()),
 );
 
-/// 缩放级别：出厂 1.17 ≈70dp/时（D44）
+/// 缩放级别：默认从设置恢复（出厂 1.17 ≈70dp/时，D44）
 final zoomLevelProvider = StateProvider.autoDispose<double>(
-  (ref) => AppConstants.defaultZoom,
+  (ref) => ref.read(settingsProvider).zoomLevel,
 );
 
 final hourHeightProvider = Provider.autoDispose<double>(

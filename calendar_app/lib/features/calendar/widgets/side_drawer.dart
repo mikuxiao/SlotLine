@@ -65,8 +65,12 @@ class SideDrawer extends ConsumerWidget {
                 const _Option('紧凑', AppConstants.denseZoom),
               ],
               value: zoom,
-              onChanged: (value) =>
-                  ref.read(zoomLevelProvider.notifier).state = value,
+              onChanged: (value) {
+                ref.read(zoomLevelProvider.notifier).state = value;
+                ref
+                    .read(settingsProvider.notifier)
+                    .update((s) => s.setZoomLevel(value));
+              },
             ),
             const SizedBox(height: AppConstants.lg),
             _SectionLabel('外观'),
@@ -199,30 +203,31 @@ class _ChoiceRow<T> extends StatelessWidget {
   final ValueChanged<T> onChanged;
 
   @override
-  Widget build(BuildContext context) => SegmentedButton<T>(
-    key: Key('${id}Segmented'),
-    segments: options
-        .map((o) => ButtonSegment<T>(value: o.value, label: Text(o.label)))
-        .toList(growable: false),
-    selected: options
-        .where((o) => o.value == value)
-        .map((o) => o.value)
-        .toSet(),
-    showSelectedIcon: false,
-    emptySelectionAllowed: true,
-    style: ButtonStyle(
-      minimumSize: WidgetStatePropertyAll(
-        Size(
-          UiScale.minTouchTargetOf(context),
-          UiScale.minTouchTargetOf(context),
+  Widget build(BuildContext context) {
+    final target = UiScale.minTouchTargetOf(context);
+    return ConstrainedBox(
+      constraints: BoxConstraints(minHeight: target),
+      child: SegmentedButton<T>(
+        key: Key('${id}Segmented'),
+        segments: options
+            .map((o) => ButtonSegment<T>(value: o.value, label: Text(o.label)))
+            .toList(growable: false),
+        selected: options
+            .where((o) => o.value == value)
+            .map((o) => o.value)
+            .toSet(),
+        showSelectedIcon: false,
+        emptySelectionAllowed: true,
+        style: ButtonStyle(
+          minimumSize: WidgetStatePropertyAll(Size(target, target)),
+          visualDensity: VisualDensity.standard,
         ),
+        onSelectionChanged: (set) {
+          if (set.isNotEmpty) onChanged(set.first);
+        },
       ),
-      visualDensity: VisualDensity.standard,
-    ),
-    onSelectionChanged: (set) {
-      if (set.isNotEmpty) onChanged(set.first);
-    },
-  );
+    );
+  }
 }
 
 class _Option<T> {

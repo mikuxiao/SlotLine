@@ -38,12 +38,15 @@ void main() {
   });
 
   group('§11.2 吸附', () {
-    test('fixed 模式取设置粒度，zoom_based 按密度分档', () {
-      expect(resolveSnapMinutes(2.0, const AppSettings()), 30); // 出厂 fixed 30
+    test('fixed 模式取设置粒度，zoom_based 按密度四档（D76）', () {
+      expect(resolveSnapMinutes(1.17, const AppSettings()), 30); // 出厂 zoom_based 默认 70dp/h → 30
+      const fixed = AppSettings(snapGranularity: 'fixed', fixedSnapMinutes: 15);
+      expect(resolveSnapMinutes(2.4, fixed), 15);
       const byZoom = AppSettings(snapGranularity: 'zoom_based');
-      expect(resolveSnapMinutes(0.8, byZoom), 30);
-      expect(resolveSnapMinutes(1.17, byZoom), 15);
-      expect(resolveSnapMinutes(2.4, byZoom), 5);
+      expect(resolveSnapMinutes(0.38, byZoom), 120);
+      expect(resolveSnapMinutes(0.8, byZoom), 60);
+      expect(resolveSnapMinutes(1.17, byZoom), 30);
+      expect(resolveSnapMinutes(2.4, byZoom), 10);
     });
 
     test('snapTime 四舍五入到整格，1440 分自动进位次日', () {

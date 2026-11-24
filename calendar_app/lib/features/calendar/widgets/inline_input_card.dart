@@ -147,10 +147,10 @@ class _InlineInputCardState extends ConsumerState<InlineInputCard> {
           else
             LayoutBuilder(
               builder: (context, constraints) {
-                if (constraints.maxHeight < AppConstants.blockTitleOnlyHeight) {
+                if (draft!.isEmpty ||
+                    constraints.maxHeight < AppConstants.blockTitleOnlyHeight) {
                   return const SizedBox.shrink();
                 }
-                final label = draft!.isEmpty ? '添加标题' : draft;
                 return Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: AppConstants.blockPaddingHorizontal,
@@ -159,13 +159,11 @@ class _InlineInputCardState extends ConsumerState<InlineInputCard> {
                   child: Align(
                     alignment: Alignment.centerLeft,
                     child: Text(
-                      label,
+                      draft,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: AppTextStyles.blockTitleSmall.copyWith(
-                        color: draft.isEmpty
-                            ? tokens.axisLabel
-                            : tokens.blockTitle,
+                        color: tokens.blockTitle,
                       ),
                     ),
                   ),

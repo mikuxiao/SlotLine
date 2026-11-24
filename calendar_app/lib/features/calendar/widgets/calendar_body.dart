@@ -26,6 +26,7 @@ class CalendarBody extends ConsumerStatefulWidget {
     required this.heightPerMinute,
     required this.snapMinutes,
     required this.now,
+    this.defaultDurationMinutes = AppConstants.defaultDurationMinutes,
     this.onZoomChanged,
     this.onScrollIdle,
     this.scrollEnabled = true,
@@ -41,6 +42,7 @@ class CalendarBody extends ConsumerStatefulWidget {
   final double heightPerMinute;
   final int snapMinutes;
   final DateTime now;
+  final int defaultDurationMinutes;
   final ValueChanged<double>? onZoomChanged;
   final VoidCallback? onScrollIdle;
   final bool scrollEnabled;
@@ -353,97 +355,112 @@ class CalendarBodyState extends ConsumerState<CalendarBody> {
             onPointerUp: _pointerEnd,
             onPointerCancel: _pointerEnd,
             child: ClipRect(
-              child: CustomPaint(
-                foregroundPainter: _TimelineForeground(
-                  offset: _paintOffset,
-                  heightPerMinute: _heightPerMinute,
-                  labels: TimelineLabelsPainter(
-                    heightPerMinute: _heightPerMinute,
-                    labelColor: tokens.axisLabel,
-                    now: widget.now,
-                    showNowCapsule: TimeUtils.isSameDay(widget.day, widget.now),
-                    capsuleColor: tokens.nowCapsule,
-                    capsuleTextColor: tokens.nowCapsuleText,
-                  ),
-                  nowLine: NowLinePainter(
-                    heightPerMinute: _heightPerMinute,
-                    now: widget.now,
-                    color: tokens.nowLine,
-                    visible: TimeUtils.isSameDay(widget.day, widget.now),
-                  ),
-                ),
-                child: cv.DayView<Event>(
-                  key: plannerKey,
-                  controller: widget.controller,
-                  initialDay: widget.day,
-                  heightPerMinute: _heightPerMinute,
-                  scrollOffset: initialOffsetFor(widget.day),
-                  keepScrollOffset: true,
-                  scrollPhysics: enabled
-                      ? const ClampingScrollPhysics()
-                      : const NeverScrollableScrollPhysics(),
-                  pageViewPhysics: enabled
-                      ? const PageScrollPhysics()
-                      : const NeverScrollableScrollPhysics(),
-                  onPageChange: (day, _) => _onDayChange(day),
-                  safeAreaOption: const cv.SafeAreaOption(
-                    top: false,
-                    bottom: false,
-                    left: false,
-                    right: false,
-                  ),
-                  dayTitleBuilder: cv.DayHeader.hidden,
-                  fullDayEventBuilder: (_, _) => const SizedBox.shrink(),
-                  timeLineWidth: AppConstants.timeAxisWidth,
-                  timeLineBuilder: (_) => const SizedBox.shrink(),
-                  showVerticalLine: false,
-                  verticalLineOffset: 0,
-                  hourIndicatorSettings: const cv.HourIndicatorSettings(
-                    color: Colors.transparent,
-                    height: 0,
-                    offset: 0,
-                  ),
-                  liveTimeIndicatorSettings: const cv.LiveTimeIndicatorSettings(
-                    height: 0,
-                  ),
-                  backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-                  eventArranger: const DayOverlapArranger(),
-                  eventTileBuilder: (day, events, bounds, start, end) =>
-                      _buildDayEvent(
-                        events.single,
-                        bounds.height,
-                        bounds.width,
+              child: Stack(
+                fit: StackFit.expand,
+                children: <Widget>[
+                  CustomPaint(
+                    foregroundPainter: _TimelineForeground(
+                      offset: _paintOffset,
+                      heightPerMinute: _heightPerMinute,
+                      labels: TimelineLabelsPainter(
+                        heightPerMinute: _heightPerMinute,
+                        labelColor: tokens.axisLabel,
+                        now: widget.now,
+                        showNowCapsule: TimeUtils.isSameDay(
+                          widget.day,
+                          widget.now,
+                        ),
+                        capsuleColor: tokens.nowCapsule,
+                        capsuleTextColor: tokens.nowCapsuleText,
                       ),
-                  dayDetectorBuilder:
-                      ({
-                        required date,
-                        required height,
-                        required width,
-                        required heightPerMinute,
-                        required minuteSlotSize,
-                      }) => _CalendarDaySurface(
-                        day: date,
-                        height: height,
-                        width: width,
-                        heightPerMinute: heightPerMinute,
-                        snapMinutes: widget.snapMinutes,
-                        enabled: enabled,
-                        selection:
-                            selection != null &&
-                                TimeUtils.isSameDay(
-                                  selection.startDateTime,
-                                  date,
-                                )
-                            ? selection
-                            : null,
-                        selectionSerial: _selectionSerial,
-                        onOpen: _openSelection,
-                        onUpdate: _updateSelection,
-                        onAttach: _attachPosition,
-                        onDetach: _detachPosition,
-                        onScroll: _recordScroll,
+                      nowLine: NowLinePainter(
+                        heightPerMinute: _heightPerMinute,
+                        now: widget.now,
+                        color: tokens.nowLine,
+                        visible: TimeUtils.isSameDay(widget.day, widget.now),
                       ),
-                ),
+                    ),
+                    child: cv.DayView<Event>(
+                      key: plannerKey,
+                      controller: widget.controller,
+                      initialDay: widget.day,
+                      heightPerMinute: _heightPerMinute,
+                      scrollOffset: initialOffsetFor(widget.day),
+                      keepScrollOffset: true,
+                      scrollPhysics: enabled
+                          ? const ClampingScrollPhysics()
+                          : const NeverScrollableScrollPhysics(),
+                      pageViewPhysics: enabled
+                          ? const PageScrollPhysics()
+                          : const NeverScrollableScrollPhysics(),
+                      onPageChange: (day, _) => _onDayChange(day),
+                      safeAreaOption: const cv.SafeAreaOption(
+                        top: false,
+                        bottom: false,
+                        left: false,
+                        right: false,
+                      ),
+                      dayTitleBuilder: cv.DayHeader.hidden,
+                      fullDayEventBuilder: (_, _) => const SizedBox.shrink(),
+                      timeLineWidth: AppConstants.timeAxisWidth,
+                      timeLineBuilder: (_) => const SizedBox.shrink(),
+                      showVerticalLine: false,
+                      verticalLineOffset: 0,
+                      hourIndicatorSettings: const cv.HourIndicatorSettings(
+                        color: Colors.transparent,
+                        height: 0,
+                        offset: 0,
+                      ),
+                      liveTimeIndicatorSettings:
+                          const cv.LiveTimeIndicatorSettings(height: 0),
+                      backgroundColor:
+                          Theme.of(context).scaffoldBackgroundColor,
+                      eventArranger: const DayOverlapArranger(),
+                      eventTileBuilder: (day, events, bounds, start, end) =>
+                          _buildDayEvent(
+                            events.single,
+                            bounds.height,
+                            bounds.width,
+                          ),
+                      dayDetectorBuilder:
+                          ({
+                            required date,
+                            required height,
+                            required width,
+                            required heightPerMinute,
+                            required minuteSlotSize,
+                          }) => _CalendarDaySurface(
+                            day: date,
+                            events: TimeUtils.isSameDay(date, widget.day)
+                                ? widget.events
+                                : const <Event>[],
+                            height: height,
+                            width: width,
+                            heightPerMinute: heightPerMinute,
+                            snapMinutes: widget.snapMinutes,
+                            enabled: enabled,
+                            onOpen: _openSelection,
+                            onUpdate: _updateSelection,
+                            onAttach: _attachPosition,
+                            onDetach: _detachPosition,
+                            onScroll: _recordScroll,
+                          ),
+                    ),
+                  ),
+                  if (selection != null &&
+                      TimeUtils.isSameDay(selection.startDateTime, widget.day))
+                    _SelectionOverlay(
+                      day: widget.day,
+                      width: constraints.maxWidth.floorToDouble(),
+                      offset: _paintOffset,
+                      heightPerMinute: _heightPerMinute,
+                      snapMinutes: widget.snapMinutes,
+                      enabled: enabled,
+                      selection: selection,
+                      selectionSerial: _selectionSerial,
+                      onUpdate: _updateSelection,
+                    ),
+                ],
               ),
             ),
           ),
@@ -456,13 +473,12 @@ class CalendarBodyState extends ConsumerState<CalendarBody> {
 class _CalendarDaySurface extends StatefulWidget {
   const _CalendarDaySurface({
     required this.day,
+    required this.events,
     required this.height,
     required this.width,
     required this.heightPerMinute,
     required this.snapMinutes,
     required this.enabled,
-    required this.selection,
-    required this.selectionSerial,
     required this.onOpen,
     required this.onUpdate,
     required this.onAttach,
@@ -470,13 +486,12 @@ class _CalendarDaySurface extends StatefulWidget {
     required this.onScroll,
   });
   final DateTime day;
+  final List<Event> events;
   final double height;
   final double width;
   final double heightPerMinute;
   final int snapMinutes;
   final bool enabled;
-  final SlotSelection? selection;
-  final int selectionSerial;
   final ValueChanged<SlotSelection> onOpen;
   final ValueChanged<SlotSelection> onUpdate;
   final void Function(DateTime, ScrollPosition) onAttach;
@@ -523,20 +538,143 @@ class _CalendarDaySurfaceState extends State<_CalendarDaySurface> {
   int _snap(double minutes) =>
       (minutes / widget.snapMinutes).round() * widget.snapMinutes;
 
-  SlotSelection _slot(double y) => SlotSelection(
-    startDateTime: widget.day.add(
-      Duration(
-        minutes: _snap(y / widget.heightPerMinute)
-            .clamp(0, AppConstants.minutesPerDay - widget.snapMinutes),
-      ),
-    ),
-    durationInMinutes: AppConstants.defaultDurationMinutes,
-  );
+  /// 点空白槽按当前颗粒度槽位创建（D75）：
+  /// 向下对齐所在槽位顶部，时长等于当前颗粒度 `snapMinutes`（如 5min 格默认 5min、
+  /// 30min 格默认 30min），若槽内后半段已有事件则收敛到该事件起点，不覆盖已有记录。
+  SlotSelection _slot(double y) {
+    final rawMinutes = (y / widget.heightPerMinute)
+        .clamp(0.0, (AppConstants.minutesPerDay - 1).toDouble());
+    final slotStart =
+        ((rawMinutes / widget.snapMinutes).floor() * widget.snapMinutes).clamp(
+          0,
+          AppConstants.minutesPerDay - widget.snapMinutes,
+        );
+    var slotEnd = (slotStart + widget.snapMinutes).clamp(
+      slotStart + AppConstants.minEventMinutes,
+      AppConstants.minutesPerDay,
+    );
+    for (final event in widget.events) {
+      final eventStart = event.startTime.difference(widget.day).inMinutes;
+      if (eventStart > slotStart && eventStart < slotEnd) {
+        slotEnd = eventStart;
+      }
+    }
+    final duration = (slotEnd - slotStart).clamp(
+      AppConstants.minEventMinutes,
+      AppConstants.minutesPerDay - slotStart,
+    );
+    return SlotSelection(
+      startDateTime: widget.day.add(Duration(minutes: slotStart)),
+      durationInMinutes: duration,
+    );
+  }
 
-  void _startMove(Offset global, {bool create = false}) {
+  void _startMove(Offset global) {
     _dragY = _localY(global);
-    _dragSelection = create ? _slot(_dragY) : widget.selection;
-    if (create) widget.onOpen(_dragSelection!);
+    _dragSelection = _slot(_dragY);
+    widget.onOpen(_dragSelection!);
+  }
+
+  void _move(Offset global) {
+    final original = _dragSelection;
+    if (original == null) return;
+    final delta = _snap((_localY(global) - _dragY) / widget.heightPerMinute);
+    final startMinute = original.startDateTime.difference(widget.day).inMinutes;
+    final start = (startMinute + delta).clamp(
+      0,
+      AppConstants.minutesPerDay - widget.snapMinutes,
+    );
+    widget.onUpdate(
+      SlotSelection(
+        startDateTime: widget.day.add(Duration(minutes: start)),
+        durationInMinutes: original.durationInMinutes,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.timelineTokens;
+    return SizedBox(
+      width: widget.width,
+      height: widget.height,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Positioned.fill(
+            left: AppConstants.timeAxisWidth,
+            child: CustomPaint(
+              painter: GridLinesPainter(
+                heightPerMinute: widget.heightPerMinute,
+                hourColor: tokens.hourLine,
+                halfHourColor: tokens.halfHourLine,
+                trackBorderColor: tokens.trackBorder,
+              ),
+            ),
+          ),
+          Positioned.fill(
+            left: AppConstants.timeAxisWidth,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapUp: widget.enabled
+                  ? (details) =>
+                        widget.onOpen(_slot(_localY(details.globalPosition)))
+                  : null,
+              onLongPressStart: widget.enabled
+                  ? (details) => _startMove(details.globalPosition)
+                  : null,
+              onLongPressMoveUpdate: widget.enabled
+                  ? (details) => _move(details.globalPosition)
+                  : null,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 选区与内联输入前景层：位于 `cv.DayView` 事件块之上，避免新建选区与已有事件重叠时
+/// 被事件块遮挡半截；直接监听 `_paintOffset` 与时间轴纵向滚动严丝合缝同步。
+class _SelectionOverlay extends StatefulWidget {
+  const _SelectionOverlay({
+    required this.day,
+    required this.width,
+    required this.offset,
+    required this.heightPerMinute,
+    required this.snapMinutes,
+    required this.enabled,
+    required this.selection,
+    required this.selectionSerial,
+    required this.onUpdate,
+  });
+
+  final DateTime day;
+  final double width;
+  final ValueNotifier<double> offset;
+  final double heightPerMinute;
+  final int snapMinutes;
+  final bool enabled;
+  final SlotSelection selection;
+  final int selectionSerial;
+  final ValueChanged<SlotSelection> onUpdate;
+
+  @override
+  State<_SelectionOverlay> createState() => _SelectionOverlayState();
+}
+
+class _SelectionOverlayState extends State<_SelectionOverlay> {
+  SlotSelection? _dragSelection;
+  double _dragY = 0;
+
+  double _localY(Offset global) => UiScale.screenToLocal(context, global).dy;
+
+  int _snap(double minutes) =>
+      (minutes / widget.snapMinutes).round() * widget.snapMinutes;
+
+  void _startMove(Offset global) {
+    _dragY = _localY(global);
+    _dragSelection = widget.selection;
   }
 
   void _move(Offset global, {bool? topEdge}) {
@@ -587,99 +725,69 @@ class _CalendarDaySurfaceState extends State<_CalendarDaySurface> {
 
   @override
   Widget build(BuildContext context) {
-    final tokens = context.timelineTokens;
-    final selection = widget.selection;
     final target = UiScale.minTouchTargetOf(context);
-    final selectionHeight = selection == null
-        ? 0.0
-        : selection.durationInMinutes * widget.heightPerMinute;
+    final selection = widget.selection;
+    final selectionHeight =
+        selection.durationInMinutes * widget.heightPerMinute;
     final inlineEditable = selectionHeight >= target;
     final hasHandles =
-        selection != null &&
         selectionHeight >= target * 3 &&
         widget.width - AppConstants.timeAxisWidth >= target * 2;
-    return SizedBox(
-      width: widget.width,
-      height: widget.height,
-      child: Stack(
+    final startTop =
+        selection.startDateTime.difference(widget.day).inMinutes *
+        widget.heightPerMinute;
+
+    return AnimatedBuilder(
+      animation: widget.offset,
+      builder: (context, child) => Stack(
         clipBehavior: Clip.none,
-        children: [
-          Positioned.fill(
+        children: <Widget>[
+          Positioned(
             left: AppConstants.timeAxisWidth,
-            child: CustomPaint(
-              painter: GridLinesPainter(
-                heightPerMinute: widget.heightPerMinute,
-                hourColor: tokens.hourLine,
-                halfHourColor: tokens.halfHourLine,
-                trackBorderColor: tokens.trackBorder,
+            right: AppConstants.blockGap,
+            top: startTop - widget.offset.value,
+            height: selectionHeight,
+            child: child!,
+          ),
+        ],
+      ),
+      child: IgnorePointer(
+        ignoring: !widget.enabled,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: <Widget>[
+            Positioned.fill(
+              top: hasHandles ? target : 0,
+              bottom: hasHandles ? target : 0,
+              right: hasHandles ? target : 0,
+              child: InlineInputCard(
+                key: ValueKey(widget.selectionSerial),
+                selection: selection,
+                inlineEditable: inlineEditable,
               ),
             ),
-          ),
-          Positioned.fill(
-            left: AppConstants.timeAxisWidth,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTapUp: widget.enabled
-                  ? (details) =>
-                        widget.onOpen(_slot(_localY(details.globalPosition)))
-                  : null,
-              onLongPressStart: widget.enabled
-                  ? (details) =>
-                        _startMove(details.globalPosition, create: true)
-                  : null,
-              onLongPressMoveUpdate: widget.enabled
-                  ? (details) => _move(details.globalPosition)
-                  : null,
-            ),
-          ),
-          if (selection != null)
-            Positioned(
-              left: AppConstants.timeAxisWidth,
-              right: AppConstants.blockGap,
-              top:
-                  selection.startDateTime.difference(widget.day).inMinutes *
-                  widget.heightPerMinute,
-              height: selection.durationInMinutes * widget.heightPerMinute,
-              child: IgnorePointer(
-                ignoring: !widget.enabled,
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    Positioned.fill(
-                      top: hasHandles ? target : 0,
-                      bottom: hasHandles ? target : 0,
-                      right: hasHandles ? target : 0,
-                      child: InlineInputCard(
-                        key: ValueKey(widget.selectionSerial),
-                        selection: selection,
-                        inlineEditable: inlineEditable,
-                      ),
-                    ),
-                    if (hasHandles)
-                      Positioned(
-                        right: 0,
-                        top: target,
-                        bottom: target,
-                        width: target,
-                        child: GestureDetector(
-                          key: const Key('inlineMoveGrip'),
-                          behavior: HitTestBehavior.opaque,
-                          onLongPressStart: (details) =>
-                              _startMove(details.globalPosition),
-                          onLongPressMoveUpdate: (details) =>
-                              _move(details.globalPosition),
-                          child: const Center(
-                            child: Icon(Icons.drag_indicator, size: 16),
-                          ),
-                        ),
-                      ),
-                    if (hasHandles) _resizeHandle(true),
-                    if (hasHandles) _resizeHandle(false),
-                  ],
+            if (hasHandles)
+              Positioned(
+                right: 0,
+                top: target,
+                bottom: target,
+                width: target,
+                child: GestureDetector(
+                  key: const Key('inlineMoveGrip'),
+                  behavior: HitTestBehavior.opaque,
+                  onLongPressStart: (details) =>
+                      _startMove(details.globalPosition),
+                  onLongPressMoveUpdate: (details) =>
+                      _move(details.globalPosition),
+                  child: const Center(
+                    child: Icon(Icons.drag_indicator, size: 16),
+                  ),
                 ),
               ),
-            ),
-        ],
+            if (hasHandles) _resizeHandle(true),
+            if (hasHandles) _resizeHandle(false),
+          ],
+        ),
       ),
     );
   }

@@ -109,9 +109,9 @@ void main() {
         findsNothing,
       );
 
-      // 选区块仍保持真实时间几何高度（~22.8dp * scale），不伪造时长
+      // 选区块仍保持真实时间几何高度（2h × 0.38 = 45.6dp < m），不伪造时长
       final cardHeight = tester.getSize(find.byType(InlineInputCard)).height;
-      expect(cardHeight, lessThan(48.0 * scale));
+      expect(cardHeight, closeTo(120 * AppConstants.denseZoom, 0.5));
 
       // 输入框在屏幕上的实际高度 ≥ 48dp
       final fieldRect = tester.getRect(field);
@@ -130,7 +130,7 @@ void main() {
     });
   }
 
-  testWidgets('T70：标准档（70dp/h）下标题输入保留在原位 InlineInputCard 且命中 ≥48dp', (
+  testWidgets('T70：选区高 ≥m（如放大至 2.0x）时标题输入保留在原位 InlineInputCard 且命中 ≥48dp', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(412, 915));
@@ -151,6 +151,13 @@ void main() {
         ),
       ),
     );
+    await _settle(tester);
+
+    // 30 分钟槽位在 zoom=1.9（114dp/h，仍属 30min 档）下高 57dp ≥ 53.33dp，原位输入
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(DayViewPage)),
+    );
+    container.read(zoomLevelProvider.notifier).state = 1.9;
     await _settle(tester);
 
     final rect = tester.getRect(find.byType(CalendarBody));

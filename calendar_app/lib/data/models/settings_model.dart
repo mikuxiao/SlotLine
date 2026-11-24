@@ -4,7 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 class AppSettings {
   const AppSettings({
     this.defaultDurationMinutes = 60,
-    this.snapGranularity = 'fixed',
+    this.snapGranularity = 'zoom_based',
     this.fixedSnapMinutes = 30,
     this.timelineRange = 'full_24h',
     this.customStartHour,
@@ -46,7 +46,8 @@ class AppSettings {
 
   static AppSettings load(SharedPreferences prefs) => AppSettings(
     defaultDurationMinutes: _int(prefs, 'defaultDurationMinutes', 60),
-    snapGranularity: prefs.getString('${keyPrefix}snapGranularity') ?? 'fixed',
+    snapGranularity:
+        prefs.getString('${keyPrefix}snapGranularity') ?? 'zoom_based',
     fixedSnapMinutes: _int(prefs, 'fixedSnapMinutes', 30),
     timelineRange: prefs.getString('${keyPrefix}timelineRange') ?? 'full_24h',
     customStartHour: prefs.containsKey('${keyPrefix}customStartHour')

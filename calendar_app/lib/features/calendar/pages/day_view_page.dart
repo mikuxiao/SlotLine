@@ -12,6 +12,8 @@ import '../../../providers/drag_provider.dart';
 import '../../../providers/events_provider.dart';
 import '../../../providers/inline_input_provider.dart';
 import '../../../providers/providers.dart';
+import '../../../providers/settings_provider.dart';
+import '../../settings/pages/settings_page.dart';
 import '../widgets/back_to_now.dart';
 import '../widgets/bottom_nav_bar.dart';
 import '../widgets/calendar_body.dart';
@@ -33,6 +35,7 @@ class DayViewPage extends ConsumerStatefulWidget {
 
 class _DayViewPageState extends ConsumerState<DayViewPage> {
   static const _timelineItemIndex = 1;
+  static const _settingsItemIndex = 4;
 
   final _controller = cv.EventController<Event>();
   final _bodyKey = GlobalKey<CalendarBodyState>();
@@ -110,8 +113,14 @@ class _DayViewPageState extends ConsumerState<DayViewPage> {
         .toDouble();
   }
 
-  void _onNavTap(int index) {
+  Future<void> _onNavTap(int index) async {
     if (index == _timelineItemIndex) return;
+    if (index == _settingsItemIndex) {
+      await submitInlineInput(ref);
+      if (!mounted) return;
+      await Navigator.of(context).pushNamed(SettingsPage.routeName);
+      return;
+    }
     final label = BottomNavBar.items[index].label;
     ScaffoldMessenger.of(context)
       ..clearSnackBars()
@@ -131,6 +140,9 @@ class _DayViewPageState extends ConsumerState<DayViewPage> {
     final events = ref.watch(eventsProvider(day)).value ?? const <Event>[];
     final heightPerMinute = ref.watch(heightPerMinuteProvider);
     final snapMinutes = ref.watch(snapMinutesProvider);
+    final defaultDurationMinutes = ref.watch(
+      settingsProvider.select((s) => s.defaultDurationMinutes),
+    );
     final now = ref.watch(currentTimeProvider);
     final inputOpen = ref.watch(inlineInputProvider.select((s) => s != null));
     final drag = ref.watch(dragStateProvider);
@@ -189,6 +201,7 @@ class _DayViewPageState extends ConsumerState<DayViewPage> {
                               events: events,
                               heightPerMinute: heightPerMinute,
                               snapMinutes: snapMinutes,
+                              defaultDurationMinutes: defaultDurationMinutes,
                               now: now,
                               onEditEvent: _editEvent,
                               onZoomChanged: _onZoomChanged,

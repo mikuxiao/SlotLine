@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 
 import '../constants/app_constants.dart';
+import '../utils/snap_time.dart';
 
-/// 时间轴两档线（D45②）：整点 1dp divider ＋ 半点 1dp halfHourLine，
-/// 70dp／23dp 两档密度都画；原 15 分钟第三档已取消。轨道左边线 1dp divider。
+/// 时间轴动态网格线（D76）：随缩放切换 2h / 1h / 30min / 10min 颗粒度。
+/// 主线 1dp divider，次级线 1dp halfHourLine，轨道左边线 1dp divider。
 class GridLinesPainter extends CustomPainter {
   GridLinesPainter({
     required this.heightPerMinute,
@@ -20,30 +21,42 @@ class GridLinesPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final cellHeight = heightPerMinute * 60;
+    final step = zoomStepMinutes(cellHeight);
     final hourPaint = Paint()
       ..color = hourColor
       ..strokeWidth = 1;
-    final halfPaint = Paint()
+    final subPaint = Paint()
       ..color = halfHourColor
       ..strokeWidth = 1;
     final borderPaint = Paint()
       ..color = trackBorderColor
       ..strokeWidth = 1;
 
-    for (var i = 0; i < 24; i++) {
-      final hourY = i * cellHeight;
-      canvas.drawLine(Offset(0, hourY), Offset(size.width, hourY), hourPaint);
+    if (step == 120) {
+      for (var hour = 0; hour <= 24; hour += 2) {
+        final y = hour * cellHeight;
+        canvas.drawLine(Offset(0, y), Offset(size.width, y), hourPaint);
+      }
+    } else if (step == 60) {
+      for (var hour = 0; hour <= 24; hour++) {
+        final y = hour * cellHeight;
+        canvas.drawLine(Offset(0, y), Offset(size.width, y), hourPaint);
+      }
+    } else {
+      for (var hour = 0; hour < 24; hour++) {
+        final hourY = hour * cellHeight;
+        canvas.drawLine(Offset(0, hourY), Offset(size.width, hourY), hourPaint);
+        for (var m = step; m < 60; m += step) {
+          final y = hourY + m * heightPerMinute;
+          canvas.drawLine(Offset(0, y), Offset(size.width, y), subPaint);
+        }
+      }
       canvas.drawLine(
-        Offset(0, hourY + cellHeight / 2),
-        Offset(size.width, hourY + cellHeight / 2),
-        halfPaint,
+        Offset(0, 24 * cellHeight),
+        Offset(size.width, 24 * cellHeight),
+        hourPaint,
       );
     }
-    canvas.drawLine(
-      Offset(0, 24 * cellHeight),
-      Offset(size.width, 24 * cellHeight),
-      hourPaint,
-    );
     canvas.drawLine(const Offset(0, 0), Offset(0, size.height), borderPaint);
   }
 
@@ -140,9 +153,10 @@ class TimelineLabelsPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final cellHeight = heightPerMinute * 60;
+    final hourStep = zoomStepMinutes(cellHeight) == 120 ? 2 : 1;
     final nowY = showNowCapsule ? _minutesOfDay(now) * heightPerMinute : null;
 
-    for (var hour = 1; hour <= 23; hour++) {
+    for (var hour = hourStep; hour <= 23; hour += hourStep) {
       final y = hour * cellHeight;
       if (nowY != null && (nowY - y).abs() <= _conflictBand) continue;
       _paintRightAligned(

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/theme/app_theme.dart';
 import 'core/widgets/ui_scale.dart';
 import 'features/calendar/pages/day_view_page.dart';
+import 'features/settings/pages/settings_page.dart';
 import 'providers/settings_provider.dart';
 
 /// 应用壳（§6.1）：亮／暗两套主题取 §9.1 token，主题跟随设置（默认 system）。
@@ -51,6 +52,9 @@ class CalendarApp extends ConsumerWidget {
         ),
       ),
       home: const DayViewPage(),
+      routes: <String, WidgetBuilder>{
+        SettingsPage.routeName: (_) => const SettingsPage(),
+      },
     );
   }
 }

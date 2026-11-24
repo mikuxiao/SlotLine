@@ -1,5 +1,4 @@
 import 'package:calendar_app/app.dart';
-import 'package:calendar_app/core/constants/app_constants.dart';
 import 'package:calendar_app/core/utils/time_utils.dart';
 import 'package:calendar_app/data/database/app_database.dart';
 import 'package:calendar_app/data/models/event_model.dart';
@@ -116,21 +115,18 @@ void main() {
     // 输入态不出现右下角回当前药丸（§6.3 层级）
     expect(find.byType(BackToNow), findsNothing);
 
-    // 起始吸附到 30 分整；时长不给选（D50），一律 1 小时
-    expect(
-      slotOf(tester).durationInMinutes,
-      AppConstants.defaultDurationMinutes,
-    );
+    // 起始对齐所在 30 分钟槽位顶部；时长等于当前颗粒度（D75，出厂 30 分钟）
+    expect(slotOf(tester).durationInMinutes, 30);
     final range = rangeMinutes(tester);
     expect(range[0] % 30, 0);
-    expect(range[1] - range[0], 60);
+    expect(range[1] - range[0], 30);
     expect(find.byKey(const Key('durationChip1小时')), findsNothing);
 
     await unmount(tester);
   });
 
   for (final minutes in [120, -90]) {
-    testWidgets('空白长按平移 $minutes 分钟保留默认时长并按新起点保存', (tester) async {
+    testWidgets('空白长按平移 $minutes 分钟保留当前颗粒度时长并按新起点保存', (tester) async {
       await pumpEmptyHome(tester);
       final body = tester.state<CalendarBodyState>(find.byType(CalendarBody));
       body.jumpToOffset(300 * body.heightPerMinute);
@@ -145,23 +141,20 @@ void main() {
       await gesture.up();
       await settle(tester);
       final selection = slotOf(tester);
-      expect(selection.durationInMinutes, AppConstants.defaultDurationMinutes);
+      expect(selection.durationInMinutes, 30);
       expect(selection.startDateTime, anchor.add(Duration(minutes: minutes)));
       expect(body.scrollOffset, closeTo(beforeOffset, 1));
       await tester.enterText(find.byType(TextField), '拖选范围');
       await commitByDone(tester);
       final saved = await DriftEventRepository(db).getEventsForDate(today);
-      expect(
-        saved.single.duration.inMinutes,
-        AppConstants.defaultDurationMinutes,
-      );
+      expect(saved.single.duration.inMinutes, 30);
       expect(saved.single.startTime, selection.startDateTime);
       expect(tester.takeException(), isNull);
       await unmount(tester);
     });
   }
 
-  testWidgets('输入标题 → Enter 落库并立即渲染，默认 1 小时（§8.1／D50）', (tester) async {
+  testWidgets('输入标题 → Enter 落库并立即渲染，默认等于当前颗粒度（§8.1／D75）', (tester) async {
     await pumpEmptyHome(tester, slowWrites: true);
     await tapEmptySlot(tester);
     final startMinutes = slotOf(tester).startDateTime
@@ -171,7 +164,7 @@ void main() {
     await tester.enterText(find.byType(TextField), '夜跑');
     await settle(tester);
 
-    expect(rangeMinutes(tester)[1] - rangeMinutes(tester)[0], 60);
+    expect(rangeMinutes(tester)[1] - rangeMinutes(tester)[0], 30);
 
     await commitByDone(tester);
 
@@ -182,7 +175,7 @@ void main() {
     final saved = await DriftEventRepository(db).getEventsForDate(today);
     expect(saved, hasLength(1));
     expect(saved.single.title, '夜跑');
-    expect(saved.single.duration, const Duration(hours: 1));
+    expect(saved.single.duration, const Duration(minutes: 30));
     expect(saved.single.startTime.difference(today).inMinutes, startMinutes);
     // 事件流回推，块立即渲染
     expect(find.text('夜跑'), findsOneWidget);
@@ -262,13 +255,13 @@ void main() {
     final after = slotOf(tester);
     expect(after.startDateTime.isAfter(before.startDateTime), isTrue);
     expect(TimeUtils.minutesOfDay(after.startDateTime) % 30, 0);
-    expect(after.durationInMinutes, AppConstants.defaultDurationMinutes);
+    expect(after.durationInMinutes, 30);
 
     await unmount(tester);
   });
 
   for (final scale in [0.9, 1.8]) {
-    testWidgets('缩放 $scale：默认一小时选区无小手柄，保存后可从列表编辑时间', (tester) async {
+    testWidgets('缩放 $scale：默认当前颗粒度选区无小手柄，保存后可从列表编辑时间', (tester) async {
       const size = Size(800, 1000);
       await tester.binding.setSurfaceSize(size);
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -293,7 +286,7 @@ void main() {
       await settle(tester);
       await tapEmptySlot(tester);
       final before = slotOf(tester);
-      expect(before.durationInMinutes, 60);
+      expect(before.durationInMinutes, 30);
       for (final key in [
         'inlineResizeTop',
         'inlineResizeBottom',
@@ -306,7 +299,7 @@ void main() {
       final saved = (await DriftEventRepository(db).getEventsForDate(today))
           .single;
       expect(saved.startTime, before.startDateTime);
-      expect(saved.duration.inMinutes, 60);
+      expect(saved.duration.inMinutes, 30);
       expect(saved.title, '短选区草稿');
       await tester.tap(find.byKey(const Key('drawerMenu')));
       await settle(tester);
@@ -402,6 +395,39 @@ void main() {
       strip.height,
       closeTo(tester.getSize(find.byType(WeekStrip)).height * scale, 0.5),
     );
+
+    await unmount(tester);
+  });
+
+  testWidgets('D75：点空白槽只在当前颗粒度格内创建，不覆盖后续已有事件（15:30 格不盖 16:00 运动）', (
+    tester,
+  ) async {
+    final repo = DriftEventRepository(db);
+    await repo.createEvent(
+      Event.create(
+        title: '运动',
+        startTime: today.add(const Duration(hours: 16)),
+        endTime: today.add(const Duration(hours: 17)),
+      ),
+    );
+    await pumpEmptyHome(tester);
+
+    final body = tester.state<CalendarBodyState>(find.byType(CalendarBody));
+    body.jumpToOffset(14 * 60 * body.heightPerMinute);
+    await settle(tester);
+
+    // 点击 15:30–16:00 空白槽，只创建 15:30–16:00（30 分钟），绝不覆盖 16:00「运动」
+    final bodyRect = tester.getRect(find.byType(CalendarBody));
+    final y1540 =
+        bodyRect.top + (15 * 60 + 40) * body.heightPerMinute - body.scrollOffset;
+    await tester.tapAt(Offset(bodyRect.center.dx, y1540));
+    await settle(tester);
+
+    final selection = slotOf(tester);
+    expect(selection.startDateTime, today.add(const Duration(hours: 15, minutes: 30)));
+    expect(selection.durationInMinutes, 30);
+    final cardRect = tester.getRect(find.byType(InlineInputCard));
+    expect(cardRect.height, closeTo(30 * body.heightPerMinute, 1.0));
 
     await unmount(tester);
   });

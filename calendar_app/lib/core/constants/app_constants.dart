@@ -27,7 +27,7 @@ class AppConstants {
   // 密度（§11.1：hourHeight = baseHourHeight × zoomLevel）
   static const baseHourHeight = 60.0;
   static const minZoom = 0.5;
-  static const maxZoom = 2.5;
+  static const maxZoom = 3.5; // D76：210dp/时，10 分钟格高 35dp
   static const defaultZoom = 1.17; // ≈70dp/时（D39→D44）
   static const denseZoom = 0.38; // ≈23dp/时，整日铺满
   static const minHeightPerMinute = denseZoom * baseHourHeight / 60; // 库缩放下限
