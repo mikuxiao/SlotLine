@@ -8,14 +8,17 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/utils/fragment_utils.dart';
 import '../../../core/widgets/ui_scale.dart';
+import '../../../data/models/event_axis_models.dart';
 import '../../../data/models/event_model.dart';
 import '../../../providers/drag_provider.dart';
+import '../../../providers/event_axis_provider.dart';
 import '../../../providers/events_provider.dart';
 import '../../../providers/inline_input_provider.dart';
 import '../../../providers/providers.dart';
 import '../../../providers/settings_provider.dart';
 import '../../settings/pages/settings_page.dart';
 import '../widgets/back_to_now.dart';
+import '../widgets/behavior_chain_view.dart';
 import '../widgets/bottom_nav_bar.dart';
 import '../widgets/calendar_body.dart';
 import '../widgets/cross_day_zones.dart';
@@ -24,6 +27,7 @@ import '../widgets/event_action_bar.dart';
 import '../widgets/event_edit_sheet.dart';
 import '../widgets/inline_input_bar.dart';
 import '../widgets/more_menu_panel.dart';
+import '../widgets/period_timeline_view.dart';
 import '../widgets/right_drawer.dart';
 import '../widgets/side_drawer.dart';
 import '../widgets/week_strip.dart';
@@ -142,6 +146,13 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
         .toDouble();
   }
 
+  Future<void> _switchViewMode(TimelineViewMode mode) async {
+    await submitInlineInput(ref);
+    if (!mounted) return;
+    setState(() => _selectedEvent = null);
+    await ref.read(timelineViewModeProvider.notifier).setMode(mode);
+  }
+
   Future<void> _onNavTap(int index) async {
     if (index == BottomNavBar.timelineIndex) return;
     if (index == BottomNavBar.moreIndex) {
@@ -151,6 +162,8 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
       try {
         await showMoreMenuPanel(
           context,
+          currentMode: ref.read(timelineViewModeProvider),
+          onSelectMode: (mode) => unawaited(_switchViewMode(mode)),
           onOpenSettings: () {
             if (!mounted) return;
             Navigator.of(context).pushNamed(SettingsPage.routeName);
@@ -168,6 +181,7 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
   Widget build(BuildContext context) {
     final day = ref.watch(currentDateProvider);
     final events = ref.watch(eventsProvider(day)).value ?? const <Event>[];
+    final viewMode = ref.watch(timelineViewModeProvider);
     final heightPerMinute = ref.watch(heightPerMinuteProvider);
     final snapMinutes = ref.watch(snapMinutesProvider);
     final settings = ref.watch(settingsProvider);
@@ -230,55 +244,69 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
                     children: <Widget>[
                       const WeekStrip(),
                       Expanded(
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            CalendarBody(
-                              key: _bodyKey,
-                              controller: _controller,
-                              day: day,
-                              events: events,
-                              heightPerMinute: heightPerMinute,
-                              snapMinutes: snapMinutes,
-                              defaultDurationMinutes:
-                                  settings.defaultDurationMinutes,
-                              startHour: startHour,
-                              endHour: endHour,
-                              now: now,
-                              selectedEvent: (!drag.isActive && !inputOpen)
-                                  ? selected
-                                  : null,
-                              onTapEvent: _onTapEvent,
-                              onResizeEventStart: _startAction,
-                              onClearSelection: () =>
-                                  setState(() => _selectedEvent = null),
-                              onZoomChanged: _onZoomChanged,
-                              onScrollIdle: () => _scrollSettled.value++,
-                              // 拖拽期间锁滚动（§十），松手恢复
-                              scrollEnabled: !drag.isDragging,
-                              // 拖拽跨日只翻横向，纵向不动，手指下的时刻不跳（§8.4）
-                              keepScrollOnDayChange: drag.isDragging,
-                              // 时间轴横滑换日（D51）：库吸附到整日，写回同一个 currentDateProvider，周条随之居中
-                              onDayChange: (day) =>
-                                  ref.read(currentDateProvider.notifier).state =
-                                      day,
-                              // T8 内联创建桥（§8.1）：开＝写入选区，被点掉＝提交或取消
-                              onSlotSelection: (selection) {
-                                if (selection == null) {
-                                  submitInlineInput(ref);
-                                } else {
-                                  ref
-                                      .read(inlineInputProvider.notifier)
-                                      .syncSelection(selection);
-                                }
-                              },
-                            ),
-                            CrossDayZones(state: drag),
-                            EdgeScrollZones(state: drag),
-                          ],
-                        ),
+                        child: switch (viewMode) {
+                          TimelineViewMode.timeline => Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              CalendarBody(
+                                key: _bodyKey,
+                                controller: _controller,
+                                day: day,
+                                events: events,
+                                heightPerMinute: heightPerMinute,
+                                snapMinutes: snapMinutes,
+                                defaultDurationMinutes:
+                                    settings.defaultDurationMinutes,
+                                startHour: startHour,
+                                endHour: endHour,
+                                now: now,
+                                selectedEvent: (!drag.isActive && !inputOpen)
+                                    ? selected
+                                    : null,
+                                onTapEvent: _onTapEvent,
+                                onResizeEventStart: _startAction,
+                                onClearSelection: () =>
+                                    setState(() => _selectedEvent = null),
+                                onZoomChanged: _onZoomChanged,
+                                onScrollIdle: () => _scrollSettled.value++,
+                                // 拖拽期间锁滚动（§十），松手恢复
+                                scrollEnabled: !drag.isDragging,
+                                // 拖拽跨日只翻横向，纵向不动，手指下的时刻不跳（§8.4）
+                                keepScrollOnDayChange: drag.isDragging,
+                                // 时间轴横滑换日（D51）：库吸附到整日，写回同一个 currentDateProvider，周条随之居中
+                                onDayChange: (day) =>
+                                    ref
+                                        .read(currentDateProvider.notifier)
+                                        .state = day,
+                                // T8 内联创建桥（§8.1）：开＝写入选区，被点掉＝提交或取消
+                                onSlotSelection: (selection) {
+                                  if (selection == null) {
+                                    submitInlineInput(ref);
+                                  } else {
+                                    ref
+                                        .read(inlineInputProvider.notifier)
+                                        .syncSelection(selection);
+                                  }
+                                },
+                              ),
+                              CrossDayZones(state: drag),
+                              EdgeScrollZones(state: drag),
+                            ],
+                          ),
+                          TimelineViewMode.period => PeriodTimelineView(
+                            day: day,
+                            events: events,
+                            now: now,
+                          ),
+                          TimelineViewMode.chain => BehaviorChainView(
+                            day: day,
+                            events: events,
+                          ),
+                        },
                       ),
-                      if (selected != null && !inputOpen)
+                      if (viewMode == TimelineViewMode.timeline &&
+                          selected != null &&
+                          !inputOpen)
                         EventActionBar(
                           key: _actionBarKey,
                           event: selected,
@@ -289,13 +317,16 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
                     ],
                   ),
                   // 输入态与选中操作条态自动收起右下角入口，避免遮挡（§6.3 层级）
-                  if (!inputOpen && selected == null)
+                  if (viewMode == TimelineViewMode.timeline &&
+                      !inputOpen &&
+                      selected == null)
                     BackToNow(
                       bodyKey: _bodyKey,
                       scrollSettled: _scrollSettled,
                       topAction: const RightDrawerButton(),
                     ),
-                  const InlineInputBar(),
+                  if (viewMode == TimelineViewMode.timeline)
+                    const InlineInputBar(),
                   // Builder 提供 Scaffold 之下的 context，菜单不占用日期格。
                   Positioned(
                     left: 0,
@@ -322,12 +353,13 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
                 ],
               ),
             ),
-            DragOverlay(
-              state: drag,
-              viewportBounds: drag.isActive
-                  ? _bodyKey.currentState?.viewportRect()
-                  : null,
-            ),
+            if (viewMode == TimelineViewMode.timeline)
+              DragOverlay(
+                state: drag,
+                viewportBounds: drag.isActive
+                    ? _bodyKey.currentState?.viewportRect()
+                    : null,
+              ),
           ],
         ),
       ),

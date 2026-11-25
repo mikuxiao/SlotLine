@@ -5,12 +5,16 @@ import 'package:flutter/material.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/theme/app_motion.dart';
 import '../../../core/widgets/ui_scale.dart';
+import '../../../data/models/event_axis_models.dart';
 
-/// 在底部导航栏上方弹出居中的“更多”浮动面板。
+/// 在底部导航栏上方弹出居中的“更多”浮动面板：
+/// 收口视图切换（刻度时间轴 / 时段 / 行为链）与设置入口。
 Future<void> showMoreMenuPanel(
   BuildContext context, {
   required VoidCallback onOpenSettings,
   bool onSettingsPage = false,
+  TimelineViewMode currentMode = TimelineViewMode.timeline,
+  ValueChanged<TimelineViewMode>? onSelectMode,
 }) {
   final duration = AppMotion.resolve(context, AppMotion.medium);
   return showGeneralDialog<void>(
@@ -23,6 +27,7 @@ Future<void> showMoreMenuPanel(
       final bottomOffset =
           math.max(80.0, UiScale.minTouchTargetOf(dialogContext)) +
           AppConstants.md;
+      final maxHeight = MediaQuery.sizeOf(dialogContext).height * 0.78;
       return SafeArea(
         child: Align(
           alignment: Alignment.bottomCenter,
@@ -34,10 +39,15 @@ Future<void> showMoreMenuPanel(
               bottomOffset,
             ),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 360),
+              constraints: BoxConstraints(
+                maxWidth: 360,
+                maxHeight: maxHeight,
+              ),
               child: _MoreMenuPanelCard(
                 onSettingsPage: onSettingsPage,
                 onOpenSettings: onOpenSettings,
+                currentMode: currentMode,
+                onSelectMode: onSelectMode,
               ),
             ),
           ),
@@ -75,10 +85,26 @@ class _MoreMenuPanelCard extends StatelessWidget {
   const _MoreMenuPanelCard({
     required this.onSettingsPage,
     required this.onOpenSettings,
+    required this.currentMode,
+    required this.onSelectMode,
   });
 
   final bool onSettingsPage;
   final VoidCallback onOpenSettings;
+  final TimelineViewMode currentMode;
+  final ValueChanged<TimelineViewMode>? onSelectMode;
+
+  static Key _keyForMode(TimelineViewMode mode) => switch (mode) {
+    TimelineViewMode.timeline => const ValueKey<String>('moreModeTimeline'),
+    TimelineViewMode.period => const ValueKey<String>('moreModePeriod'),
+    TimelineViewMode.chain => const ValueKey<String>('moreModeChain'),
+  };
+
+  static IconData _iconForMode(TimelineViewMode mode) => switch (mode) {
+    TimelineViewMode.timeline => Icons.view_day_rounded,
+    TimelineViewMode.period => Icons.horizontal_split_rounded,
+    TimelineViewMode.chain => Icons.account_tree_rounded,
+  };
 
   @override
   Widget build(BuildContext context) {
@@ -131,107 +157,184 @@ class _MoreMenuPanelCard extends StatelessWidget {
             ),
           ),
           Divider(height: 1, thickness: 1, color: scheme.outlineVariant),
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: Material(
-              color: onSettingsPage
-                  ? scheme.primaryContainer.withValues(alpha: 0.55)
-                  : scheme.surface,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-                side: BorderSide(
-                  color: onSettingsPage
-                      ? scheme.primary.withValues(alpha: 0.45)
-                      : scheme.outlineVariant,
-                ),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                key: const ValueKey<String>('moreMenuSettings'),
-                onTap: () {
-                  Navigator.of(context).pop();
-                  if (!onSettingsPage) {
-                    onOpenSettings();
-                  }
-                },
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    minHeight: math.max(56.0, minTarget),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 12,
-                    ),
-                    child: Row(
-                      children: <Widget>[
-                        Container(
-                          width: 36,
-                          height: 36,
-                          decoration: BoxDecoration(
-                            color: scheme.primaryContainer,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Icon(
-                            Icons.settings_rounded,
-                            size: 20,
-                            color: scheme.onPrimaryContainer,
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              Text(
-                                '设置',
-                                style: theme.textTheme.titleSmall?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                  color: scheme.onSurface,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                onSettingsPage
-                                    ? '当前正在设置页'
-                                    : '时间轴显示范围、吸附粒度与主题',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Icon(
-                          onSettingsPage
-                              ? Icons.check_circle_rounded
-                              : Icons.chevron_right_rounded,
-                          size: 20,
-                          color: onSettingsPage
-                              ? scheme.primary
-                              : scheme.onSurfaceVariant,
-                        ),
-                      ],
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+                    child: Text(
+                      '时间轴视图（数据互通）',
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: scheme.onSurfaceVariant,
+                      ),
                     ),
                   ),
-                ),
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-            child: Text(
-              '更多工具将在后续版本按需扩展',
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: scheme.onSurfaceVariant,
+                  for (final mode in TimelineViewMode.values) ...<Widget>[
+                    _MenuActionCard(
+                      cardKey: _keyForMode(mode),
+                      icon: _iconForMode(mode),
+                      title: mode.label,
+                      subtitle: mode.subtitle,
+                      active: !onSettingsPage && currentMode == mode,
+                      minTarget: minTarget,
+                      onTap: () {
+                        Navigator.of(context).pop();
+                        onSelectMode?.call(mode);
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  Divider(
+                    height: 12,
+                    thickness: 1,
+                    color: scheme.outlineVariant,
+                  ),
+                  const SizedBox(height: 4),
+                  _MenuActionCard(
+                    cardKey: const ValueKey<String>('moreMenuSettings'),
+                    icon: Icons.settings_rounded,
+                    title: '设置',
+                    subtitle: onSettingsPage
+                        ? '当前正在设置页'
+                        : '时间轴显示范围、吸附粒度与主题',
+                    active: onSettingsPage,
+                    minTarget: minTarget,
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      if (!onSettingsPage) {
+                        onOpenSettings();
+                      }
+                    },
+                  ),
+                ],
               ),
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _MenuActionCard extends StatelessWidget {
+  const _MenuActionCard({
+    required this.cardKey,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.active,
+    required this.minTarget,
+    required this.onTap,
+  });
+
+  final Key cardKey;
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final bool active;
+  final double minTarget;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return Material(
+      color: active
+          ? scheme.primaryContainer.withValues(alpha: 0.55)
+          : scheme.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(
+          color: active
+              ? scheme.primary.withValues(alpha: 0.45)
+              : scheme.outlineVariant,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: cardKey,
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            minHeight: math.max(52.0, minTarget),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 10,
+            ),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final hideLeadingIcon = constraints.maxWidth < 140;
+                return Row(
+                  children: <Widget>[
+                    if (!hideLeadingIcon) ...<Widget>[
+                      Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: active
+                              ? scheme.primary
+                              : scheme.primaryContainer,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Icon(
+                          icon,
+                          size: 20,
+                          color: active
+                              ? scheme.onPrimary
+                              : scheme.onPrimaryContainer,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                    ],
+                    Expanded(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                              color: scheme.onSurface,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Icon(
+                      active
+                          ? Icons.check_circle_rounded
+                          : Icons.chevron_right_rounded,
+                      size: 20,
+                      color: active ? scheme.primary : scheme.onSurfaceVariant,
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
       ),
     );
   }

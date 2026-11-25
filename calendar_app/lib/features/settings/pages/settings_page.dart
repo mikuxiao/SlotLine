@@ -8,6 +8,7 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/app_ui_kit.dart';
 import '../../../core/widgets/ui_scale.dart';
+import '../../../providers/event_axis_provider.dart';
 import '../../../providers/events_provider.dart';
 import '../../../providers/providers.dart';
 import '../../../providers/settings_provider.dart';
@@ -23,11 +24,16 @@ class SettingsPage extends ConsumerWidget {
   static const routeName = '/settings';
   static const _fixedSnapOptions = <int>[5, 10, 15, 30];
 
-  void _onNavTap(BuildContext context, int index) {
+  void _onNavTap(BuildContext context, WidgetRef ref, int index) {
     if (index == BottomNavBar.moreIndex) {
       showMoreMenuPanel(
         context,
         onSettingsPage: true,
+        currentMode: ref.read(timelineViewModeProvider),
+        onSelectMode: (mode) {
+          unawaited(ref.read(timelineViewModeProvider.notifier).setMode(mode));
+          Navigator.of(context).maybePop();
+        },
         onOpenSettings: () {},
       );
       return;
@@ -174,7 +180,7 @@ class SettingsPage extends ConsumerWidget {
       ),
       bottomNavigationBar: BottomNavBar(
         currentIndex: BottomNavBar.moreIndex,
-        onTapItem: (index) => _onNavTap(context, index),
+        onTapItem: (index) => _onNavTap(context, ref, index),
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(
