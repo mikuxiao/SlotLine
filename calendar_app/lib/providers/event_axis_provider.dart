@@ -30,6 +30,31 @@ final timelineViewModeProvider =
       TimelineViewModeNotifier.new,
     );
 
+/// 顶部周条显隐控制（可在「更多」面板切换），默认显示以保证既有交互完整。
+class WeekStripVisibleNotifier extends Notifier<bool> {
+  static const _prefKey = '${AppSettings.keyPrefix}weekStripVisible';
+
+  @override
+  bool build() {
+    final prefs = ref.watch(sharedPreferencesProvider);
+    return prefs.getBool(_prefKey) ?? true;
+  }
+
+  Future<void> setVisible(bool visible) async {
+    if (state == visible) return;
+    state = visible;
+    await ref.read(sharedPreferencesProvider).setBool(_prefKey, visible);
+  }
+}
+
+final weekStripVisibleProvider =
+    NotifierProvider<WeekStripVisibleNotifier, bool>(
+      WeekStripVisibleNotifier.new,
+    );
+
+/// 时段/行为链内联输入栏激活状态，避免与右下角悬浮入口重叠遮挡。
+final axisInlineEditingProvider = StateProvider<bool>((ref) => false);
+
 /// 事件轴扩展状态（完成态、跨日触发点骨架、模板库）唯一管理入口。
 class EventAxisNotifier extends Notifier<EventAxisState> {
   static const _prefKey = '${AppSettings.keyPrefix}event_axis_v1';
@@ -47,6 +72,17 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
   }
 
   bool isDone(String eventId) => state.doneEventIds.contains(eventId);
+
+  bool isUntimed(String eventId) => state.untimedEventIds.contains(eventId);
+
+  void setEventUntimed(String eventId, bool untimed) {
+    final nextUntimed = Set<String>.from(state.untimedEventIds);
+    final changed = untimed
+        ? nextUntimed.add(eventId)
+        : nextUntimed.remove(eventId);
+    if (!changed) return;
+    _save(state.copyWith(untimedEventIds: nextUntimed));
+  }
 
   void toggleEventDone(String eventId) {
     final nextDone = Set<String>.from(state.doneEventIds);
@@ -200,17 +236,30 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
   void unbindEvent(DateTime day, String eventId) {
     final key = formatAxisDateKey(day);
     final current = state.chainDays[key];
-    if (current == null) return;
-    final nextNodes = current.nodes
-        .map(
-          (n) => n.copyWith(
-            eventIds: n.eventIds
-                .where((id) => id != eventId)
-                .toList(growable: false),
-          ),
-        )
-        .toList(growable: false);
-    _updateDay(day, current.copyWith(nodes: nextNodes));
+    final nextUntimed = Set<String>.from(state.untimedEventIds)
+      ..remove(eventId);
+    final nextDone = Set<String>.from(state.doneEventIds)..remove(eventId);
+    final nextDays = Map<String, ChainDayData>.from(state.chainDays);
+    if (current != null) {
+      nextDays[key] = current.copyWith(
+        nodes: current.nodes
+            .map(
+              (n) => n.copyWith(
+                eventIds: n.eventIds
+                    .where((id) => id != eventId)
+                    .toList(growable: false),
+              ),
+            )
+            .toList(growable: false),
+      );
+    }
+    _save(
+      state.copyWith(
+        chainDays: nextDays,
+        untimedEventIds: nextUntimed,
+        doneEventIds: nextDone,
+      ),
+    );
   }
 
   void moveEventToNode(

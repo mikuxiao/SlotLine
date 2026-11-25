@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/time_utils.dart';
 import '../../../core/widgets/app_ui_kit.dart';
 import '../../../core/widgets/ui_scale.dart';
 import '../../../providers/event_axis_provider.dart';
@@ -34,6 +35,16 @@ class SettingsPage extends ConsumerWidget {
           unawaited(ref.read(timelineViewModeProvider.notifier).setMode(mode));
           Navigator.of(context).maybePop();
         },
+        selectedDate: ref.read(currentDateProvider),
+        onSelectDate: (picked) {
+          ref.read(currentDateProvider.notifier).state =
+              TimeUtils.dayStartOf(picked);
+          Navigator.of(context).maybePop();
+        },
+        weekStripVisible: ref.read(weekStripVisibleProvider),
+        onToggleWeekStrip: (visible) => unawaited(
+          ref.read(weekStripVisibleProvider.notifier).setVisible(visible),
+        ),
         onOpenSettings: () {},
       );
       return;

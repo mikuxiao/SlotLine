@@ -3,10 +3,13 @@ import 'dart:async';
 import 'package:calendar_view/calendar_view.dart' as cv;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/constants/app_constants.dart';
+import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/fragment_utils.dart';
+import '../../../core/utils/time_utils.dart';
 import '../../../core/widgets/ui_scale.dart';
 import '../../../data/models/event_axis_models.dart';
 import '../../../data/models/event_model.dart';
@@ -149,8 +152,17 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
   Future<void> _switchViewMode(TimelineViewMode mode) async {
     await submitInlineInput(ref);
     if (!mounted) return;
+    ref.read(axisInlineEditingProvider.notifier).state = false;
     setState(() => _selectedEvent = null);
     await ref.read(timelineViewModeProvider.notifier).setMode(mode);
+  }
+
+  void _cycleViewMode(int step) {
+    const modes = TimelineViewMode.values;
+    final current = ref.read(timelineViewModeProvider);
+    final next = modes[(current.index + step) % modes.length];
+    unawaited(HapticFeedback.selectionClick());
+    unawaited(_switchViewMode(next));
   }
 
   Future<void> _onNavTap(int index) async {
@@ -164,6 +176,18 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
           context,
           currentMode: ref.read(timelineViewModeProvider),
           onSelectMode: (mode) => unawaited(_switchViewMode(mode)),
+          selectedDate: ref.read(currentDateProvider),
+          onSelectDate: (picked) {
+            if (!mounted) return;
+            unawaited(submitInlineInput(ref));
+            setState(() => _selectedEvent = null);
+            ref.read(currentDateProvider.notifier).state =
+                TimeUtils.dayStartOf(picked);
+          },
+          weekStripVisible: ref.read(weekStripVisibleProvider),
+          onToggleWeekStrip: (visible) => unawaited(
+            ref.read(weekStripVisibleProvider.notifier).setVisible(visible),
+          ),
           onOpenSettings: () {
             if (!mounted) return;
             Navigator.of(context).pushNamed(SettingsPage.routeName);
@@ -182,6 +206,8 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
     final day = ref.watch(currentDateProvider);
     final events = ref.watch(eventsProvider(day)).value ?? const <Event>[];
     final viewMode = ref.watch(timelineViewModeProvider);
+    final weekStripVisible = ref.watch(weekStripVisibleProvider);
+    final axisEditing = ref.watch(axisInlineEditingProvider);
     final heightPerMinute = ref.watch(heightPerMinuteProvider);
     final snapMinutes = ref.watch(snapMinutesProvider);
     final settings = ref.watch(settingsProvider);
@@ -218,6 +244,8 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
         currentIndex: BottomNavBar.timelineIndex,
         moreActive: _moreMenuOpen,
         onTapItem: _onNavTap,
+        onSwipeLeft: () => _cycleViewMode(1),
+        onSwipeRight: () => _cycleViewMode(TimelineViewMode.values.length - 1),
       ),
       // 左边缘 52dp 是刻度列，横滑换日优先于拉抽屉；左右抽屉均只由按钮入口打开（D52）
       drawerEnableOpenDragGesture: false,
@@ -242,7 +270,17 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
                 children: <Widget>[
                   Column(
                     children: <Widget>[
-                      const WeekStrip(),
+                      if (weekStripVisible)
+                        const WeekStrip()
+                      else
+                        _CompactDateBar(
+                          day: day,
+                          onExpand: () => unawaited(
+                            ref
+                                .read(weekStripVisibleProvider.notifier)
+                                .setVisible(true),
+                          ),
+                        ),
                       Expanded(
                         child: switch (viewMode) {
                           TimelineViewMode.timeline => Stack(
@@ -317,9 +355,7 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
                     ],
                   ),
                   // 输入态与选中操作条态自动收起右下角入口，避免遮挡（§6.3 层级）
-                  if (viewMode == TimelineViewMode.timeline &&
-                      !inputOpen &&
-                      selected == null)
+                  if (!inputOpen && !axisEditing && selected == null)
                     BackToNow(
                       bodyKey: _bodyKey,
                       scrollSettled: _scrollSettled,
@@ -517,5 +553,63 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
           showCloseIcon: true,
         ),
       );
+  }
+}
+
+/// 隐藏顶部周条时的精简日期栏，留出左侧抽屉入口并提供一键展开周条按钮。
+class _CompactDateBar extends StatelessWidget {
+  const _CompactDateBar({required this.day, required this.onExpand});
+
+  final DateTime day;
+  final VoidCallback onExpand;
+
+  @override
+  Widget build(BuildContext context) {
+    final target = UiScale.minTouchTargetOf(context);
+    final rowHeight = WeekStrip.monthRowHeightOf(context);
+    final theme = Theme.of(context);
+    final tokens = context.timelineTokens;
+
+    return ColoredBox(
+      key: const Key('compactDateBar'),
+      color: theme.scaffoldBackgroundColor,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          const SizedBox(height: AppConstants.weekMonthTopPad),
+          SizedBox(
+            height: rowHeight,
+            child: Row(
+              children: <Widget>[
+                SizedBox(width: target),
+                Expanded(
+                  child: Center(
+                    child: Text(
+                      '${day.month}月${day.day}日 ${TimeUtils.weekdayFull(day)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: AppTextStyles.tabularFigures,
+                      ),
+                    ),
+                  ),
+                ),
+                IconButton(
+                  key: const Key('expandWeekStripBtn'),
+                  tooltip: '显示顶部日期栏',
+                  style: IconButton.styleFrom(
+                    minimumSize: Size(target, rowHeight),
+                  ),
+                  icon: const Icon(Icons.keyboard_arrow_down_rounded),
+                  onPressed: onExpand,
+                ),
+              ],
+            ),
+          ),
+          SizedBox(height: 1, child: ColoredBox(color: tokens.trackBorder)),
+        ],
+      ),
+    );
   }
 }

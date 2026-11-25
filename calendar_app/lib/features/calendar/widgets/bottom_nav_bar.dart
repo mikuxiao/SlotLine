@@ -6,12 +6,15 @@ import '../../../core/theme/app_motion.dart';
 import '../../../core/widgets/ui_scale.dart';
 
 /// 底部导航栏：左侧为“时间轴”，正中间为“更多”（弹出浮动菜单面板），右侧等宽留白对称。
+/// 支持在导航栏区域横向滑动切换主视图模式。
 class BottomNavBar extends StatelessWidget {
   const BottomNavBar({
     super.key,
     required this.currentIndex,
     required this.onTapItem,
     this.moreActive = false,
+    this.onSwipeLeft,
+    this.onSwipeRight,
   });
 
   static const int timelineIndex = 0;
@@ -20,6 +23,8 @@ class BottomNavBar extends StatelessWidget {
   final int currentIndex;
   final ValueChanged<int> onTapItem;
   final bool moreActive;
+  final VoidCallback? onSwipeLeft;
+  final VoidCallback? onSwipeRight;
 
   @override
   Widget build(BuildContext context) {
@@ -28,50 +33,63 @@ class BottomNavBar extends StatelessWidget {
     final barHeight = math.max(80.0, UiScale.minTouchTargetOf(context));
     final duration = AppMotion.resolve(context, AppMotion.fast);
 
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerLowest,
-        border: Border(
-          top: BorderSide(color: scheme.outlineVariant, width: 1),
+    return GestureDetector(
+      key: const ValueKey<String>('bottomNavSwipeArea'),
+      behavior: HitTestBehavior.translucent,
+      onHorizontalDragEnd: (details) {
+        final velocity = details.primaryVelocity;
+        if (velocity == null) return;
+        if (velocity < -150) {
+          onSwipeLeft?.call();
+        } else if (velocity > 150) {
+          onSwipeRight?.call();
+        }
+      },
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerLowest,
+          border: Border(
+            top: BorderSide(color: scheme.outlineVariant, width: 1),
+          ),
         ),
-      ),
-      child: SafeArea(
-        top: false,
-        child: SizedBox(
-          height: barHeight,
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final cellWidth = constraints.maxWidth / 3;
-              return Row(
-                children: <Widget>[
-                  Expanded(
-                    child: _NavItemCell(
-                      cellKey: const ValueKey<String>('nav-时间轴'),
-                      label: '时间轴',
-                      icon: Icons.calendar_today_outlined,
-                      selectedIcon: Icons.calendar_today_rounded,
-                      selected: currentIndex == timelineIndex && !moreActive,
-                      cellWidth: cellWidth,
-                      duration: duration,
-                      onTap: () => onTapItem(timelineIndex),
+        child: SafeArea(
+          top: false,
+          child: SizedBox(
+            height: barHeight,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final cellWidth = constraints.maxWidth / 3;
+                return Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: _NavItemCell(
+                        cellKey: const ValueKey<String>('nav-时间轴'),
+                        label: '时间轴',
+                        icon: Icons.calendar_today_outlined,
+                        selectedIcon: Icons.calendar_today_rounded,
+                        selected: currentIndex == timelineIndex && !moreActive,
+                        cellWidth: cellWidth,
+                        duration: duration,
+                        onTap: () => onTapItem(timelineIndex),
+                      ),
                     ),
-                  ),
-                  Expanded(
-                    child: _NavItemCell(
-                      cellKey: const ValueKey<String>('nav-更多'),
-                      label: '更多',
-                      icon: Icons.more_horiz_rounded,
-                      selectedIcon: Icons.apps_rounded,
-                      selected: moreActive || currentIndex == moreIndex,
-                      cellWidth: cellWidth,
-                      duration: duration,
-                      onTap: () => onTapItem(moreIndex),
+                    Expanded(
+                      child: _NavItemCell(
+                        cellKey: const ValueKey<String>('nav-更多'),
+                        label: '更多',
+                        icon: Icons.more_horiz_rounded,
+                        selectedIcon: Icons.apps_rounded,
+                        selected: moreActive || currentIndex == moreIndex,
+                        cellWidth: cellWidth,
+                        duration: duration,
+                        onTap: () => onTapItem(moreIndex),
+                      ),
                     ),
-                  ),
-                  const Expanded(child: SizedBox.shrink()),
-                ],
-              );
-            },
+                    const Expanded(child: SizedBox.shrink()),
+                  ],
+                );
+              },
+            ),
           ),
         ),
       ),

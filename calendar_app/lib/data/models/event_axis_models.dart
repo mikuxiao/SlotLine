@@ -185,13 +185,16 @@ class ChainTemplate {
   }
 }
 
-/// 事件轴扩展状态（完成态 + 触发点骨架 + 模板库），存 SharedPreferences，零破坏既有 Drift 表结构。
+/// 事件轴扩展状态（完成态 + 无具体时刻标记 + 触发点骨架 + 模板库），存 SharedPreferences，零破坏既有 Drift 表结构。
 class EventAxisState {
   const EventAxisState({
     this.doneEventIds = const <String>{},
+    this.untimedEventIds = const <String>{},
     this.chainDays = const <String, ChainDayData>{},
     this.templates = const <ChainTemplate>[],
   });
+
+  static const periodDurationOptions = <int>[15, 30, 45, 60, 90, 120];
 
   static const quickTriggers = <String>[
     '起床后',
@@ -228,21 +231,25 @@ class EventAxisState {
       const EventAxisState(templates: builtinTemplates);
 
   final Set<String> doneEventIds;
+  final Set<String> untimedEventIds;
   final Map<String, ChainDayData> chainDays;
   final List<ChainTemplate> templates;
 
   EventAxisState copyWith({
     Set<String>? doneEventIds,
+    Set<String>? untimedEventIds,
     Map<String, ChainDayData>? chainDays,
     List<ChainTemplate>? templates,
   }) => EventAxisState(
     doneEventIds: doneEventIds ?? this.doneEventIds,
+    untimedEventIds: untimedEventIds ?? this.untimedEventIds,
     chainDays: chainDays ?? this.chainDays,
     templates: templates ?? this.templates,
   );
 
   String toJsonString() => jsonEncode(<String, Object?>{
     'doneEventIds': doneEventIds.toList(growable: false),
+    'untimedEventIds': untimedEventIds.toList(growable: false),
     'chainDays': chainDays.map((k, v) => MapEntry(k, v.toJson())),
     'templates': templates.map((t) => t.toJson()).toList(growable: false),
   });
@@ -257,6 +264,11 @@ class EventAxisState {
       final rawDone = map['doneEventIds'];
       final done = rawDone is List
           ? rawDone.whereType<String>().toSet()
+          : const <String>{};
+
+      final rawUntimed = map['untimedEventIds'];
+      final untimed = rawUntimed is List
+          ? rawUntimed.whereType<String>().toSet()
           : const <String>{};
 
       final rawDays = map['chainDays'];
@@ -281,6 +293,7 @@ class EventAxisState {
 
       return EventAxisState(
         doneEventIds: done,
+        untimedEventIds: untimed,
         chainDays: days,
         templates: templates.isEmpty ? builtinTemplates : templates,
       );

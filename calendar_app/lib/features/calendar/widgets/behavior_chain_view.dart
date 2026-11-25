@@ -52,9 +52,19 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
 
   @override
   void dispose() {
+    _syncEditingFlag(false);
     _textController.dispose();
     _focusNode.dispose();
     super.dispose();
+  }
+
+  void _syncEditingFlag(bool active) {
+    if (!mounted) return;
+    Future<void>.microtask(() {
+      if (mounted) {
+        ref.read(axisInlineEditingProvider.notifier).state = active;
+      }
+    });
   }
 
   void _clearEdit() {
@@ -63,6 +73,7 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
     _editingNodeId = null;
     _editingEventId = null;
     _textController.clear();
+    _syncEditingFlag(false);
   }
 
   void _requestFocus() {
@@ -79,6 +90,7 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
       _editingEventId = null;
       _textController.clear();
     });
+    _syncEditingFlag(true);
     _requestFocus();
   }
 
@@ -92,6 +104,7 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
         offset: _textController.text.length,
       );
     });
+    _syncEditingFlag(true);
     _requestFocus();
   }
 
@@ -103,6 +116,7 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
       _pickedColor = ref.read(settingsProvider).defaultEventColor;
       _textController.clear();
     });
+    _syncEditingFlag(true);
     _requestFocus();
   }
 
@@ -117,6 +131,7 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
         offset: _textController.text.length,
       );
     });
+    _syncEditingFlag(true);
     _requestFocus();
   }
 
@@ -615,7 +630,7 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
               AppConstants.md,
               AppConstants.sm,
               AppConstants.md,
-              _isEditing ? 168 : AppConstants.xl * 2,
+              _isEditing ? 168 : AppConstants.xl * 3,
             ),
             children: <Widget>[
               // 顶部摘要与专属模板库按钮
