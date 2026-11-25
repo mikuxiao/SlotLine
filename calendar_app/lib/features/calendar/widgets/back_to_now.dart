@@ -18,10 +18,14 @@ class BackToNow extends ConsumerStatefulWidget {
     super.key,
     required this.bodyKey,
     required this.scrollSettled,
+    this.topAction,
   });
 
   final GlobalKey<CalendarBodyState> bodyKey;
   final Listenable scrollSettled;
+
+  /// 常驻展示在「回今天 / 回现在」正上方的快捷入口；当药丸隐藏时平滑落回底部位置。
+  final Widget? topAction;
 
   @override
   ConsumerState<BackToNow> createState() => _BackToNowState();
@@ -105,42 +109,65 @@ class _BackToNowState extends ConsumerState<BackToNow> {
       _Target.none => '',
     };
 
+    final animDuration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : AppConstants.backToNowFadeIn;
+    final pillVisible = target != _Target.none;
+    final pill = ExcludeSemantics(
+      excluding: !pillVisible,
+      child: IgnorePointer(
+        ignoring: !pillVisible,
+        child: AnimatedOpacity(
+          opacity: pillVisible ? 1 : 0,
+          duration: animDuration,
+          child: widget.topAction != null && !pillVisible
+              ? const SizedBox.shrink()
+              : Padding(
+                  padding: EdgeInsets.only(
+                    top: widget.topAction != null ? AppConstants.sm : 0,
+                  ),
+                  child: FilledButton(
+                    key: const Key('backToNowButton'),
+                    style: FilledButton.styleFrom(
+                      minimumSize: Size(minimum, minimum),
+                      visualDensity: VisualDensity.standard,
+                      tapTargetSize: MaterialTapTargetSize.padded,
+                      textStyle: Theme.of(context).textTheme.labelMedium,
+                    ),
+                    onPressed: () => _onTap(target),
+                    child: Wrap(
+                      alignment: WrapAlignment.center,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: <Widget>[
+                        Text(label),
+                        if (pillVisible) Text(' · $value'),
+                      ],
+                    ),
+                  ),
+                ),
+        ),
+      ),
+    );
+
     return Positioned(
       left: AppConstants.backToNowRight,
       right: AppConstants.backToNowRight,
       bottom: AppConstants.inlineBarGap,
-      child: Align(
-        alignment: Alignment.centerRight,
-        child: ExcludeSemantics(
-          excluding: target == _Target.none,
-          child: IgnorePointer(
-            ignoring: target == _Target.none,
-            child: AnimatedOpacity(
-              opacity: target == _Target.none ? 0 : 1,
-              duration: MediaQuery.disableAnimationsOf(context)
-                  ? Duration.zero
-                  : AppConstants.backToNowFadeIn,
-              child: FilledButton(
-                key: const Key('backToNowButton'),
-                style: FilledButton.styleFrom(
-                  minimumSize: Size(minimum, minimum),
-                  visualDensity: VisualDensity.standard,
-                  tapTargetSize: MaterialTapTargetSize.padded,
-                  textStyle: Theme.of(context).textTheme.labelMedium,
-                ),
-                onPressed: () => _onTap(target),
-                child: Wrap(
-                  alignment: WrapAlignment.center,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: <Widget>[
-                    Text(label),
-                    if (target != _Target.none) Text(' · $value'),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: <Widget>[
+          if (widget.topAction != null) widget.topAction!,
+          if (widget.topAction != null && animDuration > Duration.zero)
+            AnimatedSize(
+              duration: animDuration,
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.bottomRight,
+              child: pill,
+            )
+          else
+            pill,
+        ],
       ),
     );
   }

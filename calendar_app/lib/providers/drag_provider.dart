@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -17,6 +18,8 @@ enum DragMode { idle, moving, resizingTop, resizingBottom }
 
 enum CrossDaySide { left, right }
 
+enum EdgeScrollSide { top, bottom }
+
 class DragState {
   const DragState({
     this.mode = DragMode.idle,
@@ -29,6 +32,7 @@ class DragState {
     this.settled = false,
     this.dayShift = 0,
     this.hoverSide,
+    this.edgeScrollSide,
   });
 
   final DragMode mode;
@@ -55,6 +59,9 @@ class DragState {
 
   /// 手指正停在哪侧跨日热区（null＝不在热区）
   final CrossDaySide? hoverSide;
+
+  /// 拖拽进入时间轴上下边缘自动滚动热区方向（null＝未触发边缘滚动）
+  final EdgeScrollSide? edgeScrollSide;
 
   bool get isDragging => mode != DragMode.idle && !settled;
 
@@ -94,6 +101,8 @@ class DragNotifier extends AutoDisposeNotifier<DragState> {
   CrossDaySide? _hoverSide;
   Timer? _hoverTimer;
   double _lastPointerY = 0;
+  double _scrollDelta = 0;
+  EdgeScrollSide? _edgeScrollSide;
 
   @override
   DragState build() {
@@ -188,6 +197,8 @@ class DragNotifier extends AutoDisposeNotifier<DragState> {
     _stopHover();
     _dayShift = 0;
     _lastPointerY = pointerY;
+    _scrollDelta = 0;
+    _edgeScrollSide = null;
     _hourHeight = hourHeight;
     _originTop = blockRect.top;
     _originBottom = blockRect.bottom;
@@ -272,10 +283,26 @@ class DragNotifier extends AutoDisposeNotifier<DragState> {
     _hoverSide = null;
   }
 
+  /// 累加边缘自动滚动引起的时间轴位移（向上滚动为负，向下滚动为正），并按当前触点重算目标时间。
+  void applyScrollDelta(double deltaPx, {EdgeScrollSide? edgeSide}) {
+    if (!state.isDragging) return;
+    _scrollDelta += deltaPx;
+    _edgeScrollSide = edgeSide;
+    moveTo(_lastPointerY);
+  }
+
+  /// 更新当前边缘自动滚动方向提示，仅在方向变更时触发状态重算。
+  void setEdgeScrollSide(EdgeScrollSide? side) {
+    if (!state.isDragging || _edgeScrollSide == side) return;
+    _edgeScrollSide = side;
+    moveTo(_lastPointerY);
+  }
+
   void _moveBody(DragState current, double pointerY) {
     final event = current.event!;
     final top = _originTop + (pointerY - _pointerStartY);
-    final deltaMinutes = ((top - _originTop) / _hourHeight * 60).round();
+    final contentDelta = (pointerY - _pointerStartY) + _scrollDelta;
+    final deltaMinutes = (contentDelta / _hourHeight * 60).round();
     final start = clampSnap(
       _shiftedOrigStart.add(Duration(minutes: deltaMinutes)),
       _targetDay,
@@ -297,6 +324,7 @@ class DragNotifier extends AutoDisposeNotifier<DragState> {
       grabOffsetY: _grabOffsetY,
       dayShift: _dayShift,
       hoverSide: _hoverSide,
+      edgeScrollSide: _edgeScrollSide,
     );
   }
 
@@ -305,8 +333,11 @@ class DragNotifier extends AutoDisposeNotifier<DragState> {
   void _resizeTop(DragState current, double pointerY) {
     final event = current.event!;
     final delta = pointerY - _pointerStartY;
+    final contentDelta = delta + _scrollDelta;
+    final scrolledOriginTop = _originTop - _scrollDelta;
+    final scrolledOriginBottom = _originBottom - _scrollDelta;
     var start = snapTime(
-      _origStart.add(Duration(minutes: (delta / _hourHeight * 60).round())),
+      _origStart.add(Duration(minutes: (contentDelta / _hourHeight * 60).round())),
       _snapMinutes,
     );
     final maxStart = _origEnd.subtract(
@@ -318,15 +349,16 @@ class DragNotifier extends AutoDisposeNotifier<DragState> {
     // 浮层跟手；只有越过钳制边界时才改用吸附后的时间画（否则气泡与块边会打架）
     final rawTop = _originTop + delta;
     final minTop =
-        _originTop - _minutesToPx(_origStart.difference(_dayStart).inMinutes);
+        scrolledOriginTop -
+        _minutesToPx(_origStart.difference(_dayStart).inMinutes);
     final maxTop =
-        _originTop +
+        scrolledOriginTop +
         _minutesToPx(
           _origEnd.difference(_origStart).inMinutes -
               AppConstants.minEventMinutes,
         );
     final top = rawTop > maxTop
-        ? _originTop + _minutesToPx(start.difference(_origStart).inMinutes)
+        ? scrolledOriginTop + _minutesToPx(start.difference(_origStart).inMinutes)
         : rawTop.clamp(minTop, maxTop);
 
     state = DragState(
@@ -338,9 +370,10 @@ class DragNotifier extends AutoDisposeNotifier<DragState> {
         current.rect.left,
         top,
         current.rect.right,
-        _originBottom,
+        scrolledOriginBottom,
       ),
       grabOffsetY: _grabOffsetY,
+      edgeScrollSide: _edgeScrollSide,
     );
   }
 
@@ -348,8 +381,10 @@ class DragNotifier extends AutoDisposeNotifier<DragState> {
   void _resizeBottom(DragState current, double pointerY) {
     final event = current.event!;
     final delta = pointerY - _pointerStartY;
+    final contentDelta = delta + _scrollDelta;
+    final scrolledOriginTop = _originTop - _scrollDelta;
     var end = snapTime(
-      _origEnd.add(Duration(minutes: (delta / _hourHeight * 60).round())),
+      _origEnd.add(Duration(minutes: (contentDelta / _hourHeight * 60).round())),
       _snapMinutes,
     );
     final minEnd = _origStart.add(
@@ -359,9 +394,10 @@ class DragNotifier extends AutoDisposeNotifier<DragState> {
 
     // 浮层跟手；越到最小时长以内时改用吸附后的时间画（气泡与块边保持一致）
     final rawBottom = _originBottom + delta;
-    final minBottom = _originTop + _minutesToPx(AppConstants.minEventMinutes);
+    final minBottom =
+        scrolledOriginTop + _minutesToPx(AppConstants.minEventMinutes);
     final bottom = rawBottom < minBottom
-        ? _originTop + _minutesToPx(end.difference(_origStart).inMinutes)
+        ? scrolledOriginTop + _minutesToPx(end.difference(_origStart).inMinutes)
         : rawBottom;
 
     state = DragState(
@@ -371,11 +407,12 @@ class DragNotifier extends AutoDisposeNotifier<DragState> {
       currentEnd: end,
       rect: Rect.fromLTRB(
         current.rect.left,
-        _originTop,
+        scrolledOriginTop,
         current.rect.right,
         bottom,
       ),
       grabOffsetY: _grabOffsetY,
+      edgeScrollSide: _edgeScrollSide,
     );
   }
 
@@ -392,11 +429,14 @@ class DragNotifier extends AutoDisposeNotifier<DragState> {
       return;
     }
     if (start == event.startTime && end == event.endTime) {
+      _scrollDelta = 0;
+      _edgeScrollSide = null;
       state = const DragState();
       return;
     }
 
     // 先挂落位动画，再落库：动画不能等数据库流回来才开始
+    final settleTarget = _settleTarget(current, start, end);
     state = DragState(
       mode: current.mode,
       event: event,
@@ -404,7 +444,7 @@ class DragNotifier extends AutoDisposeNotifier<DragState> {
       currentEnd: end,
       rect: current.rect,
       grabOffsetY: current.grabOffsetY,
-      settleRect: _settleTarget(current, start, end),
+      settleRect: settleTarget,
       settled: true,
       dayShift: current.dayShift,
     );
@@ -421,6 +461,8 @@ class DragNotifier extends AutoDisposeNotifier<DragState> {
     final repository = ref.read(eventRepositoryProvider);
     final undoStack = ref.read(undoStackProvider.notifier);
     final bus = ref.read(uiEventBusProvider);
+    _scrollDelta = 0;
+    _edgeScrollSide = null;
     await repository.reschedule(event.id, start, end);
     undoStack.push(
       UndoAction(
@@ -439,15 +481,17 @@ class DragNotifier extends AutoDisposeNotifier<DragState> {
     );
   }
 
-  /// 松手后浮层该滑到的矩形：按吸附后的时间反算像素。
+  /// 松手后浮层该滑到的矩形：按吸附后的时间反算像素，并补偿拖拽期间累计的自动滚动偏移。
   /// 跨日后纵向滚动不变（同一时刻＝同一 y），故以平移到目标日的原开始时间为零点。
   Rect _settleTarget(DragState current, DateTime start, DateTime end) {
     final pxPerMinute = _hourHeight / 60;
     final origin = _shiftedOrigStart;
+    final scrolledOriginTop = _originTop - _scrollDelta;
+    final scrolledOriginBottom = _originBottom - _scrollDelta;
     double topOf(DateTime t) =>
-        _originTop + t.difference(origin).inMinutes * pxPerMinute;
+        scrolledOriginTop + t.difference(origin).inMinutes * pxPerMinute;
     double bottomOf(DateTime t) =>
-        _originBottom + t.difference(_origEnd).inMinutes * pxPerMinute;
+        scrolledOriginBottom + t.difference(_origEnd).inMinutes * pxPerMinute;
 
     return switch (current.mode) {
       DragMode.moving => Rect.fromLTRB(
@@ -460,11 +504,11 @@ class DragNotifier extends AutoDisposeNotifier<DragState> {
         current.rect.left,
         topOf(start),
         current.rect.right,
-        _originBottom,
+        scrolledOriginBottom,
       ),
       DragMode.resizingBottom => Rect.fromLTRB(
         current.rect.left,
-        _originTop,
+        scrolledOriginTop,
         current.rect.right,
         bottomOf(end),
       ),
@@ -475,6 +519,8 @@ class DragNotifier extends AutoDisposeNotifier<DragState> {
   /// 手势被系统打断＝丢弃不写库（§12.2）
   void cancel() {
     _gripOwned = false;
+    _scrollDelta = 0;
+    _edgeScrollSide = null;
     _stopHover();
     state = const DragState();
   }
@@ -504,3 +550,42 @@ class DragNotifier extends AutoDisposeNotifier<DragState> {
 final dragStateProvider = NotifierProvider.autoDispose<DragNotifier, DragState>(
   DragNotifier.new,
 );
+
+/// 根据触点纵向坐标与时间轴视口边界，计算边缘自动滚动方向与速度（dp/s）。
+({EdgeScrollSide side, double velocity})? computeEdgeAutoScroll({
+  required double pointerY,
+  required Rect viewport,
+  required bool canScrollUp,
+  required bool canScrollDown,
+}) {
+  if (viewport.height <= 0) return null;
+  final zone = math.min(
+    AppConstants.dragAutoScrollZone,
+    viewport.height * 0.15,
+  );
+  if (zone <= 0) return null;
+  if (pointerY < viewport.top + zone && canScrollUp) {
+    final ratio = ((viewport.top + zone - pointerY) / zone).clamp(0.0, 1.0);
+    final speed =
+        AppConstants.dragAutoScrollMinSpeed +
+        (AppConstants.dragAutoScrollMaxSpeed -
+                AppConstants.dragAutoScrollMinSpeed) *
+            ratio *
+            ratio;
+    return (side: EdgeScrollSide.top, velocity: -speed);
+  }
+  if (pointerY > viewport.bottom - zone && canScrollDown) {
+    final ratio = ((pointerY - (viewport.bottom - zone)) / zone).clamp(
+      0.0,
+      1.0,
+    );
+    final speed =
+        AppConstants.dragAutoScrollMinSpeed +
+        (AppConstants.dragAutoScrollMaxSpeed -
+                AppConstants.dragAutoScrollMinSpeed) *
+            ratio *
+            ratio;
+    return (side: EdgeScrollSide.bottom, velocity: speed);
+  }
+  return null;
+}

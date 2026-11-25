@@ -79,8 +79,11 @@ void main() {
     expect(find.byType(BackToNow), findsOneWidget);
     expect(find.byType(AppBar), findsNothing);
     expect(find.byType(FloatingActionButton), findsNothing);
-    for (final label in <String>['计时', '时间轴', '已完成', '统计', '设置']) {
+    for (final label in <String>['时间轴', '更多']) {
       expect(find.text(label), findsOneWidget);
+    }
+    for (final removed in <String>['计时', '已完成', '统计', '设置']) {
+      expect(find.text(removed), findsNothing);
     }
     await unmountHome(tester);
   });

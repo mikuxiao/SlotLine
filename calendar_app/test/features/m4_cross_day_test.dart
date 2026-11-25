@@ -223,17 +223,10 @@ void main() {
     await seed();
     await pumpHome(tester);
     expect(find.byKey(const Key('blockResizeBottom')), findsNothing);
-    final event = (await savedOn(today)).single;
-    await tester.tap(find.byKey(const Key('drawerMenu')));
-    await settle(tester);
-    await tester.tap(find.byKey(const Key('dayRecords')));
-    await settle(tester);
-    final record = find.byKey(Key('record-${event.id}'));
-    await tester.ensureVisible(record);
-    await tester.tap(record);
+    await tester.tap(find.byType(EventBlock));
     await settle(tester);
     final handle = tester.getCenter(
-      find.byKey(const Key('actionResizeBottom')),
+      find.byKey(const Key('blockResizeBottom')),
     );
     final gesture = await tester.startGesture(handle);
     await gesture.moveBy(const Offset(0, 30));

@@ -1,4 +1,5 @@
 import 'package:calendar_app/app.dart';
+import 'package:calendar_app/core/constants/app_constants.dart';
 import 'package:calendar_app/core/theme/app_theme.dart';
 import 'package:calendar_app/core/utils/time_utils.dart';
 import 'package:calendar_app/core/widgets/ui_scale.dart';
@@ -125,7 +126,7 @@ void main() {
   }
 
   for (final scale in [0.9, 1.8]) {
-    testWidgets('$scale：块宽高阈值与三段手柄互斥，不扩大窄块命中区', (tester) async {
+    testWidgets('$scale：未选中事件块无内部握把与内嵌热区，且点按不穿透到邻块与底层', (tester) async {
       await tester.binding.setSurfaceSize(size);
       addTearDown(() => tester.binding.setSurfaceSize(null));
       addTearDown(() => unmount(tester));
@@ -206,7 +207,14 @@ void main() {
         );
       }
 
-      for (final dimensions in [(0.99, 3.0), (2.0, 0.99)]) {
+      var expectedTaps = 0;
+      for (final dimensions in [
+        (0.99, 3.0),
+        (2.0, 0.99),
+        (2.0, 1.0),
+        (2.0, 2.99),
+        (1.0, 3.0),
+      ]) {
         await frame(dimensions.$1, dimensions.$2);
         expect(find.byKey(const Key('blockGrip')), findsNothing);
         expect(find.byKey(const Key('blockResizeTop')), findsNothing);
@@ -214,7 +222,8 @@ void main() {
         final rect = tester.getRect(find.byType(EventBlock));
         await tester.tapAt(Offset(rect.right - 0.2, rect.center.dy));
         await settle(tester);
-        expect(selected, 0);
+        expectedTaps++;
+        expect(selected, expectedTaps);
         expect(behind, 0);
         expect(neighbor, 0);
       }
@@ -222,33 +231,11 @@ void main() {
       await settle(tester);
       expect(neighbor, 1);
       expect(behind, 0);
-      await frame(2, 1);
-      expect(find.byKey(const Key('blockGrip')), findsNothing);
-      await tester.tap(find.byType(EventBlock));
-      await settle(tester);
-      expect(selected, 1);
-      await frame(2, 2.99);
-      expect(find.byKey(const Key('blockGrip')), findsNothing);
-      expect(find.byKey(const Key('blockResizeTop')), findsNothing);
-      expect(find.byKey(const Key('blockResizeBottom')), findsNothing);
-      await frame(1, 3);
-      final handles = [
-        'blockResizeTop',
-        'blockGrip',
-        'blockResizeBottom',
-      ].map((key) => tester.getRect(find.byKey(Key(key)))).toList();
-      for (var i = 0; i < handles.length; i++) {
-        expect(handles[i].width, greaterThanOrEqualTo(48 - 0.01));
-        expect(handles[i].height, greaterThanOrEqualTo(48 - 0.01));
-        for (var j = i + 1; j < handles.length; j++) {
-          expect(handles[i].overlaps(handles[j]), isFalse);
-        }
-      }
       expect(tester.takeException(), isNull);
       await unmount(tester);
     });
 
-    testWidgets('$scale：短窄块不穿透到邻块/空档，列表选中后所有操作目标达标', (tester) async {
+    testWidgets('$scale：短窄块不穿透到邻块/空档，选中后顶底条与精简操作条目标均达标', (tester) async {
       final event = await pumpHome(tester, scale, narrow: true);
       final source = block(event.id);
       final target = UiScale.minTouchTargetOf(tester.element(source));
@@ -259,31 +246,59 @@ void main() {
       expect(find.byKey(const Key('blockGrip')), findsNothing);
       expect(find.byKey(const Key('blockResizeTop')), findsNothing);
       expect(find.byKey(const Key('blockResizeBottom')), findsNothing);
-      final rect = tester.getRect(source);
-      // 中心和左右边界内侧都不能放大命中区、打开邻块或创建空档。
-      for (final point in [
-        rect.center,
-        Offset(rect.left + 0.2, rect.center.dy),
-        Offset(rect.right - 0.2, rect.center.dy),
-      ]) {
-        await tester.tapAt(point);
-        await settle(tester);
-        final gesture = await tester.startGesture(point);
-        await tester.pump(const Duration(milliseconds: 600));
-        expect(drag(tester).isActive, isFalse);
-        expect(find.byType(InlineInputCard), findsNothing);
-        expect(find.byType(EventEditSheet), findsNothing);
-        expect(find.byType(EventActionBar), findsNothing);
-        await gesture.up();
-        await settle(tester);
-      }
+      expect(find.byType(EventActionBar), findsNothing);
+
+      // 点按短窄块直接选中，不打开编辑页或新建框
+      await tester.tapAt(tester.getRect(source).center);
+      await settle(tester);
+      expect(
+        tester.widget<EventActionBar>(find.byType(EventActionBar)).event.id,
+        event.id,
+      );
+      expect(find.byType(InlineInputCard), findsNothing);
+      expect(find.byType(EventEditSheet), findsNothing);
+
+      // 选中后取消，再验证通过抽屉列表选中也同步一致
+      await tester.tap(find.byKey(const Key('closeEventActions')));
+      await settle(tester);
+      expect(find.byType(EventActionBar), findsNothing);
+
       await select(tester, event);
-      final targets = <Rect>[];
+
+      // 时间轴顶/底拉伸条居中紧致、互不重叠，不吞并相邻时段
+      final resizeRects = <Rect>[];
+      for (final key in ['blockResizeTop', 'blockResizeBottom']) {
+        final finder = find.byKey(Key(key));
+        final rect = tester.getRect(finder);
+        expect(
+          rect.width,
+          lessThanOrEqualTo(AppConstants.resizeHandleHitWidth * scale + 0.5),
+        );
+        expect(rect.width, greaterThanOrEqualTo(44.0 * scale - 0.5));
+        expect(
+          rect.height,
+          lessThanOrEqualTo(
+            (AppConstants.resizeHandleOutward +
+                    AppConstants.resizeHandleMaxInward) *
+                scale +
+                0.5,
+          ),
+        );
+        expect(
+          rect.height,
+          greaterThanOrEqualTo(AppConstants.resizeHandleOutward * scale - 0.5),
+        );
+        for (final other in resizeRects) {
+          expect(rect.overlaps(other), isFalse);
+        }
+        resizeRects.add(rect);
+      }
+
+      // 精简操作条三键（编辑/删除/取消）互不重叠且触控尺寸 ≥48dp
+      final barTargets = <Rect>[];
       for (final key in [
-        'actionResizeTop',
-        'actionMove',
-        'actionResizeBottom',
         'editSelectedEvent',
+        'deleteSelectedEvent',
         'closeEventActions',
       ]) {
         final finder = find.byKey(Key(key));
@@ -298,10 +313,10 @@ void main() {
           tester.getSize(finder).height,
           greaterThanOrEqualTo(target - 0.01),
         );
-        for (final other in targets) {
+        for (final other in barTargets) {
           expect(rect.overlaps(other), isFalse);
         }
-        targets.add(rect);
+        barTargets.add(rect);
       }
       await tester.tap(find.byKey(const Key('editSelectedEvent')));
       await settle(tester);
@@ -318,21 +333,25 @@ void main() {
       DragMode.resizingTop,
       DragMode.resizingBottom,
     ]) {
-      testWidgets('$scale：短块 $mode 按下锚定真实几何、增量不跳，取消不落库', (tester) async {
+      testWidgets('$scale：短块 $mode 锚定真实几何、增量不跳，取消不落库', (tester) async {
         final event = await pumpHome(tester, scale);
         await select(tester, event);
         final body = tester.state<CalendarBodyState>(find.byType(CalendarBody));
         final beforeOffset = body.scrollOffset;
         final source = tester.getRect(block(event.id));
-        final key = switch (mode) {
-          DragMode.moving => 'actionMove',
-          DragMode.resizingTop => 'actionResizeTop',
-          _ => 'actionResizeBottom',
-        };
-        final gesture = await tester.startGesture(
-          tester.getCenter(find.byKey(Key(key))),
-        );
-        await tester.pump();
+        final TestGesture gesture;
+        if (mode == DragMode.moving) {
+          gesture = await tester.startGesture(tester.getCenter(block(event.id)));
+          await tester.pump(const Duration(milliseconds: 250));
+        } else {
+          final key = mode == DragMode.resizingTop
+              ? 'blockResizeTop'
+              : 'blockResizeBottom';
+          gesture = await tester.startGesture(
+            tester.getCenter(find.byKey(Key(key))),
+          );
+          await tester.pump();
+        }
         expect(drag(tester).mode, mode);
         expect(drag(tester).currentStart, event.startTime);
         expect(drag(tester).currentEnd, event.endTime);
@@ -392,13 +411,64 @@ void main() {
     }
   }
 
-  testWidgets('短块操作条跨日后继续跟手并落库，撤销回原日', (tester) async {
+  testWidgets('点选显示顶/底条并再点打开编辑；操作条删除可撤销；点空档先取消选中', (tester) async {
+    final event = await pumpHome(tester, 1);
+    final bodyRect = tester.getRect(find.byType(CalendarBody));
+
+    // 1. 首击事件块：选中 + 展示顶/底拉伸条 + 精简操作条
+    await tester.tap(block(event.id));
+    await settle(tester);
+    expect(find.byKey(const Key('blockResizeTop')), findsOneWidget);
+    expect(find.byKey(const Key('blockResizeBottom')), findsOneWidget);
+    expect(find.byType(EventActionBar), findsOneWidget);
+    expect(find.byType(EventEditSheet), findsNothing);
+
+    // 2. 点击空白区域：只取消选中，不立即弹出新建框
+    await tester.tapAt(bodyRect.bottomCenter - const Offset(0, 80));
+    await settle(tester);
+    expect(find.byType(EventActionBar), findsNothing);
+    expect(find.byKey(const Key('blockResizeTop')), findsNothing);
+    expect(find.byType(InlineInputCard), findsNothing);
+
+    // 3. 再次点击：首击选中，次击同一块中心打开编辑弹层
+    await tester.tap(block(event.id));
+    await settle(tester);
+    expect(find.byType(EventActionBar), findsOneWidget);
+    await tester.tap(block(event.id));
+    await settle(tester);
+    expect(
+      tester.widget<EventEditSheet>(find.byType(EventEditSheet)).event.id,
+      event.id,
+    );
+    await tester.tap(
+      find.descendant(
+        of: find.byType(EventEditSheet),
+        matching: find.byTooltip('关闭'),
+      ),
+    );
+    await settle(tester);
+    expect(find.byType(EventEditSheet), findsNothing);
+
+    // 4. 点精简操作条删除键 → 落库删除并用 Snackbar 撤销恢复
+    await tester.tap(find.byKey(const Key('deleteSelectedEvent')));
+    await settle(tester);
+    final repo = DriftEventRepository(db);
+    expect(await repo.getEventsForDate(today), isEmpty);
+    expect(find.byKey(const Key('snackUndo')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('snackUndo')));
+    await settle(tester);
+    expect((await repo.getEventsForDate(today)).single.id, event.id);
+    await unmount(tester);
+  });
+
+  testWidgets('短块长按跨日后继续跟手并落库，撤销回原日', (tester) async {
     final event = await pumpHome(tester, 1);
     await select(tester, event);
     final body = tester.state<CalendarBodyState>(find.byType(CalendarBody));
-    final origin = tester.getCenter(find.byKey(const Key('actionMove')));
+    final origin = tester.getCenter(block(event.id));
     final gesture = await tester.startGesture(origin);
-    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
     await gesture.moveTo(Offset(size.width - 10, origin.dy));
     for (var i = 0; i < 17; i++) {
       await tester.pump(const Duration(milliseconds: 20));
@@ -423,7 +493,10 @@ void main() {
     final undoButton = tester.getRect(find.byKey(const Key('snackUndo')));
     final actions = tester.getRect(find.byType(EventActionBar));
     expect(undoButton.bottom, lessThanOrEqualTo(actions.top));
-    expect(find.byKey(const Key('actionMove')).hitTestable(), findsOneWidget);
+    expect(
+      find.byKey(const Key('editSelectedEvent')).hitTestable(),
+      findsOneWidget,
+    );
     await tester.tap(find.byKey(const Key('snackUndo')));
     await settle(tester);
     expect(

@@ -63,7 +63,7 @@ void main() {
   }
 
   for (final scale in [0.9, 1.0, 1.8]) {
-    testWidgets('T70：紧凑档（23dp/h）短选区标题输入在 scale=$scale 下屏幕命中 ≥48dp 且不伪造选区高度', (
+    testWidgets('D77/T70：紧凑档（23dp/h）下光标仍在时间轴选区块内且底部无框，热区屏幕命中 ≥48dp（scale=$scale）', (
       tester,
     ) async {
       await tester.binding.setSurfaceSize(const Size(412, 915));
@@ -86,7 +86,7 @@ void main() {
       );
       await _settle(tester);
 
-      // 切换至紧凑档（23dp/h）：1 小时选区仅约 22.8dp，小于最小触控目标 m
+      // 切换至紧凑档（23dp/h）：D76 下点空白槽生成 2 小时（45.6dp）选区
       final container = ProviderScope.containerOf(
         tester.element(find.byType(DayViewPage)),
       );
@@ -97,35 +97,42 @@ void main() {
       await tester.tapAt(rect.center);
       await _settle(tester);
 
-      // 全树恰好 1 个标题输入框，且落在 InlineInputBar 中，不在矮选区里
+      // 光标与唯一输入框必须位于时间轴 InlineInputCard 内，底部 InlineInputBar 绝不出现第二个输入框
       final field = find.byKey(const Key('inlineTitleField'));
       expect(field, findsOneWidget);
       expect(
-        find.descendant(of: find.byType(InlineInputBar), matching: field),
+        find.descendant(of: find.byType(InlineInputCard), matching: field),
         findsOneWidget,
       );
       expect(
-        find.descendant(of: find.byType(InlineInputCard), matching: field),
+        find.descendant(of: find.byType(InlineInputBar), matching: find.byType(TextField)),
         findsNothing,
       );
 
-      // 选区块仍保持真实时间几何高度（2h × 0.38 = 45.6dp < m），不伪造时长
+      // 选区块仍保持真实时间几何高度（2h × 0.38 = 45.6dp），不伪造时长
       final cardHeight = tester.getSize(find.byType(InlineInputCard)).height;
       expect(cardHeight, closeTo(120 * AppConstants.denseZoom, 0.5));
 
-      // 输入框在屏幕上的实际高度 ≥ 48dp
-      final fieldRect = tester.getRect(field);
-      expect(fieldRect.height, greaterThanOrEqualTo(48.0 - 0.5));
+      // 输入框热区贴合选区自身可视高度（不溢出侵占相邻时间槽），底部「完成」按钮保持 ≥48dp 命中
+      final hitTarget = find.byKey(const Key('inlineTitleHitTarget'));
+      expect(hitTarget, findsOneWidget);
+      expect(
+        tester.getRect(hitTarget).height,
+        closeTo(tester.getRect(find.byType(InlineInputCard)).height, 0.5),
+      );
+      final submitRect = tester.getRect(find.byKey(const Key('inlineSubmit')));
+      expect(submitRect.width, greaterThanOrEqualTo(48.0 - 0.01));
+      expect(submitRect.height, greaterThanOrEqualTo(48.0 - 0.01));
 
-      // 正常输入并提交落库
-      await tester.enterText(field, '紧凑档创建');
+      // 原位输入并点底部「完成」落库
+      await tester.enterText(field, '紧凑档原位创建');
       await _settle(tester);
       await tester.tap(find.byKey(const Key('inlineSubmit')));
       await _settle(tester);
 
       final saved = await DriftEventRepository(db).getEventsForDate(today);
       expect(saved, hasLength(1));
-      expect(saved.single.title, '紧凑档创建');
+      expect(saved.single.title, '紧凑档原位创建');
       await unmount(tester);
     });
   }
@@ -170,7 +177,10 @@ void main() {
       find.descendant(of: find.byType(InlineInputCard), matching: field),
       findsOneWidget,
     );
-    expect(tester.getRect(field).height, greaterThanOrEqualTo(48.0 - 0.5));
+    expect(
+      tester.getRect(find.byKey(const Key('inlineTitleHitTarget'))).height,
+      greaterThanOrEqualTo(48.0 - 0.5),
+    );
     await unmount(tester);
   });
 
@@ -271,6 +281,25 @@ void main() {
       ),
       greaterThanOrEqualTo(4.5),
     );
+
+    // Material 3 主题容器对比度（亮/暗）
+    for (final scheme in [
+      AppTheme.light().colorScheme,
+      AppTheme.dark().colorScheme,
+    ]) {
+      expect(
+        _contrastRatio(scheme.onPrimaryContainer, scheme.primaryContainer),
+        greaterThanOrEqualTo(4.5),
+      );
+      expect(
+        _contrastRatio(scheme.onSecondaryContainer, scheme.secondaryContainer),
+        greaterThanOrEqualTo(4.5),
+      );
+      expect(
+        _contrastRatio(scheme.onErrorContainer, scheme.errorContainer),
+        greaterThanOrEqualTo(4.5),
+      );
+    }
   });
 
   testWidgets('T81/T74：EventBlock 语义标签、DragOverlay 排除逐帧朗读与减少动效兼容', (
@@ -350,16 +379,9 @@ void main() {
     );
     await tester.pump();
 
-    // 合格块具备按钮语义与完整起止时间
+    // 未选中块与短块均具备独立按钮语义与完整起止时间
     expect(find.bySemanticsLabel('评审会，09:00 至 10:00'), findsOneWidget);
-    // 拉伸热区具备独立语义标签
-    expect(find.bySemanticsLabel('拖动调整开始时间'), findsOneWidget);
-    expect(find.bySemanticsLabel('拖动调整结束时间'), findsOneWidget);
-    // 短块具备引导提示语义
-    expect(
-      find.bySemanticsLabel('短项，09:00 至 10:00，请从菜单当前日记录操作'),
-      findsOneWidget,
-    );
+    expect(find.bySemanticsLabel('短项，09:00 至 10:00'), findsOneWidget);
     // 拖拽气泡已排除语义朗读（不逐帧播报）
     expect(find.byKey(const Key('dragBubble')), findsOneWidget);
     expect(find.bySemanticsLabel('09:00 – 10:00'), findsNothing);
@@ -367,5 +389,53 @@ void main() {
     final zoneText = tester.widget<Text>(find.text('前\n一\n天'));
     expect(zoneText.style?.color, AppColors.textPrimary);
     handle.dispose();
+  });
+
+  testWidgets('T81：选中事件与新建选区的顶部/底部拉伸条具备明确无障碍语义', (tester) async {
+    final handle = tester.ensureSemantics();
+    final now = DateTime.now();
+    final startMin = ((TimeUtils.minutesOfDay(now) ~/ 30) * 30 - 60).clamp(
+      0,
+      1380,
+    );
+    final start = today.add(Duration(minutes: startMin));
+    await DriftEventRepository(db).createEvent(
+      Event.create(
+        title: '评审会',
+        startTime: start,
+        endTime: start.add(const Duration(hours: 1)),
+      ),
+    );
+
+    await tester.binding.setSurfaceSize(const Size(412, 915));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          appDatabaseProvider.overrideWithValue(db),
+        ],
+        child: const MaterialApp(home: CalendarApp()),
+      ),
+    );
+    await _settle(tester);
+
+    // 点选事件块 → 出现选中态顶/底拉伸条语义
+    await tester.tap(find.byType(EventBlock));
+    await _settle(tester);
+    expect(find.bySemanticsLabel('拖动调整开始时间'), findsOneWidget);
+    expect(find.bySemanticsLabel('拖动调整结束时间'), findsOneWidget);
+
+    // 点空档取消选中后再点空档 → 出现新建选区顶/底拉伸条语义
+    final rect = tester.getRect(find.byType(CalendarBody));
+    await tester.tapAt(rect.bottomCenter - const Offset(0, 60));
+    await _settle(tester);
+    await tester.tapAt(rect.bottomCenter - const Offset(0, 60));
+    await _settle(tester);
+    expect(find.bySemanticsLabel('拖动调整开始时间'), findsOneWidget);
+    expect(find.bySemanticsLabel('拖动调整结束时间'), findsOneWidget);
+
+    handle.dispose();
+    await unmount(tester);
   });
 }

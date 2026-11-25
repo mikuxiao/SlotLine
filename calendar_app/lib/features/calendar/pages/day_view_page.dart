@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:calendar_view/calendar_view.dart' as cv;
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/constants/app_constants.dart';
@@ -22,6 +23,8 @@ import '../widgets/drag_overlay.dart';
 import '../widgets/event_action_bar.dart';
 import '../widgets/event_edit_sheet.dart';
 import '../widgets/inline_input_bar.dart';
+import '../widgets/more_menu_panel.dart';
+import '../widgets/right_drawer.dart';
 import '../widgets/side_drawer.dart';
 import '../widgets/week_strip.dart';
 
@@ -33,15 +36,18 @@ class DayViewPage extends ConsumerStatefulWidget {
   ConsumerState<DayViewPage> createState() => _DayViewPageState();
 }
 
-class _DayViewPageState extends ConsumerState<DayViewPage> {
-  static const _timelineItemIndex = 1;
-  static const _settingsItemIndex = 4;
-
+class _DayViewPageState extends ConsumerState<DayViewPage>
+    with SingleTickerProviderStateMixin {
   final _controller = cv.EventController<Event>();
   final _bodyKey = GlobalKey<CalendarBodyState>();
   final _actionBarKey = GlobalKey();
+  late final Ticker _autoScrollTicker = createTicker(_onAutoScrollTick);
+  Duration _lastAutoScrollElapsed = Duration.zero;
+  double _autoScrollVelocity = 0;
+  EdgeScrollSide? _autoScrollSide;
   Event? _selectedEvent;
   bool _editorOpen = false;
+  bool _moreMenuOpen = false;
 
   Future<void> _editEvent(Event event) async {
     if (_editorOpen || ref.read(dragStateProvider).isActive) return;
@@ -50,6 +56,27 @@ class _DayViewPageState extends ConsumerState<DayViewPage> {
     if (!mounted) return;
     await showEventEditSheet(context, event);
     if (mounted) _editorOpen = false;
+  }
+
+  Future<void> _onTapEvent(Event event) async {
+    await submitInlineInput(ref);
+    if (!mounted) return;
+    if (_selectedEvent?.id == event.id) {
+      await _editEvent(event);
+      return;
+    }
+    await _selectEvent(event);
+  }
+
+  Future<void> _deleteEvent(Event event) async {
+    if (ref.read(dragStateProvider).isActive) return;
+    setState(() => _selectedEvent = null);
+    final repository = ref.read(eventRepositoryProvider);
+    final undo = ref.read(undoStackProvider.notifier);
+    final bus = ref.read(uiEventBusProvider);
+    await repository.deleteEvent(event.id);
+    undo.push(UndoAction(before: event));
+    bus.emit(ShowSnackEvent(message: '已删除「${event.title}」', canUndo: true));
   }
 
   Future<void> _selectEvent(Event event) async {
@@ -101,6 +128,8 @@ class _DayViewPageState extends ConsumerState<DayViewPage> {
 
   @override
   void dispose() {
+    _stopAutoScroll(clearState: false);
+    _autoScrollTicker.dispose();
     _controller.dispose();
     _scrollSettled.dispose();
     super.dispose();
@@ -114,24 +143,25 @@ class _DayViewPageState extends ConsumerState<DayViewPage> {
   }
 
   Future<void> _onNavTap(int index) async {
-    if (index == _timelineItemIndex) return;
-    if (index == _settingsItemIndex) {
+    if (index == BottomNavBar.timelineIndex) return;
+    if (index == BottomNavBar.moreIndex) {
       await submitInlineInput(ref);
       if (!mounted) return;
-      await Navigator.of(context).pushNamed(SettingsPage.routeName);
-      return;
+      setState(() => _moreMenuOpen = true);
+      try {
+        await showMoreMenuPanel(
+          context,
+          onOpenSettings: () {
+            if (!mounted) return;
+            Navigator.of(context).pushNamed(SettingsPage.routeName);
+          },
+        );
+      } finally {
+        if (mounted) {
+          setState(() => _moreMenuOpen = false);
+        }
+      }
     }
-    final label = BottomNavBar.items[index].label;
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..removeCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text('$label 将在后续里程碑开放'),
-          behavior: SnackBarBehavior.floating,
-          duration: AppConstants.undoSnackbarDuration,
-        ),
-      );
   }
 
   @override
@@ -155,6 +185,12 @@ class _DayViewPageState extends ConsumerState<DayViewPage> {
       }
     });
 
+    ref.listen(dragStateProvider, (prev, next) {
+      if ((prev?.isDragging ?? false) && !next.isDragging) {
+        _stopAutoScroll(clearState: false);
+      }
+    });
+
     // §8.5 松手时序的第三步：Snackbar（带撤销）。事件总线是唯一入口。
     ref.listen(uiEventsProvider, (_, next) {
       final event = next.value;
@@ -163,12 +199,15 @@ class _DayViewPageState extends ConsumerState<DayViewPage> {
 
     return Scaffold(
       drawer: SideDrawer(onSelectEvent: _selectEvent, onEditEvent: _editEvent),
+      endDrawer: const RightDrawer(),
       bottomNavigationBar: BottomNavBar(
-        currentIndex: _timelineItemIndex,
+        currentIndex: BottomNavBar.timelineIndex,
+        moreActive: _moreMenuOpen,
         onTapItem: _onNavTap,
       ),
-      // 左边缘 52dp 是刻度列，横滑换日优先于拉抽屉；抽屉只由左上角图标打开（D52）
+      // 左边缘 52dp 是刻度列，横滑换日优先于拉抽屉；左右抽屉均只由按钮入口打开（D52）
       drawerEnableOpenDragGesture: false,
+      endDrawerEnableOpenDragGesture: false,
       // 外层 Stack 的原点＝屏幕左上角（Scaffold body 不自动让状态栏），
       // DragOverlay 用全局坐标定位，必须挂在这一层。
       body: Listener(
@@ -206,7 +245,13 @@ class _DayViewPageState extends ConsumerState<DayViewPage> {
                               startHour: startHour,
                               endHour: endHour,
                               now: now,
-                              onEditEvent: _editEvent,
+                              selectedEvent: (!drag.isActive && !inputOpen)
+                                  ? selected
+                                  : null,
+                              onTapEvent: _onTapEvent,
+                              onResizeEventStart: _startAction,
+                              onClearSelection: () =>
+                                  setState(() => _selectedEvent = null),
                               onZoomChanged: _onZoomChanged,
                               onScrollIdle: () => _scrollSettled.value++,
                               // 拖拽期间锁滚动（§十），松手恢复
@@ -229,6 +274,7 @@ class _DayViewPageState extends ConsumerState<DayViewPage> {
                               },
                             ),
                             CrossDayZones(state: drag),
+                            EdgeScrollZones(state: drag),
                           ],
                         ),
                       ),
@@ -236,16 +282,19 @@ class _DayViewPageState extends ConsumerState<DayViewPage> {
                         EventActionBar(
                           key: _actionBarKey,
                           event: selected,
-                          onStart: (mode, position) =>
-                              _startAction(selected, mode, position),
                           onEdit: () => _editEvent(selected),
+                          onDelete: () => _deleteEvent(selected),
                           onClose: () => setState(() => _selectedEvent = null),
                         ),
                     ],
                   ),
-                  // 输入态不出现回当前药丸，二者都占右下角（§6.3 层级）
+                  // 输入态与选中操作条态自动收起右下角入口，避免遮挡（§6.3 层级）
                   if (!inputOpen && selected == null)
-                    BackToNow(bodyKey: _bodyKey, scrollSettled: _scrollSettled),
+                    BackToNow(
+                      bodyKey: _bodyKey,
+                      scrollSettled: _scrollSettled,
+                      topAction: const RightDrawerButton(),
+                    ),
                   const InlineInputBar(),
                   // Builder 提供 Scaffold 之下的 context，菜单不占用日期格。
                   Positioned(
@@ -273,7 +322,12 @@ class _DayViewPageState extends ConsumerState<DayViewPage> {
                 ],
               ),
             ),
-            DragOverlay(state: drag),
+            DragOverlay(
+              state: drag,
+              viewportBounds: drag.isActive
+                  ? _bodyKey.currentState?.viewportRect()
+                  : null,
+            ),
           ],
         ),
       ),
@@ -282,6 +336,71 @@ class _DayViewPageState extends ConsumerState<DayViewPage> {
 
   int? _trackedPointer;
 
+  void _stopAutoScroll({bool clearState = true}) {
+    if (_autoScrollTicker.isActive) {
+      _autoScrollTicker.stop();
+    }
+    _lastAutoScrollElapsed = Duration.zero;
+    _autoScrollVelocity = 0;
+    final prevSide = _autoScrollSide;
+    _autoScrollSide = null;
+    if (clearState && prevSide != null) {
+      ref.read(dragStateProvider.notifier).setEdgeScrollSide(null);
+    }
+  }
+
+  void _updateAutoScroll(double pointerY) {
+    final body = _bodyKey.currentState;
+    final viewport = body?.viewportRect();
+    if (body == null || viewport == null) {
+      _stopAutoScroll();
+      return;
+    }
+    final target = computeEdgeAutoScroll(
+      pointerY: pointerY,
+      viewport: viewport,
+      canScrollUp: body.canScrollUp,
+      canScrollDown: body.canScrollDown,
+    );
+    if (target == null) {
+      _stopAutoScroll();
+      return;
+    }
+    _autoScrollVelocity = target.velocity;
+    _autoScrollSide = target.side;
+    ref.read(dragStateProvider.notifier).setEdgeScrollSide(target.side);
+    if (!_autoScrollTicker.isActive) {
+      _lastAutoScrollElapsed = Duration.zero;
+      _autoScrollTicker.start();
+    }
+  }
+
+  void _onAutoScrollTick(Duration elapsed) {
+    final dt = _lastAutoScrollElapsed == Duration.zero
+        ? 1 / 60
+        : ((elapsed - _lastAutoScrollElapsed).inMicroseconds / 1000000.0)
+              .clamp(0.0, 0.05)
+              .toDouble();
+    _lastAutoScrollElapsed = elapsed;
+    if (!ref.read(dragStateProvider).isDragging || _autoScrollVelocity == 0) {
+      _stopAutoScroll(clearState: false);
+      return;
+    }
+    final body = _bodyKey.currentState;
+    if (body == null) {
+      _stopAutoScroll();
+      return;
+    }
+    final actualDelta = body.scrollBy(_autoScrollVelocity * dt);
+    if (actualDelta.abs() < 0.001) {
+      _stopAutoScroll();
+      return;
+    }
+    ref
+        .read(dragStateProvider.notifier)
+        .applyScrollDelta(actualDelta, edgeSide: _autoScrollSide);
+  }
+
   void _onPointerDown(PointerDownEvent event) {
     _trackedPointer ??= event.pointer;
   }
@@ -289,19 +408,22 @@ class _DayViewPageState extends ConsumerState<DayViewPage> {
   void _onPointerMove(PointerMoveEvent event) {
     if (event.pointer != _trackedPointer) return;
     if (!ref.read(dragStateProvider).isDragging) return;
+    final pointer = UiScale.screenToLocal(context, event.position);
     ref
         .read(dragStateProvider.notifier)
         .trackPointer(
-          UiScale.screenToLocal(context, event.position),
+          pointer,
           MediaQuery.sizeOf(context).width,
           zoneWidth: UiScale.minTouchTargetOf(context),
         );
+    _updateAutoScroll(pointer.dy);
   }
 
   // 块上的识别器若还在，会先一步 finish/cancel；notifier 两头都幂等
   void _onPointerUp(PointerUpEvent event) {
     if (event.pointer != _trackedPointer) return;
     _trackedPointer = null;
+    _stopAutoScroll(clearState: false);
     if (ref.read(dragStateProvider).isDragging) {
       unawaited(ref.read(dragStateProvider.notifier).finish());
     }
@@ -310,6 +432,7 @@ class _DayViewPageState extends ConsumerState<DayViewPage> {
   void _onPointerCancel(PointerCancelEvent event) {
     if (event.pointer != _trackedPointer) return;
     _trackedPointer = null;
+    _stopAutoScroll(clearState: false);
     if (ref.read(dragStateProvider).isDragging) {
       ref.read(dragStateProvider.notifier).cancel();
     }

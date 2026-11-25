@@ -6,6 +6,7 @@ import 'package:calendar_app/data/models/event_model.dart';
 import 'package:calendar_app/data/models/settings_model.dart';
 import 'package:calendar_app/data/repositories/event_repository_impl.dart';
 import 'package:calendar_app/features/calendar/pages/day_view_page.dart';
+import 'package:calendar_app/features/calendar/widgets/bottom_nav_bar.dart';
 import 'package:calendar_app/features/calendar/widgets/calendar_body.dart';
 import 'package:calendar_app/features/settings/pages/settings_page.dart';
 import 'package:calendar_app/providers/events_provider.dart';
@@ -64,25 +65,73 @@ void main() {
     await _settle(tester);
   }
 
-  testWidgets('T52：底栏点击「设置」真实跳转到设置页，点击「时间轴」返回日视图', (tester) async {
+  testWidgets('T52：底栏「更多」弹出菜单，跳转设置页后「更多」高亮，点击「时间轴」或返回钮回日视图', (
+    tester,
+  ) async {
     await pumpApp(tester);
     expect(find.byType(DayViewPage), findsOneWidget);
     expect(find.byType(SettingsPage), findsNothing);
 
-    await tester.tap(find.byKey(const ValueKey<String>('nav-设置')));
+    // 1. 点“更多”弹出面板并激活“更多”高亮，点关闭钮可收起
+    await tester.tap(find.byKey(const ValueKey<String>('nav-更多')));
     await _settle(tester);
-
-    expect(find.byType(SettingsPage), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('moreMenuPanel')), findsOneWidget);
     expect(
-      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
-      4,
+      tester.widget<BottomNavBar>(find.byType(BottomNavBar)).moreActive,
+      isTrue,
+    );
+    await tester.tap(find.byKey(const ValueKey<String>('closeMoreMenu')));
+    await _settle(tester);
+    expect(find.byKey(const ValueKey<String>('moreMenuPanel')), findsNothing);
+    expect(
+      tester.widget<BottomNavBar>(find.byType(BottomNavBar)).moreActive,
+      isFalse,
+    );
+    expect(
+      tester
+          .getSemantics(find.byKey(const ValueKey<String>('nav-时间轴')))
+          .flagsCollection
+          .isSelected
+          .name,
+      'isTrue',
     );
 
-    await tester.tap(find.byKey(const ValueKey<String>('nav-时间轴')));
+    // 2. 通过“更多 -> 设置”跳转设置页
+    await _openSettings(tester);
+    expect(find.byType(SettingsPage), findsOneWidget);
+    expect(
+      tester.widget<BottomNavBar>(find.byType(BottomNavBar)).currentIndex,
+      BottomNavBar.moreIndex,
+    );
+    expect(
+      tester
+          .getSemantics(find.byKey(const ValueKey<String>('nav-更多')))
+          .flagsCollection
+          .isSelected
+          .name,
+      'isTrue',
+    );
+
+    // 3. 在设置页点击“更多”仍弹出菜单并提示“当前正在设置页”
+    await tester.tap(find.byKey(const ValueKey<String>('nav-更多')));
+    await _settle(tester);
+    expect(find.text('当前正在设置页'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey<String>('closeMoreMenu')));
     await _settle(tester);
 
+    // 4. 点击“时间轴”返回日视图，再次进入后点击顶部返回按钮也可返回
+    await tester.tap(find.byKey(const ValueKey<String>('nav-时间轴')));
+    await _settle(tester);
     expect(find.byType(SettingsPage), findsNothing);
     expect(find.byType(DayViewPage), findsOneWidget);
+
+    await _openSettings(tester);
+    expect(find.byType(SettingsPage), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey<String>('settingsBackButton')));
+    await _settle(tester);
+    expect(find.byType(SettingsPage), findsNothing);
+    expect(find.byType(DayViewPage), findsOneWidget);
+
     await unmount(tester);
   });
 
@@ -90,8 +139,7 @@ void main() {
     tester,
   ) async {
     await pumpApp(tester);
-    await tester.tap(find.byKey(const ValueKey<String>('nav-设置')));
-    await _settle(tester);
+    await _openSettings(tester);
 
     // 步进减 5 分钟：60 -> 55
     await tester.tap(find.byKey(const Key('settingsDurationMinus')));
@@ -143,8 +191,7 @@ void main() {
 
   testWidgets('T17：吸附粒度、自定义范围、密度档位与主题改后即时持久化并联动', (tester) async {
     await pumpApp(tester);
-    await tester.tap(find.byKey(const ValueKey<String>('nav-设置')));
-    await _settle(tester);
+    await _openSettings(tester);
 
     // 出厂默认跟随缩放；先切到固定粒度并改 15 分钟
     await tester.tap(find.text('固定粒度'));
@@ -203,8 +250,7 @@ void main() {
     );
 
     await pumpApp(tester);
-    await tester.tap(find.byKey(const ValueKey<String>('nav-设置')));
-    await _settle(tester);
+    await _openSettings(tester);
 
     final exportTile = find.byKey(const Key('settingsExportJson'));
     await tester.scrollUntilVisible(exportTile, 200);
@@ -222,8 +268,7 @@ void main() {
 
   testWidgets('§20.1：设置页「开源许可」入口可打开标准 LicensePage', (tester) async {
     await pumpApp(tester);
-    await tester.tap(find.byKey(const ValueKey<String>('nav-设置')));
-    await _settle(tester);
+    await _openSettings(tester);
 
     final licenses = find.byKey(const Key('settingsLicenses'));
     await tester.scrollUntilVisible(licenses, 200);
@@ -237,8 +282,7 @@ void main() {
 
   testWidgets('§6.4：自定义时间轴显示范围（09:00–22:00）真实裁剪高度且点击偏移准确', (tester) async {
     await pumpApp(tester);
-    await tester.tap(find.byKey(const ValueKey<String>('nav-设置')));
-    await _settle(tester);
+    await _openSettings(tester);
 
     // 开启自定义显示范围并将起始小时从 08:00 调整为 09:00
     await tester.tap(find.text('自定义'));
@@ -281,8 +325,7 @@ void main() {
       tester,
     ) async {
       await pumpApp(tester, scale: scale);
-      await tester.tap(find.byKey(const ValueKey<String>('nav-设置')));
-      await _settle(tester);
+      await _openSettings(tester);
 
       await tester.tap(find.text('固定粒度'));
       await _settle(tester);
@@ -306,4 +349,12 @@ void main() {
       await unmount(tester);
     });
   }
+}
+
+Future<void> _openSettings(WidgetTester tester) async {
+  await tester.tap(find.byKey(const ValueKey<String>('nav-更多')));
+  await tester.pumpAndSettle();
+  expect(find.byKey(const ValueKey<String>('moreMenuPanel')), findsOneWidget);
+  await tester.tap(find.byKey(const ValueKey<String>('moreMenuSettings')));
+  await tester.pumpAndSettle();
 }

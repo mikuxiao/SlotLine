@@ -206,31 +206,18 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('一小时块无内部握把；列表操作条按下即起拖，时间轴不跟着滚', (tester) async {
+  testWidgets('一小时块无内部握把与默认拉伸条；长按块本体起拖时时间轴不跟着滚', (tester) async {
     await seed();
     await pumpHome(tester);
     expect(find.byKey(const Key('blockGrip')), findsNothing);
     expect(find.byKey(const Key('blockResizeTop')), findsNothing);
     expect(find.byKey(const Key('blockResizeBottom')), findsNothing);
-    final event = (await saved(tester)).single;
-    await tester.tap(find.byKey(const Key('drawerMenu')));
-    await settle(tester);
-    await tester.tap(find.byKey(const Key('dayRecords')));
-    await settle(tester);
-    final record = find.byKey(Key('record-${event.id}'));
-    await tester.ensureVisible(record);
-    await tester.tap(record);
-    await settle(tester);
     final body = tester.state<CalendarBodyState>(find.byType(CalendarBody));
     final beforeY = body.scrollOffset;
     final hourPx =
         tester.getSize(find.byType(EventBlock)).height + AppConstants.blockGap;
 
-    // 按下即起拖：不过 200ms 长按阈值（§十：把手内不注册识别器，靠锁滚动让位）
-    final gesture = await tester.startGesture(
-      tester.getCenter(find.byKey(const Key('actionMove'))),
-    );
-    await tester.pump();
+    final gesture = await pressBlock(tester);
     expect(find.byKey(const Key('dragBubble')), findsOneWidget);
 
     await gesture.moveBy(Offset(0, hourPx));
@@ -350,6 +337,82 @@ void main() {
     await gesture.up();
     await settle(tester);
     expect((await saved(tester)).single.startTime, moved);
+    await unmount(tester);
+  });
+
+  testWidgets('拖入顶部边缘热区持续悬停：时间轴自动上滚、时间继续提前且浮层不越出视口', (tester) async {
+    final noonStart = today.add(const Duration(hours: 12));
+    final noonEnd = noonStart.add(const Duration(hours: 1));
+    await DriftEventRepository(
+      db,
+    ).createEvent(Event.create(title: '午间测试', startTime: noonStart, endTime: noonEnd));
+    await pumpHome(tester);
+
+    final body = tester.state<CalendarBodyState>(find.byType(CalendarBody));
+    body.jumpToOffset(11.5 * 60 * body.heightPerMinute);
+    await settle(tester);
+
+    final bodyRect = tester.getRect(find.byType(CalendarBody));
+    final beforeScroll = body.scrollOffset;
+    final gesture = await pressBlock(tester);
+
+    await gesture.moveTo(Offset(bodyRect.center.dx, bodyRect.top + 8));
+    await tester.pump(const Duration(milliseconds: 20));
+    final initialBubble = bubbleText(tester);
+
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 30));
+    }
+
+    expect(body.scrollOffset, lessThan(beforeScroll - 100));
+    expect(find.byKey(const Key('edgeScrollZoneTop')), findsOneWidget);
+    expect(bubbleText(tester), isNot(initialBubble));
+    final overlayBlock = tester.getRect(find.byType(EventBlock).last);
+    final bubbleRect = tester.getRect(find.byKey(const Key('dragBubble')));
+    expect(overlayBlock.top, greaterThanOrEqualTo(bodyRect.top - 1.0));
+    expect(bubbleRect.top, greaterThanOrEqualTo(bodyRect.top - 1.0));
+
+    await gesture.up();
+    await settle(tester);
+    final after = await saved(tester);
+    expect(after.single.startTime.isBefore(noonStart.subtract(const Duration(hours: 1))), isTrue);
+    expect(after.single.duration, const Duration(hours: 1));
+    await unmount(tester);
+  });
+
+  testWidgets('拖入底部边缘热区持续悬停：时间轴自动下滚且时间继续延后落库', (tester) async {
+    final noonStart = today.add(const Duration(hours: 12));
+    final noonEnd = noonStart.add(const Duration(hours: 1));
+    await DriftEventRepository(
+      db,
+    ).createEvent(Event.create(title: '午间测试', startTime: noonStart, endTime: noonEnd));
+    await pumpHome(tester);
+
+    final body = tester.state<CalendarBodyState>(find.byType(CalendarBody));
+    body.jumpToOffset(10.5 * 60 * body.heightPerMinute);
+    await settle(tester);
+
+    final bodyRect = tester.getRect(find.byType(CalendarBody));
+    final beforeScroll = body.scrollOffset;
+    final gesture = await pressBlock(tester);
+
+    await gesture.moveTo(Offset(bodyRect.center.dx, bodyRect.bottom - 8));
+    await tester.pump(const Duration(milliseconds: 20));
+    final initialBubble = bubbleText(tester);
+
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 30));
+    }
+
+    expect(body.scrollOffset, greaterThan(beforeScroll + 100));
+    expect(find.byKey(const Key('edgeScrollZoneBottom')), findsOneWidget);
+    expect(bubbleText(tester), isNot(initialBubble));
+
+    await gesture.up();
+    await settle(tester);
+    final after = await saved(tester);
+    expect(after.single.startTime.isAfter(noonEnd), isTrue);
+    expect(after.single.duration, const Duration(hours: 1));
     await unmount(tester);
   });
 }

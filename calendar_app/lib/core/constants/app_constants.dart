@@ -72,6 +72,10 @@ class AppConstants {
   static const crossDayZoneAlpha = 0.15; // §12.4 皮＝secondary 15% 底
   static const crossDayZoneHoverAlpha = 0.28; // 手指停在区内＝加深，提示计时中
   static const crossDayZoneChevronSize = 20.0; // §12.4 chevron 指向翻页方向
+  static const dragAutoScrollZone = 28.0; // 上下边缘自动滚动热区高度（避开正常半小时内短距调整）
+  static const dragAutoScrollMinSpeed = 140.0; // 热区入口速度（dp/s）
+  static const dragAutoScrollMaxSpeed = 640.0; // 贴边最高滚动速度（dp/s）
+  static const dragAutoScrollZoneAlpha = 0.16; // 边缘自动滚动渐变提示透明度
   static const minEventWidth = 40.0; // §6.3 OverlapGroup
   static const minTouchTarget = 48.0;
   static const maxOverlapColumns = 3; // D11
@@ -92,13 +96,14 @@ class AppConstants {
   static const blockTextGap = 6.0; // 标题与时长同行间距
   static const blockGap = 2.0;
 
-  // 块中三点手柄（D53：按住即可直接拖，不等 200ms 长按）
-  static const blockGripMinHeight = 55.0; // 低于此高度不放手柄，只留长按
-  static const gripDotSize = 3.0;
-  static const gripDotGap = 3.0;
-  static const gripHitWidth = 44.0;
-  static const gripHitHeight = 34.0;
-  static const blockGripLightMix = 0.75; // 亮色手柄点＝本色 75% 混白
+  // 选中态与顶/底拉伸手柄条（替代块中三点与隐形热区）
+  static const resizeBarWidth = 32.0;
+  static const resizeBarHeight = 5.0;
+  static const resizeBarBorderWidth = 1.5;
+  static const resizeHandleHitWidth = 56.0;
+  static const resizeHandleOutward = 10.0;
+  static const resizeHandleMaxInward = 10.0;
+  static const selectedBorderWidth = 2.0;
 
   // 短块降级阈值（D41/D42，§9.2；备案5 实算：14sp 单行 18.2＋8＝26.2，  // 再加起止行 15＝41.2，12sp 单行 15.6＋2＝17.6）
   static const blockFullHeight = 41.5; // ≥ 标题＋时长同行 ＋ 起止行
@@ -115,10 +120,6 @@ class AppConstants {
   static const fragBandGapWidth = 1.5;
   static const fragBandExpandWidth = 14.0;
   static const fragExpandDuration = Duration(milliseconds: 180); // 点按展开/收起
-
-  // 热区不渲染阈值（§十：块高 < 3×12dp 不给拉伸热区）
-  static const resizeHandleMinHeight = 36.0;
-  static const resizeEdgeHeight = 12.0; // §11.3 上下边缘拉伸热区
 
   // 当前时间线（§9.3）
   static const nowTriangleSize = 7.0;

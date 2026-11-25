@@ -2,9 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/constants/app_constants.dart';
-import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/fragment_utils.dart';
 import '../../../core/utils/time_utils.dart';
+import '../../../core/widgets/app_ui_kit.dart';
 import '../../../core/widgets/ui_scale.dart';
 import '../../../data/models/event_model.dart';
 import '../../../providers/events_provider.dart';
@@ -35,36 +35,52 @@ class SideDrawer extends ConsumerWidget {
         // SafeArea 只收顶部：底部留给系统导航手势区，左右仍按 Drawer 默认内缩
         bottom: false,
         child: ListView(
-          padding: const EdgeInsets.symmetric(horizontal: AppConstants.lg),
+          padding: const EdgeInsets.fromLTRB(
+            AppConstants.lg,
+            AppConstants.md,
+            AppConstants.lg,
+            AppConstants.xl,
+          ),
           children: <Widget>[
-            const SizedBox(height: AppConstants.xl),
-            Text(
-              '${day.month}月${day.day}日 ${TimeUtils.weekdayFull(day)}',
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-            const SizedBox(height: AppConstants.sm),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton(
-                key: const Key('drawerToday'),
-                style: TextButton.styleFrom(minimumSize: Size(target, target)),
-                onPressed: () {
-                  ref.read(currentDateProvider.notifier).state =
-                      TimeUtils.dayStartOf(DateTime.now());
-                  Scaffold.of(context).closeDrawer();
-                },
-                child: const Text('回到今天'),
+            AppSurfaceCard(
+              padding: const EdgeInsets.all(AppConstants.md),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    '${day.month}月${day.day}日 ${TimeUtils.weekdayFull(day)}',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: AppConstants.xs),
+                  TextButton.icon(
+                    key: const Key('drawerToday'),
+                    style: TextButton.styleFrom(
+                      minimumSize: Size(target, target),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppConstants.sm,
+                      ),
+                    ),
+                    icon: const Icon(Icons.today_rounded, size: 18),
+                    label: const Text('回到今天'),
+                    onPressed: () {
+                      ref.read(currentDateProvider.notifier).state =
+                          TimeUtils.dayStartOf(DateTime.now());
+                      Scaffold.of(context).closeDrawer();
+                    },
+                  ),
+                ],
               ),
             ),
-            const Divider(height: AppConstants.xl * 2),
-            _SectionLabel('时间轴密度'),
-            _ChoiceRow<double>(
-              id: 'density',
-              options: <_Option<double>>[
-                const _Option('标准', AppConstants.defaultZoom),
-                const _Option('紧凑', AppConstants.denseZoom),
+            const SizedBox(height: AppConstants.lg),
+            const AppSectionHeader('时间轴密度'),
+            AppSegmentedControl<double>(
+              key: const Key('densitySegmented'),
+              emptySelectionAllowed: true,
+              options: const <AppSegmentOption<double>>[
+                AppSegmentOption('标准', AppConstants.defaultZoom),
+                AppSegmentOption('紧凑', AppConstants.denseZoom),
               ],
-              value: zoom,
+              selected: zoom,
               onChanged: (value) {
                 ref.read(zoomLevelProvider.notifier).state = value;
                 ref
@@ -73,20 +89,21 @@ class SideDrawer extends ConsumerWidget {
               },
             ),
             const SizedBox(height: AppConstants.lg),
-            _SectionLabel('外观'),
-            _ChoiceRow<String>(
-              id: 'theme',
-              options: <_Option<String>>[
-                const _Option('跟随', 'system'),
-                const _Option('亮', 'light'),
-                const _Option('暗', 'dark'),
+            const AppSectionHeader('外观'),
+            AppSegmentedControl<String>(
+              key: const Key('themeSegmented'),
+              emptySelectionAllowed: true,
+              options: const <AppSegmentOption<String>>[
+                AppSegmentOption('跟随', 'system'),
+                AppSegmentOption('亮', 'light'),
+                AppSegmentOption('暗', 'dark'),
               ],
-              value: settings.themeMode,
+              selected: settings.themeMode,
               onChanged: (value) => ref
                   .read(settingsProvider.notifier)
                   .update((s) => s.setThemeMode(value)),
             ),
-            const Divider(height: AppConstants.xl * 2),
+            const Divider(),
             ExpansionTile(
               key: const Key('dayRecords'),
               tilePadding: EdgeInsets.zero,
@@ -145,12 +162,12 @@ class SideDrawer extends ConsumerWidget {
                   ),
               ],
             ),
-            const Divider(height: AppConstants.xl * 2),
+            const Divider(),
             ListTile(
               minTileHeight: target,
               key: const Key('drawerWeekView'),
               contentPadding: EdgeInsets.zero,
-              leading: Icon(Icons.view_week_outlined, color: scheme.primary),
+              leading: Icon(Icons.view_week_rounded, color: scheme.primary),
               title: const Text('周视图'),
               onTap: () {
                 Scaffold.of(context).closeDrawer();
@@ -170,69 +187,4 @@ class SideDrawer extends ConsumerWidget {
       ),
     );
   }
-}
-
-class _SectionLabel extends StatelessWidget {
-  const _SectionLabel(this.text);
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: AppConstants.sm),
-    child: Text(
-      text,
-      style: Theme.of(context).textTheme.labelMedium
-          ?.copyWith(color: context.timelineTokens.axisLabel),
-    ),
-  );
-}
-
-/// 分段选择：值不在选项内（例如捏合缩放停在中间档）时全部呈未选中态。
-class _ChoiceRow<T> extends StatelessWidget {
-  const _ChoiceRow({
-    required this.id,
-    required this.options,
-    required this.value,
-    required this.onChanged,
-  });
-
-  final String id;
-  final List<_Option<T>> options;
-  final T value;
-  final ValueChanged<T> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final target = UiScale.minTouchTargetOf(context);
-    return ConstrainedBox(
-      constraints: BoxConstraints(minHeight: target),
-      child: SegmentedButton<T>(
-        key: Key('${id}Segmented'),
-        segments: options
-            .map((o) => ButtonSegment<T>(value: o.value, label: Text(o.label)))
-            .toList(growable: false),
-        selected: options
-            .where((o) => o.value == value)
-            .map((o) => o.value)
-            .toSet(),
-        showSelectedIcon: false,
-        emptySelectionAllowed: true,
-        style: ButtonStyle(
-          minimumSize: WidgetStatePropertyAll(Size(target, target)),
-          visualDensity: VisualDensity.standard,
-        ),
-        onSelectionChanged: (set) {
-          if (set.isNotEmpty) onChanged(set.first);
-        },
-      ),
-    );
-  }
-}
-
-class _Option<T> {
-  const _Option(this.label, this.value);
-
-  final String label;
-  final T value;
 }

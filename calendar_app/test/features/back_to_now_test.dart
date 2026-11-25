@@ -265,7 +265,7 @@ void main() {
                   child: Scaffold(
                     body: body,
                     bottomNavigationBar: BottomNavBar(
-                      currentIndex: 1,
+                      currentIndex: BottomNavBar.timelineIndex,
                       onTapItem: (_) {},
                     ),
                   ),

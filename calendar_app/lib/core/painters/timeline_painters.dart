@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../constants/app_constants.dart';
+import '../theme/app_theme.dart';
 import '../utils/snap_time.dart';
 
 /// 时间轴动态网格线（D76）：随缩放切换 2h / 1h / 30min / 10min 颗粒度。
@@ -154,20 +155,6 @@ class TimelineLabelsPainter extends CustomPainter {
   /// 落在当前时间线附近这个像素带里的整点标签本帧不画（§9.3）
   static const _conflictBand = 12.0;
 
-  static const _tickStyle = TextStyle(
-    fontSize: 10,
-    height: 1.2,
-    fontFamily: 'monospace',
-    fontWeight: FontWeight.w500,
-  );
-
-  static const _capsuleStyle = TextStyle(
-    fontSize: 10,
-    height: 1.0,
-    fontFamily: 'monospace',
-    fontWeight: FontWeight.w600,
-  );
-
   @override
   void paint(Canvas canvas, Size size) {
     final cellHeight = heightPerMinute * 60;
@@ -188,9 +175,9 @@ class TimelineLabelsPainter extends CustomPainter {
       _paintRightAligned(
         canvas,
         text: '${hour.toString().padLeft(2, '0')}:00',
-        style: _tickStyle.copyWith(color: labelColor),
+        style: AppTextStyles.axisTick.copyWith(color: labelColor),
         width: size.width,
-        top: y - 6,
+        centerY: y,
       );
     }
 
@@ -202,7 +189,7 @@ class TimelineLabelsPainter extends CustomPainter {
     final painter = TextPainter(
       text: TextSpan(
         text: text,
-        style: _capsuleStyle.copyWith(color: capsuleTextColor),
+        style: AppTextStyles.axisCapsule.copyWith(color: capsuleTextColor),
       ),
       textDirection: TextDirection.ltr,
     )..layout();
@@ -229,14 +216,14 @@ class TimelineLabelsPainter extends CustomPainter {
     required String text,
     required TextStyle style,
     required double width,
-    required double top,
+    required double centerY,
   }) {
     final painter = TextPainter(
       text: TextSpan(text: text, style: style),
       textDirection: TextDirection.ltr,
       textAlign: TextAlign.right,
     )..layout(minWidth: width, maxWidth: width);
-    painter.paint(canvas, Offset(0, top));
+    painter.paint(canvas, Offset(0, centerY - painter.height / 2));
   }
 
   static int _minutesOfDay(DateTime t) =>

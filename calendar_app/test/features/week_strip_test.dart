@@ -154,6 +154,9 @@ void main() {
                       fontSize: 24,
                     ),
                     titleSmall: theme.textTheme.titleSmall!.copyWith(
+                      fontSize: 24,
+                    ),
+                    titleMedium: theme.textTheme.titleMedium!.copyWith(
                       fontSize: 28,
                     ),
                   ),
@@ -369,6 +372,52 @@ void main() {
     );
     sub.close();
     expect(tester.takeException(), isNull);
+    await unmount(tester);
+  });
+
+  testWidgets('统一四档整数字阶与单字体等宽数字：几号16 > xx月14 > 周几12，事件元信息12、刻度11', (
+    tester,
+  ) async {
+    await pumpStrip(tester, 1.0);
+    final month = tester.widget<Text>(
+      find.descendant(
+        of: find.byType(WeekStrip),
+        matching: find.text('${today.month}月'),
+      ),
+    );
+    final weekday = tester.widget<Text>(
+      find.descendant(
+        of: selectedCell(),
+        matching: find.text(TimeUtils.weekdayFull(today)),
+      ),
+    );
+    final dayNumber = tester.widget<Text>(
+      find.descendant(
+        of: selectedCell(),
+        matching: find.text('${today.day}'),
+      ),
+    );
+
+    expect(dayNumber.style?.fontSize, 16);
+    expect(month.style?.fontSize, 14);
+    expect(weekday.style?.fontSize, 12);
+    expect(AppTextStyles.blockTitle.fontSize, 14);
+    expect(AppTextStyles.blockTitleSmall.fontSize, 12);
+    expect(AppTextStyles.blockMetaBold.fontSize, 12);
+    expect(AppTextStyles.blockMeta.fontSize, 12);
+    expect(AppTextStyles.axisTick.fontSize, 11);
+    expect(AppTextStyles.axisCapsule.fontSize, 11);
+    expect(AppTextStyles.axisTick.fontFamily, isNull);
+    expect(AppTextStyles.axisCapsule.fontFamily, isNull);
+    expect(dayNumber.style?.fontFeatures, AppTextStyles.tabularFigures);
+    expect(month.style?.fontFeatures, AppTextStyles.tabularFigures);
+    expect(AppTextStyles.blockMeta.fontFeatures, AppTextStyles.tabularFigures);
+    expect(
+      AppTextStyles.blockMetaBold.fontFeatures,
+      AppTextStyles.tabularFigures,
+    );
+    expect(AppTextStyles.axisTick.fontFeatures, AppTextStyles.tabularFigures);
+
     await unmount(tester);
   });
 }

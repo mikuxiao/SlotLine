@@ -1,4 +1,5 @@
 import 'package:calendar_app/app.dart';
+import 'package:calendar_app/core/constants/app_constants.dart';
 import 'package:calendar_app/core/utils/time_utils.dart';
 import 'package:calendar_app/data/database/app_database.dart';
 import 'package:calendar_app/data/models/event_model.dart';
@@ -261,7 +262,7 @@ void main() {
   });
 
   for (final scale in [0.9, 1.8]) {
-    testWidgets('缩放 $scale：默认当前颗粒度选区无小手柄，保存后可从列表编辑时间', (tester) async {
+    testWidgets('缩放 $scale：选区无中间拖动图标，统一提供紧致居中顶/底拉伸条并可拉长落库', (tester) async {
       const size = Size(800, 1000);
       await tester.binding.setSurfaceSize(size);
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -287,20 +288,55 @@ void main() {
       await tapEmptySlot(tester);
       final before = slotOf(tester);
       expect(before.durationInMinutes, 30);
-      for (final key in [
-        'inlineResizeTop',
-        'inlineResizeBottom',
-        'inlineMoveGrip',
-      ]) {
-        expect(find.byKey(Key(key)), findsNothing);
-      }
-      await tester.enterText(find.byType(TextField), '短选区草稿');
+      expect(find.byKey(const Key('inlineMoveGrip')), findsNothing);
+      final topHandle = find.byKey(const Key('inlineResizeTop'));
+      final bottomHandle = find.byKey(const Key('inlineResizeBottom'));
+      expect(topHandle, findsOneWidget);
+      expect(bottomHandle, findsOneWidget);
+      final topRect = tester.getRect(topHandle);
+      final bottomRect = tester.getRect(bottomHandle);
+      expect(
+        topRect.width,
+        lessThanOrEqualTo(AppConstants.resizeHandleHitWidth * scale + 0.5),
+      );
+      expect(
+        bottomRect.width,
+        lessThanOrEqualTo(AppConstants.resizeHandleHitWidth * scale + 0.5),
+      );
+      expect(
+        topRect.height,
+        lessThanOrEqualTo(
+          (AppConstants.resizeHandleOutward +
+                  AppConstants.resizeHandleMaxInward) *
+              scale +
+              0.5,
+        ),
+      );
+      expect(
+        bottomRect.height,
+        lessThanOrEqualTo(
+          (AppConstants.resizeHandleOutward +
+                  AppConstants.resizeHandleMaxInward) *
+              scale +
+              0.5,
+        ),
+      );
+      expect(topRect.overlaps(bottomRect), isFalse);
+
+      final drag = await tester.startGesture(bottomRect.center);
+      await drag.moveBy(Offset(0, 30 * body.heightPerMinute * scale));
+      await settle(tester);
+      await drag.up();
+      await settle(tester);
+      expect(slotOf(tester).durationInMinutes, 60);
+
+      await tester.enterText(find.byType(TextField), '短选区拉伸草稿');
       await commitByDone(tester);
       final saved = (await DriftEventRepository(db).getEventsForDate(today))
           .single;
       expect(saved.startTime, before.startDateTime);
-      expect(saved.duration.inMinutes, 30);
-      expect(saved.title, '短选区草稿');
+      expect(saved.duration.inMinutes, 60);
+      expect(saved.title, '短选区拉伸草稿');
       await tester.tap(find.byKey(const Key('drawerMenu')));
       await settle(tester);
       await tester.tap(find.byKey(const Key('dayRecords')));
@@ -428,6 +464,65 @@ void main() {
     expect(selection.durationInMinutes, 30);
     final cardRect = tester.getRect(find.byType(InlineInputCard));
     expect(cardRect.height, closeTo(30 * body.heightPerMinute, 1.0));
+
+    await unmount(tester);
+  });
+
+  testWidgets('选区顶底条热区紧凑居中，直接点击紧邻下方 30 分钟空白槽可顺畅提交并新建', (tester) async {
+    await pumpEmptyHome(tester);
+
+    final body = tester.state<CalendarBodyState>(find.byType(CalendarBody));
+    body.jumpToOffset(11 * 60 * body.heightPerMinute);
+    await settle(tester);
+
+    final bodyRect = tester.getRect(find.byType(CalendarBody));
+    double yForMinute(int minute) =>
+        bodyRect.top + minute * body.heightPerMinute - body.scrollOffset;
+
+    // 1. 点击 13:30–14:00 空白槽开框并填写标题
+    await tester.tapAt(Offset(bodyRect.center.dx, yForMinute(13 * 60 + 45)));
+    await settle(tester);
+    expect(
+      slotOf(tester).startDateTime,
+      today.add(const Duration(hours: 13, minutes: 30)),
+    );
+    expect(slotOf(tester).durationInMinutes, 30);
+
+    await tester.enterText(find.byType(TextField), '午后整理');
+    await settle(tester);
+
+    // 2. 点击紧邻下方的 14:00–14:30 左侧空白槽（不被底部拉伸条拦截）
+    await tester.tapAt(
+      Offset(
+        bodyRect.left + AppConstants.timeAxisWidth + 24,
+        yForMinute(14 * 60 + 15),
+      ),
+    );
+    await settle(tester);
+
+    var saved = await DriftEventRepository(db).getEventsForDate(today);
+    expect(saved, hasLength(1));
+    expect(saved.single.title, '午后整理');
+    expect(
+      saved.single.startTime,
+      today.add(const Duration(hours: 13, minutes: 30)),
+    );
+    expect(slotOf(tester).startDateTime, today.add(const Duration(hours: 14)));
+    expect(slotOf(tester).durationInMinutes, 30);
+
+    // 3. 再次填写并直接点击紧邻下方 14:30–15:00 中央区域（+15min > 10dp outward），同样顺畅切换
+    await tester.enterText(find.byType(TextField), '再建一段');
+    await settle(tester);
+    await tester.tapAt(Offset(bodyRect.center.dx, yForMinute(14 * 60 + 45)));
+    await settle(tester);
+
+    saved = await DriftEventRepository(db).getEventsForDate(today);
+    expect(saved, hasLength(2));
+    expect(
+      slotOf(tester).startDateTime,
+      today.add(const Duration(hours: 14, minutes: 30)),
+    );
+    expect(slotOf(tester).durationInMinutes, 30);
 
     await unmount(tester);
   });

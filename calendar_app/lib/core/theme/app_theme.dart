@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../constants/app_constants.dart';
 import '../constants/colors.dart';
+import 'app_motion.dart';
 
 /// 拖拽／气泡／输入框阴影，暗色自动降透明度（§9.3）。
 class DragShadowTheme extends ThemeExtension<DragShadowTheme> {
@@ -169,29 +170,24 @@ class TimelineTokens extends ThemeExtension<TimelineTokens> {
   }
 }
 
-/// 字号阶梯（§9.2）
+/// 全应用统一字阶：1 套系统无衬线字体 ＋ 等宽数字特性，收敛为 4 档整数标准字号（16 / 14 / 12 / 11 sp）。
 class AppTextStyles {
   const AppTextStyles._();
 
-  static const headline = TextStyle(
-    fontSize: 20,
-    fontWeight: FontWeight.w600,
-    height: 1.3,
-  );
-  static const title = TextStyle(
-    fontSize: 16,
-    fontWeight: FontWeight.w600,
-    height: 1.3,
-  );
-  static const body = TextStyle(fontSize: 14, height: 1.4);
+  static const tabularFigures = <FontFeature>[FontFeature.tabularFigures()];
+
+  /// 跨日热区、次要说明与兜底标注（三级 12sp）
   static const caption = TextStyle(fontSize: 12, height: 1.3);
+
+  /// 拖拽悬浮时间气泡（微标 11sp，等宽数字）
   static const overline = TextStyle(
-    fontSize: 10,
-    fontWeight: FontWeight.w500,
+    fontSize: 11,
+    fontWeight: FontWeight.w600,
     height: 1.2,
+    fontFeatures: tabularFigures,
   );
 
-  /// 记录块标题（D42；降级单行档用 [blockTitleSmall]）
+  /// 记录块标题（二级 14sp；极矮单行档降为 12sp [blockTitleSmall]）
   static const blockTitle = TextStyle(
     fontSize: 14,
     fontWeight: FontWeight.w600,
@@ -202,51 +198,38 @@ class AppTextStyles {
     fontWeight: FontWeight.w600,
     height: 1.2,
   );
+
+  /// 记录块持续时长（三级 12sp w600，等宽数字）
   static const blockMetaBold = TextStyle(
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: FontWeight.w600,
-    height: 1.15,
+    height: 1.2,
+    fontFeatures: tabularFigures,
   );
+
+  /// 记录块起止时间（三级 12sp w400，等宽数字）
   static const blockMeta = TextStyle(
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: FontWeight.w400,
-    height: 1.15,
-  );
-
-  /// 周条（D45③）
-  static const weekLabel = TextStyle(fontSize: 9.5, height: 1.2);
-  static const weekDayNumber = TextStyle(
-    fontSize: 15,
-    fontWeight: FontWeight.w600,
     height: 1.2,
-  );
-  static const monthLabel = TextStyle(fontSize: 10, height: 1.2);
-
-  /// 底部导航（D45④）
-  static const navLabel = TextStyle(fontSize: 10.5, height: 1.2);
-  static const navLabelSelected = TextStyle(
-    fontSize: 10.5,
-    fontWeight: FontWeight.w600,
-    height: 1.2,
+    fontFeatures: tabularFigures,
   );
 
-  /// 药丸（D40）
-  static const pill = TextStyle(
-    fontSize: 12.5,
-    fontWeight: FontWeight.w600,
-    height: 1.2,
-  );
-  static const pillTarget = TextStyle(fontSize: 9, height: 1.2);
-
-  /// 时间轴刻度（10sp 等宽，§9.2）
+  /// 时间轴整点刻度（微标 11sp，同字体等宽数字）
   static const axisTick = TextStyle(
-    fontSize: 10,
-    height: 1.2,
-    fontFamily: 'monospace',
+    fontSize: 11,
     fontWeight: FontWeight.w500,
+    height: 1.2,
+    fontFeatures: tabularFigures,
   );
 
-  static TextStyle get densityBar => const TextStyle(height: 1);
+  /// 当前时间红色胶囊（微标 11sp w600，等宽数字）
+  static const axisCapsule = TextStyle(
+    fontSize: 11,
+    fontWeight: FontWeight.w600,
+    height: 1.0,
+    fontFeatures: tabularFigures,
+  );
 }
 
 class AppTheme {
@@ -257,10 +240,25 @@ class AppTheme {
     scheme: const ColorScheme.light(
       primary: AppColors.primary,
       onPrimary: AppColors.onPrimary,
+      primaryContainer: Color(0xFFDCEBFA),
+      onPrimaryContainer: Color(0xFF144374),
       secondary: AppColors.secondary,
+      onSecondary: AppColors.textPrimary,
+      secondaryContainer: Color(0xFFDCEBFA),
+      onSecondaryContainer: Color(0xFF144374),
       error: AppColors.danger,
+      onError: AppColors.onPrimary,
+      errorContainer: Color(0xFFFDECEC),
+      onErrorContainer: Color(0xFF9E1F1F),
       surface: AppColors.surface,
       onSurface: AppColors.textPrimary,
+      onSurfaceVariant: AppColors.textSecondary,
+      surfaceContainerLowest: Color(0xFFFFFFFF),
+      surfaceContainerLow: Color(0xFFF7F8FA),
+      surfaceContainer: Color(0xFFF1F4F8),
+      surfaceContainerHigh: Color(0xFFE9EEF4),
+      outline: AppColors.textSecondary,
+      outlineVariant: Color(0xFFE2E6EC),
     ),
     scaffold: AppColors.background,
   );
@@ -270,10 +268,25 @@ class AppTheme {
     scheme: const ColorScheme.dark(
       primary: AppColors.primaryDarkTheme,
       onPrimary: AppColors.onPrimary,
+      primaryContainer: Color(0xFF1D3B5E),
+      onPrimaryContainer: Color(0xFFCDE4FF),
       secondary: AppColors.secondaryDarkTheme,
+      onSecondary: AppColors.textPrimary,
+      secondaryContainer: Color(0xFF1D3B5E),
+      onSecondaryContainer: Color(0xFFCDE4FF),
       error: AppColors.dangerDarkTheme,
-      surface: AppColors.surfaceDarkTheme,
+      onError: AppColors.onPrimary,
+      errorContainer: Color(0xFF5C1F22),
+      onErrorContainer: Color(0xFFFFDAD6),
+      surface: Color(0xFF181A1E),
       onSurface: AppColors.textPrimaryDarkTheme,
+      onSurfaceVariant: AppColors.textSecondaryDarkTheme,
+      surfaceContainerLowest: Color(0xFF121212),
+      surfaceContainerLow: Color(0xFF1A1C20),
+      surfaceContainer: Color(0xFF202328),
+      surfaceContainerHigh: Color(0xFF272B32),
+      outline: AppColors.textSecondaryDarkTheme,
+      outlineVariant: Color(0xFF2C3038),
     ),
     scaffold: AppColors.backgroundDarkTheme,
   );
@@ -307,6 +320,45 @@ class AppTheme {
         isDark ? DragShadowTheme.dark : DragShadowTheme.light,
         isDark ? TimelineTokens.dark : TimelineTokens.light,
       ],
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: <TargetPlatform, PageTransitionsBuilder>{
+          TargetPlatform.android: AppPageTransitionsBuilder(),
+          TargetPlatform.iOS: AppPageTransitionsBuilder(),
+          TargetPlatform.windows: AppPageTransitionsBuilder(),
+          TargetPlatform.linux: AppPageTransitionsBuilder(),
+          TargetPlatform.macOS: AppPageTransitionsBuilder(),
+        },
+      ),
+      appBarTheme: AppBarTheme(
+        backgroundColor: scaffold,
+        foregroundColor: scheme.onSurface,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        centerTitle: false,
+      ),
+      dividerTheme: DividerThemeData(
+        color: scheme.outlineVariant,
+        thickness: 1,
+        space: AppConstants.xl,
+      ),
+      navigationBarTheme: NavigationBarThemeData(
+        backgroundColor: isDark
+            ? scheme.surfaceContainer
+            : scheme.surfaceContainerLowest,
+        elevation: 0,
+      ),
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: scheme.surfaceContainerLow,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        ),
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: scheme.surfaceContainerHigh,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+        ),
+      ),
       inputDecorationTheme: InputDecorationTheme(
         // §9.3：surface 95% 底、圆角 8、无边框、isDense；光标默认取 colorScheme.primary
         filled: true,
@@ -322,7 +374,7 @@ class AppTheme {
         enabledBorder: InputBorder.none,
         focusedBorder: InputBorder.none,
         isDense: true,
-        helperStyle: const TextStyle(fontSize: 11),
+        helperStyle: const TextStyle(fontSize: 12),
       ),
       snackBarTheme: base.snackBarTheme.copyWith(
         behavior: SnackBarBehavior.floating,

@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:calendar_view/calendar_view.dart' as cv;
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/constants/app_constants.dart';
@@ -9,8 +11,10 @@ import '../../../core/painters/timeline_painters.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/fragment_utils.dart';
 import '../../../core/utils/time_utils.dart';
+import '../../../core/widgets/app_ui_kit.dart';
 import '../../../core/widgets/ui_scale.dart';
 import '../../../data/models/event_model.dart';
+import '../../../providers/drag_provider.dart';
 import '../../../providers/events_provider.dart';
 import '../../../providers/inline_input_provider.dart';
 import 'event_layer.dart';
@@ -35,7 +39,10 @@ class CalendarBody extends ConsumerStatefulWidget {
     this.onSlotSelection,
     this.onDayChange,
     this.keepScrollOnDayChange = false,
-    this.onEditEvent,
+    this.selectedEvent,
+    this.onTapEvent,
+    this.onResizeEventStart,
+    this.onClearSelection,
   });
 
   final cv.EventController<Event> controller;
@@ -53,7 +60,11 @@ class CalendarBody extends ConsumerStatefulWidget {
   final ValueChanged<SlotSelection?>? onSlotSelection;
   final ValueChanged<DateTime>? onDayChange;
   final bool keepScrollOnDayChange;
-  final ValueChanged<Event>? onEditEvent;
+  final Event? selectedEvent;
+  final ValueChanged<Event>? onTapEvent;
+  final void Function(Event event, DragMode mode, Offset globalPosition)?
+  onResizeEventStart;
+  final VoidCallback? onClearSelection;
 
   @override
   ConsumerState<CalendarBody> createState() => CalendarBodyState();
@@ -105,6 +116,38 @@ class CalendarBodyState extends ConsumerState<CalendarBody> {
               widget.startHour * 60
         : 0;
     return (minutes * _heightPerMinute).clamp(0.0, dayOffset);
+  }
+
+  bool get canScrollUp {
+    final p = _positions[widget.day];
+    return p != null && p.hasContentDimensions && p.pixels > p.minScrollExtent + 0.5;
+  }
+
+  bool get canScrollDown {
+    final p = _positions[widget.day];
+    return p != null && p.hasContentDimensions && p.pixels < p.maxScrollExtent - 0.5;
+  }
+
+  /// 在拖拽锁滚动期间按像素增量程序化滚动时间轴，并返回实际滚动位移。
+  double scrollBy(double delta) {
+    final position = _positions[widget.day];
+    if (position == null || !position.hasContentDimensions) return 0.0;
+    final before = position.pixels;
+    final target = (before + delta)
+        .clamp(position.minScrollExtent, position.maxScrollExtent)
+        .toDouble();
+    if ((target - before).abs() < 0.001) return 0.0;
+    position.jumpTo(target);
+    _recordScroll(widget.day, position);
+    return position.pixels - before;
+  }
+
+  /// 返回时间轴视口在子树 dp 坐标系下的屏幕矩形。
+  Rect? viewportRect() {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return null;
+    return UiScale.screenToLocal(context, box.localToGlobal(Offset.zero)) &
+        box.size;
   }
 
   void jumpToOffset(double offset) {
@@ -204,8 +247,12 @@ class CalendarBodyState extends ConsumerState<CalendarBody> {
     widget.onDayChange?.call(day);
   }
 
-  void _openSelection(SlotSelection selection) {
+  void _openSelection(SlotSelection selection, {bool fromLongPress = false}) {
     if (_pinchDistance != null || !widget.scrollEnabled) return;
+    if (widget.selectedEvent != null) {
+      widget.onClearSelection?.call();
+      if (!fromLongPress) return;
+    }
     if (ref.read(inlineInputProvider) != null) {
       widget.onSlotSelection?.call(null);
     }
@@ -270,7 +317,7 @@ class CalendarBodyState extends ConsumerState<CalendarBody> {
       height,
       width,
       _heightPerMinute,
-      onTap: () => widget.onEditEvent?.call(event),
+      onTap: () => widget.onTapEvent?.call(event),
     );
     return owner == null ? block : FragmentFadeIn(child: block);
   }
@@ -476,6 +523,25 @@ class CalendarBodyState extends ConsumerState<CalendarBody> {
                       selection: selection,
                       selectionSerial: _selectionSerial,
                       onUpdate: _updateSelection,
+                      onScrollBy: scrollBy,
+                      viewportRect: viewportRect,
+                      canScrollUp: () => canScrollUp,
+                      canScrollDown: () => canScrollDown,
+                    ),
+                  if (widget.selectedEvent != null && enabled)
+                    _SelectedEventOverlay(
+                      event: widget.selectedEvent!,
+                      day: widget.day,
+                      events: widget.events,
+                      expandedBands: ref.watch(
+                        expandedBandsProvider(widget.day),
+                      ),
+                      width: constraints.maxWidth.floorToDouble(),
+                      dayHeight: dayOffset,
+                      offset: _paintOffset,
+                      heightPerMinute: _heightPerMinute,
+                      startHour: widget.startHour,
+                      onResizeStart: widget.onResizeEventStart,
                     ),
                 ],
               ),
@@ -513,7 +579,7 @@ class _CalendarDaySurface extends StatefulWidget {
   final int startHour;
   final int endHour;
   final bool enabled;
-  final ValueChanged<SlotSelection> onOpen;
+  final void Function(SlotSelection, {bool fromLongPress}) onOpen;
   final ValueChanged<SlotSelection> onUpdate;
   final void Function(DateTime, ScrollPosition) onAttach;
   final void Function(DateTime, ScrollPosition) onDetach;
@@ -595,7 +661,7 @@ class _CalendarDaySurfaceState extends State<_CalendarDaySurface> {
   void _startMove(Offset global) {
     _dragY = _localY(global);
     _dragSelection = _slot(_dragY);
-    widget.onOpen(_dragSelection!);
+    widget.onOpen(_dragSelection!, fromLongPress: true);
   }
 
   void _move(Offset global) {
@@ -673,6 +739,10 @@ class _SelectionOverlay extends StatefulWidget {
     required this.selection,
     required this.selectionSerial,
     required this.onUpdate,
+    required this.onScrollBy,
+    required this.viewportRect,
+    required this.canScrollUp,
+    required this.canScrollDown,
   });
 
   final DateTime day;
@@ -685,47 +755,150 @@ class _SelectionOverlay extends StatefulWidget {
   final SlotSelection selection;
   final int selectionSerial;
   final ValueChanged<SlotSelection> onUpdate;
+  final double Function(double delta) onScrollBy;
+  final Rect? Function() viewportRect;
+  final bool Function() canScrollUp;
+  final bool Function() canScrollDown;
 
   @override
   State<_SelectionOverlay> createState() => _SelectionOverlayState();
 }
 
-class _SelectionOverlayState extends State<_SelectionOverlay> {
+class _SelectionOverlayState extends State<_SelectionOverlay>
+    with SingleTickerProviderStateMixin {
+  final FocusNode _titleFocusNode = FocusNode();
+  late final Ticker _autoScrollTicker = createTicker(_onAutoScrollTick);
   SlotSelection? _dragSelection;
   double _dragY = 0;
+  double _lastPointerY = 0;
+  double _scrollDelta = 0;
+  bool? _activeTopEdge;
+  Duration _lastAutoScrollElapsed = Duration.zero;
+  double _autoScrollVelocity = 0;
+
+  @override
+  void dispose() {
+    _stopAutoScroll();
+    _autoScrollTicker.dispose();
+    if (_titleFocusNode.hasFocus) _titleFocusNode.unfocus();
+    _titleFocusNode.dispose();
+    super.dispose();
+  }
 
   double _localY(Offset global) => UiScale.screenToLocal(context, global).dy;
 
   int _snap(double minutes) =>
       (minutes / widget.snapMinutes).round() * widget.snapMinutes;
 
-  void _startMove(Offset global) {
+  void _startMove(Offset global, {bool? topEdge}) {
+    _stopAutoScroll();
     _dragY = _localY(global);
+    _lastPointerY = _dragY;
+    _scrollDelta = 0;
+    _activeTopEdge = topEdge;
     _dragSelection = widget.selection;
   }
 
+  void _endMove() {
+    _stopAutoScroll();
+    _dragSelection = null;
+    _scrollDelta = 0;
+    _activeTopEdge = null;
+  }
+
+  void _stopAutoScroll() {
+    if (_autoScrollTicker.isActive) {
+      _autoScrollTicker.stop();
+    }
+    _lastAutoScrollElapsed = Duration.zero;
+    _autoScrollVelocity = 0;
+  }
+
+  void _updateAutoScroll(double pointerY) {
+    final viewport = widget.viewportRect();
+    if (viewport == null || _dragSelection == null) {
+      _stopAutoScroll();
+      return;
+    }
+    final target = computeEdgeAutoScroll(
+      pointerY: pointerY,
+      viewport: viewport,
+      canScrollUp: widget.canScrollUp(),
+      canScrollDown: widget.canScrollDown(),
+    );
+    if (target == null) {
+      _stopAutoScroll();
+      return;
+    }
+    _autoScrollVelocity = target.velocity;
+    if (!_autoScrollTicker.isActive) {
+      _lastAutoScrollElapsed = Duration.zero;
+      _autoScrollTicker.start();
+    }
+  }
+
+  void _onAutoScrollTick(Duration elapsed) {
+    final dt = _lastAutoScrollElapsed == Duration.zero
+        ? 1 / 60
+        : ((elapsed - _lastAutoScrollElapsed).inMicroseconds / 1000000.0)
+              .clamp(0.0, 0.05)
+              .toDouble();
+    _lastAutoScrollElapsed = elapsed;
+    if (_dragSelection == null || _autoScrollVelocity == 0) {
+      _stopAutoScroll();
+      return;
+    }
+    final actualDelta = widget.onScrollBy(_autoScrollVelocity * dt);
+    if (actualDelta.abs() < 0.001) {
+      _stopAutoScroll();
+      return;
+    }
+    _scrollDelta += actualDelta;
+    _recomputeMove();
+  }
+
   void _move(Offset global, {bool? topEdge}) {
+    _lastPointerY = _localY(global);
+    _activeTopEdge = topEdge;
+    _recomputeMove();
+    _updateAutoScroll(_lastPointerY);
+  }
+
+  void _recomputeMove() {
     final original = _dragSelection;
     if (original == null) return;
-    final delta = _snap((_localY(global) - _dragY) / widget.heightPerMinute);
+    final topEdge = _activeTopEdge;
+    final delta = _snap(
+      ((_lastPointerY - _dragY) + _scrollDelta) / widget.heightPerMinute,
+    );
     final startMinute = original.startDateTime.difference(widget.day).inMinutes;
     final endMinute = startMinute + original.durationInMinutes;
+    final minSpan = math.min(
+      widget.snapMinutes,
+      math.max(AppConstants.minEventMinutes, original.durationInMinutes),
+    );
+    final maxTopStart = math.max(0, endMinute - minSpan);
     final start = topEdge == false
         ? startMinute
-        : (startMinute + delta).clamp(
-            0,
-            topEdge == true
-                ? endMinute - widget.snapMinutes
-                : AppConstants.minutesPerDay - widget.snapMinutes,
-          );
+        : (startMinute + delta)
+              .clamp(
+                0,
+                topEdge == true
+                    ? maxTopStart
+                    : math.max(0, AppConstants.minutesPerDay - widget.snapMinutes),
+              )
+              .toInt();
+    final minEnd = start + minSpan;
     final end = topEdge == null
         ? start + original.durationInMinutes
         : topEdge
         ? endMinute
-        : (endMinute + delta).clamp(
-            start + widget.snapMinutes,
-            AppConstants.minutesPerDay * 2,
-          );
+        : (endMinute + delta)
+              .clamp(
+                minEnd,
+                math.max(minEnd, AppConstants.minutesPerDay * 2),
+              )
+              .toInt();
     widget.onUpdate(
       SlotSelection(
         startDateTime: widget.day.add(Duration(minutes: start)),
@@ -734,89 +907,241 @@ class _SelectionOverlayState extends State<_SelectionOverlay> {
     );
   }
 
-  Widget _resizeHandle(bool top) => Positioned(
-    left: 0,
-    right: 0,
-    top: top ? 0 : null,
-    bottom: top ? null : 0,
-    height: UiScale.minTouchTargetOf(context),
-    child: GestureDetector(
-      key: Key(top ? 'inlineResizeTop' : 'inlineResizeBottom'),
-      behavior: HitTestBehavior.opaque,
-      onVerticalDragStart: (details) => _startMove(details.globalPosition),
-      onVerticalDragUpdate: (details) =>
-          _move(details.globalPosition, topEdge: top),
-      child: const ColoredBox(color: Color(0x01000000)),
-    ),
-  );
-
   @override
   Widget build(BuildContext context) {
-    final target = UiScale.minTouchTargetOf(context);
     final selection = widget.selection;
     final selectionHeight =
         selection.durationInMinutes * widget.heightPerMinute;
-    final inlineEditable = selectionHeight >= target;
-    final hasHandles =
-        selectionHeight >= target * 3 &&
-        widget.width - AppConstants.timeAxisWidth >= target * 2;
+    // 极矮 5–10min 输入态视觉保 28dp 以便读取光标；输入点击区严格贴合自身可视边界，不侵占相邻空白槽。
+    final visualHeight = math.max(selectionHeight, 28.0);
+    final trackWidth = math.max(
+      1.0,
+      widget.width - AppConstants.timeAxisWidth - AppConstants.blockGap,
+    );
+    final handleWidth = math.min(
+      math.max(trackWidth, 44.0),
+      AppConstants.resizeHandleHitWidth,
+    );
+    final handleLeft =
+        (AppConstants.timeAxisWidth + (trackWidth - handleWidth) / 2)
+            .clamp(
+              AppConstants.timeAxisWidth,
+              math.max(AppConstants.timeAxisWidth, widget.width - handleWidth),
+            )
+            .toDouble();
+    final inward = math.min(
+      AppConstants.resizeHandleMaxInward,
+      visualHeight / 4,
+    );
+    final outward = AppConstants.resizeHandleOutward;
+    final handleHeight = outward + inward;
     final startTop =
         (selection.startDateTime.difference(widget.day).inMinutes -
             widget.startHour * 60) *
         widget.heightPerMinute;
+    final accent = Theme.of(context).colorScheme.primary;
+
+    Widget resizeHandle(bool top, double viewEdge) => Positioned(
+      left: handleLeft,
+      top: top ? viewEdge - outward : viewEdge - inward,
+      width: handleWidth,
+      height: handleHeight,
+      child: Semantics(
+        container: true,
+        label: top ? '拖动调整开始时间' : '拖动调整结束时间',
+        child: Listener(
+          key: Key(top ? 'inlineResizeTop' : 'inlineResizeBottom'),
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (PointerDownEvent down) =>
+              _startMove(down.position, topEdge: top),
+          onPointerMove: (PointerMoveEvent move) =>
+              _move(move.position, topEdge: top),
+          onPointerUp: (_) => _endMove(),
+          onPointerCancel: (_) => _endMove(),
+          child: AppResizeHandleBar(
+            color: accent,
+            isTop: top,
+            edgeOffset: inward,
+          ),
+        ),
+      ),
+    );
 
     return AnimatedBuilder(
       animation: widget.offset,
-      builder: (context, child) => Stack(
-        clipBehavior: Clip.none,
-        children: <Widget>[
-          Positioned(
-            left: AppConstants.timeAxisWidth,
-            right: AppConstants.blockGap,
-            top: startTop - widget.offset.value,
-            height: selectionHeight,
-            child: child!,
-          ),
-        ],
-      ),
-      child: IgnorePointer(
-        ignoring: !widget.enabled,
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: <Widget>[
-            Positioned.fill(
-              top: hasHandles ? target : 0,
-              bottom: hasHandles ? target : 0,
-              right: hasHandles ? target : 0,
-              child: InlineInputCard(
-                key: ValueKey(widget.selectionSerial),
-                selection: selection,
-                inlineEditable: inlineEditable,
-              ),
-            ),
-            if (hasHandles)
-              Positioned(
-                right: 0,
-                top: target,
-                bottom: target,
-                width: target,
-                child: GestureDetector(
-                  key: const Key('inlineMoveGrip'),
-                  behavior: HitTestBehavior.opaque,
-                  onLongPressStart: (details) =>
-                      _startMove(details.globalPosition),
-                  onLongPressMoveUpdate: (details) =>
-                      _move(details.globalPosition),
-                  child: const Center(
-                    child: Icon(Icons.drag_indicator, size: 16),
-                  ),
-                ),
-              ),
-            if (hasHandles) _resizeHandle(true),
-            if (hasHandles) _resizeHandle(false),
-          ],
+      child: GestureDetector(
+        key: const Key('inlineTitleHitTarget'),
+        behavior: HitTestBehavior.translucent,
+        onTap: () => _titleFocusNode.requestFocus(),
+        onLongPressStart: (details) => _startMove(details.globalPosition),
+        onLongPressMoveUpdate: (details) => _move(details.globalPosition),
+        onLongPressEnd: (_) => _endMove(),
+        onLongPressCancel: _endMove,
+        child: InlineInputCard(
+          key: ValueKey(widget.selectionSerial),
+          selection: selection,
+          focusNode: _titleFocusNode,
         ),
       ),
+      builder: (context, titleChild) {
+        final viewTop = startTop - widget.offset.value;
+        final viewBottom = viewTop + visualHeight;
+        return IgnorePointer(
+          ignoring: !widget.enabled,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: <Widget>[
+              Positioned(
+                left: AppConstants.timeAxisWidth,
+                right: AppConstants.blockGap,
+                top: viewTop,
+                height: visualHeight,
+                child: titleChild!,
+              ),
+              resizeHandle(true, viewTop),
+              resizeHandle(false, viewBottom),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 选中已有事件前景层：贴合事件真实坐标绘制边框与顶部/底部拉伸条（替代块内三点与隐形热区），
+/// 内部点击与长按穿透到底层 [EventBlock] 以支持「再点编辑」与「长按整块拖动」。
+class _SelectedEventOverlay extends StatelessWidget {
+  const _SelectedEventOverlay({
+    required this.event,
+    required this.day,
+    required this.events,
+    required this.expandedBands,
+    required this.width,
+    required this.dayHeight,
+    required this.offset,
+    required this.heightPerMinute,
+    required this.startHour,
+    required this.onResizeStart,
+  });
+
+  final Event event;
+  final DateTime day;
+  final List<Event> events;
+  final Set<String> expandedBands;
+  final double width;
+  final double dayHeight;
+  final ValueNotifier<double> offset;
+  final double heightPerMinute;
+  final int startHour;
+  final void Function(Event event, DragMode mode, Offset globalPosition)?
+  onResizeStart;
+
+  @override
+  Widget build(BuildContext context) {
+    final eventsWidth = width - AppConstants.timeAxisWidth;
+    if (eventsWidth <= 0) return const SizedBox.shrink();
+    final arranged = const DayOverlapArranger().arrange(
+      events: toLibEvents(layoutDay(events, expanded: expandedBands).events),
+      height: dayHeight,
+      width: eventsWidth,
+      heightPerMinute: heightPerMinute,
+      startHour: startHour,
+      calendarViewDate: day,
+    );
+    LibOrganizedEvent? item;
+    for (final candidate in arranged) {
+      if (domainOf(candidate.events.single)?.id == event.id) {
+        item = candidate;
+        break;
+      }
+    }
+    if (item == null) return const SizedBox.shrink();
+
+    final blockLeft = AppConstants.timeAxisWidth + item.left;
+    final blockWidth = math.max(1.0, eventsWidth - item.left - item.right);
+    final contentTop = item.top;
+    final blockHeight =
+        (dayHeight - item.top - item.bottom - AppConstants.blockGap).clamp(
+          1.0,
+          double.infinity,
+        );
+    final radius = blockHeight >= AppConstants.blockRangeHeight
+        ? AppConstants.blockRadius
+        : blockHeight >= AppConstants.blockTitleOnlyHeight
+        ? AppConstants.blockRadiusTiny
+        : AppConstants.blockRadiusSliver;
+    final inward = math.min(AppConstants.resizeHandleMaxInward, blockHeight / 4);
+    final outward = AppConstants.resizeHandleOutward;
+    final handleHeight = outward + inward;
+    final handleWidth = math.min(
+      math.max(blockWidth, 44.0),
+      AppConstants.resizeHandleHitWidth,
+    );
+    final maxLeft = math.max(AppConstants.timeAxisWidth, width - handleWidth);
+    final handleLeft = (blockLeft + (blockWidth - handleWidth) / 2).clamp(
+      AppConstants.timeAxisWidth,
+      maxLeft,
+    );
+    final accent = Color(event.color);
+
+    Widget handle({required bool top, required double viewEdge}) {
+      final mode = top ? DragMode.resizingTop : DragMode.resizingBottom;
+      return Positioned(
+        left: handleLeft,
+        top: top ? viewEdge - outward : viewEdge - inward,
+        width: handleWidth,
+        height: handleHeight,
+        child: Semantics(
+          container: true,
+          label: top ? '拖动调整开始时间' : '拖动调整结束时间',
+          child: Listener(
+            key: Key(top ? 'blockResizeTop' : 'blockResizeBottom'),
+            behavior: HitTestBehavior.opaque,
+            onPointerDown: (PointerDownEvent down) =>
+                onResizeStart?.call(event, mode, down.position),
+            child: AppResizeHandleBar(
+              color: accent,
+              isTop: top,
+              edgeOffset: inward,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return AnimatedBuilder(
+      animation: offset,
+      child: ExcludeSemantics(
+        child: IgnorePointer(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(radius),
+              border: Border.all(
+                color: accent,
+                width: AppConstants.selectedBorderWidth,
+              ),
+            ),
+          ),
+        ),
+      ),
+      builder: (context, borderChild) {
+        final viewTop = contentTop - offset.value;
+        final viewBottom = viewTop + blockHeight;
+        return Stack(
+          clipBehavior: Clip.none,
+          children: <Widget>[
+            Positioned(
+              left: blockLeft,
+              top: viewTop,
+              width: blockWidth,
+              height: blockHeight,
+              child: borderChild!,
+            ),
+            handle(top: true, viewEdge: viewTop),
+            handle(top: false, viewEdge: viewBottom),
+          ],
+        );
+      },
     );
   }
 }

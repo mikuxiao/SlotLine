@@ -1,6 +1,9 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../../core/constants/app_constants.dart';
+import '../../../core/theme/app_motion.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/ui_scale.dart';
 import '../../../providers/drag_provider.dart';
@@ -87,6 +90,96 @@ class _Zone extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 时间轴上下边缘自动滚动热区提示层：只绘不拦截指针事件，仅在触发自动滚动方向时淡入显示。
+class EdgeScrollZones extends StatelessWidget {
+  const EdgeScrollZones({super.key, required this.state});
+
+  final DragState state;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!state.isDragging) return const SizedBox.shrink();
+    final scheme = Theme.of(context).colorScheme;
+    final duration = AppMotion.resolve(context, AppMotion.fast);
+
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final zoneHeight = math.min(
+              AppConstants.dragAutoScrollZone,
+              constraints.maxHeight * 0.15,
+            );
+            Widget buildBar({
+              required Key barKey,
+              required bool top,
+              required bool active,
+            }) {
+              final colors = <Color>[
+                scheme.primary.withValues(
+                  alpha: AppConstants.dragAutoScrollZoneAlpha,
+                ),
+                scheme.primary.withValues(alpha: 0),
+              ];
+              return Align(
+                alignment: top ? Alignment.topCenter : Alignment.bottomCenter,
+                child: AnimatedOpacity(
+                  key: barKey,
+                  opacity: active ? 1.0 : 0.0,
+                  duration: duration,
+                  curve: AppMotion.emphasized,
+                  child: Container(
+                    height: zoneHeight,
+                    width: double.infinity,
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: top
+                            ? Alignment.topCenter
+                            : Alignment.bottomCenter,
+                        end: top ? Alignment.bottomCenter : Alignment.topCenter,
+                        colors: colors,
+                      ),
+                    ),
+                    alignment: top
+                        ? Alignment.topCenter
+                        : Alignment.bottomCenter,
+                    padding: EdgeInsets.only(
+                      top: top ? AppConstants.xs : 0,
+                      bottom: top ? 0 : AppConstants.xs,
+                    ),
+                    child: Icon(
+                      top
+                          ? Icons.keyboard_arrow_up_rounded
+                          : Icons.keyboard_arrow_down_rounded,
+                      size: 20,
+                      color: scheme.primary,
+                    ),
+                  ),
+                ),
+              );
+            }
+
+            return Stack(
+              children: <Widget>[
+                buildBar(
+                  barKey: const Key('edgeScrollZoneTop'),
+                  top: true,
+                  active: state.edgeScrollSide == EdgeScrollSide.top,
+                ),
+                buildBar(
+                  barKey: const Key('edgeScrollZoneBottom'),
+                  top: false,
+                  active: state.edgeScrollSide == EdgeScrollSide.bottom,
+                ),
+              ],
+            );
+          },
+        ),
       ),
     );
   }

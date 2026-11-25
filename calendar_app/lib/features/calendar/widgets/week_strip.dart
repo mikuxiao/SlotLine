@@ -11,6 +11,18 @@ import '../../../core/widgets/ui_scale.dart';
 import '../../../providers/events_provider.dart';
 import '../../../providers/providers.dart';
 
+TextStyle? _monthLabelStyle(TextTheme textTheme) =>
+    textTheme.titleSmall?.copyWith(
+      fontWeight: FontWeight.w600,
+      fontFeatures: AppTextStyles.tabularFigures,
+    );
+
+TextStyle? _dayNumberStyle(TextTheme textTheme) =>
+    textTheme.titleMedium?.copyWith(
+      fontWeight: FontWeight.w600,
+      fontFeatures: AppTextStyles.tabularFigures,
+    );
+
 /// 七列周条（T51，D36/D45③；滑动换日＝D47，拖动中实时换日＝D56）：**居中格＝当前日**，
 /// 手指拖着走的每一格只要越过中心就立刻换日（下面的时间轴同步跟上），
 /// 松手再吸附到中心格；点任意日号也换日并把那一格滑到中心。
@@ -23,7 +35,7 @@ class WeekStrip extends ConsumerStatefulWidget {
     _measureText(
           context,
           '12月',
-          Theme.of(context).textTheme.labelMedium,
+          _monthLabelStyle(Theme.of(context).textTheme),
         ).height +
         AppConstants.weekCellVPadding * 2,
   );
@@ -178,9 +190,9 @@ class _WeekStripState extends ConsumerState<WeekStrip> {
                 child: Text(
                   '${selected.month}月',
                   textAlign: TextAlign.center,
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: context.timelineTokens.axisLabel,
-                  ),
+                  style: _monthLabelStyle(
+                    theme.textTheme,
+                  )?.copyWith(color: theme.colorScheme.onSurface),
                 ),
               ),
             ),
@@ -288,7 +300,7 @@ class _WeekCellMetrics {
     final weekday = largest(TimeUtils.weekdayFullNames, textTheme.labelMedium);
     final number = largest(
       Iterable.generate(31, (i) => '${i + 1}'),
-      textTheme.titleSmall,
+      _dayNumberStyle(textTheme),
     );
     final minimum = UiScale.minTouchTargetOf(context);
     final numberWidth =
@@ -464,9 +476,9 @@ class WeekCell extends StatelessWidget {
                           Text(
                             '${date.day}',
                             textAlign: TextAlign.center,
-                            style: textTheme.titleSmall?.copyWith(
-                              color: textColor,
-                            ),
+                            style: _dayNumberStyle(
+                              textTheme,
+                            )?.copyWith(color: textColor),
                           ),
                           // 今天＝日号右侧 4dp danger 红点（D45③）；选中格底是主色，描边才压得住
                           if (isToday)
@@ -478,7 +490,7 @@ class WeekCell extends StatelessWidget {
                                   _measureText(
                                         context,
                                         '${date.day}',
-                                        textTheme.titleSmall,
+                                        _dayNumberStyle(textTheme),
                                       ).width /
                                       2 +
                                   AppConstants.weekCellPadding +

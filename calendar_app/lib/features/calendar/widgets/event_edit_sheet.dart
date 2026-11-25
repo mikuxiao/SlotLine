@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/constants/app_constants.dart';
+import '../../../core/widgets/app_ui_kit.dart';
 import '../../../core/widgets/ui_scale.dart';
 import '../../../data/models/event_model.dart';
 import '../../../providers/providers.dart';
@@ -228,14 +229,14 @@ class _EventEditSheetState extends ConsumerState<EventEditSheet> {
         name: 'eventEdit${name}Date',
         label: '$prefix日期',
         value: '${value.year}-${_two(value.month)}-${_two(value.day)}',
-        icon: Icons.calendar_today_outlined,
+        icon: Icons.calendar_today_rounded,
         onTap: () => _pickDate(isStart),
       );
       final time = picker(
         name: 'eventEdit${name}Time',
         label: '$prefix时间',
         value: '${_two(value.hour)}:${_two(value.minute)}',
-        icon: Icons.schedule,
+        icon: Icons.schedule_rounded,
         onTap: () => _pickTime(isStart),
       );
       return LayoutBuilder(
@@ -265,8 +266,11 @@ class _EventEditSheetState extends ConsumerState<EventEditSheet> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text('编辑记录', style: text.titleLarge),
-                const SizedBox(height: 16),
+                AppSheetHeader(
+                  title: '编辑记录',
+                  onClose: _saving ? null : () => Navigator.of(context).pop(),
+                ),
+                const SizedBox(height: 12),
                 TextField(
                   key: const Key('eventEditTitle'),
                   controller: _title,
@@ -277,9 +281,15 @@ class _EventEditSheetState extends ConsumerState<EventEditSheet> {
                     labelText: '标题',
                     labelStyle: text.bodyLarge,
                     isDense: false,
-                    border: const OutlineInputBorder(),
-                    enabledBorder: const OutlineInputBorder(),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(AppRadius.input),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(AppRadius.input),
+                      borderSide: BorderSide(color: theme.colorScheme.outline),
+                    ),
                     focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(AppRadius.input),
                       borderSide: BorderSide(
                         color: theme.colorScheme.primary,
                         width: 2,
@@ -290,8 +300,17 @@ class _EventEditSheetState extends ConsumerState<EventEditSheet> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                endpoint(true),
-                endpoint(false),
+                AppSurfaceCard(
+                  color: theme.colorScheme.surfaceContainerLowest,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      endpoint(true),
+                      const Divider(height: 1),
+                      endpoint(false),
+                    ],
+                  ),
+                ),
                 if (_error != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
