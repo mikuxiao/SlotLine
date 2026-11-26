@@ -126,10 +126,9 @@ class EventBlock extends ConsumerWidget {
   Widget _visual(BuildContext context) {
     final base = Color(event.color);
     final dark = context.isDark;
-    // <17dp＝色条：备案5 的 .ev.sliver 用 box-shadow:none 把左条与环一起关掉
+    // <17dp＝色条：不画左条与外环
     final isSliver = height < AppConstants.blockTitleOnlyHeight;
     final fill = EventBlockStyle.fill(base, dark: dark, sliver: isSliver);
-    final ring = isSliver ? null : EventBlockStyle.ring(base, dark: dark);
     final radius = BorderRadius.circular(_radiusFor(height));
 
     return Container(
@@ -138,11 +137,6 @@ class EventBlock extends ConsumerWidget {
       decoration: BoxDecoration(
         color: fill,
         borderRadius: radius,
-        // 亮色 1px 同色 34% 环＝0 blur + 1px spread；暗色不画环（D42）
-        boxShadow: <BoxShadow>[
-          if (ring != null)
-            BoxShadow(color: ring, spreadRadius: AppConstants.blockRingWidth),
-        ],
       ),
       clipBehavior: Clip.antiAlias,
       child: isSliver
@@ -151,9 +145,13 @@ class EventBlock extends ConsumerWidget {
               color: EventBlockStyle.stripe(base, dark: dark),
               radius: radius,
               child: Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: AppConstants.blockPaddingHorizontal,
-                  vertical: _verticalPaddingFor(height),
+                padding: EdgeInsets.fromLTRB(
+                  AppConstants.blockPaddingHorizontal +
+                      AppConstants.blockStripeWidth -
+                      1,
+                  _verticalPaddingFor(height),
+                  AppConstants.blockPaddingHorizontal,
+                  _verticalPaddingFor(height),
                 ),
                 child: _content(context, base, dark),
               ),
@@ -285,18 +283,25 @@ class EventBlockStyle {
     return AppColors.lightFillFor(base);
   }
 
-  static Color? ring(Color base, {required bool dark}) =>
-      dark ? null : AppColors.lightRingFor(base);
+  static Color? ring(Color base, {required bool dark}) => null;
 
   static Color selectedBorder(Color base, {required bool dark}) =>
       AppColors.selectedBorderFor(base, dark: dark);
 
-  static Color stripe(Color base, {required bool dark}) => dark
-      ? Colors.white.withValues(alpha: AppConstants.blockDarkStripeAlpha)
-      : base;
+  static Color stripe(Color base, {required bool dark}) {
+    if (dark) {
+      return Colors.white.withValues(alpha: AppConstants.blockDarkStripeAlpha);
+    }
+    return base.toARGB32() == 0xFF4A90D9 ? AppColors.primary : base;
+  }
 
-  static Color titleColor(Color base, {required bool dark}) =>
-      dark ? AppColors.onPrimary : AppColors.textPrimary;
+  static Color titleColor(Color base, {required bool dark}) {
+    if (dark) return AppColors.onPrimary;
+    final argb = base.toARGB32();
+    return (argb == 0xFF4A90D9 || argb == 0xFF1A73E8)
+        ? AppColors.timelineBlueTitle
+        : AppColors.textPrimary;
+  }
 
   static Color metaColor(Color base, {required bool dark}) =>
       dark ? AppColors.onPrimary : AppColors.eventTimeText;

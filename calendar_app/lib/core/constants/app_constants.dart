@@ -95,6 +95,15 @@ class AppConstants {
   static const blockPaddingVerticalTiny = 1.0; // 单行档上下各 1dp
   static const blockTextGap = 6.0; // 标题与时长同行间距
   static const blockGap = 2.0;
+  static const blockHorizontalGap = 4.0; // 时间轴并排日程块间隙 4dp
+
+  // Material 3 列表卡片与 8dp 网格规范
+  static const cardRadius = 12.0; // 常规列表大卡片圆角 12dp
+  static const cardMinHeight = 56.0; // 常规大卡片最小高度 56dp
+  static const cardGap = 8.0; // 卡片间垂直间距 8dp
+  static const groupGap = 16.0; // 分组间距 16dp
+  static const checkCircleSize = 20.0; // 勾选圆圈直径 20dp（20~22dp 规范区间）
+  static const hairlineDivider = 0.5; // 顶栏/底栏极细分割线 0.5dp
 
   // 选中态与顶/底拉伸手柄条（替代块中三点与隐形热区）
   static const resizeBarWidth = 32.0;

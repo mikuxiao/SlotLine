@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/constants/app_constants.dart';
+import '../../../core/constants/colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/fragment_utils.dart';
 import '../../../core/utils/time_utils.dart';
@@ -389,10 +390,16 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
                                     .setVisible(true),
                               ),
                             ),
-                          ActiveDeckFilterBar(
-                            viewMode: viewMode,
-                            day: day,
-                            onOpenDeck: _deckController.open,
+                          ColoredBox(
+                            color: (!context.isDark &&
+                                    viewMode == TimelineViewMode.period)
+                                ? AppColors.listCanvas
+                                : Colors.transparent,
+                            child: ActiveDeckFilterBar(
+                              viewMode: viewMode,
+                              day: day,
+                              onOpenDeck: _deckController.open,
+                            ),
                           ),
                         ],
                         Expanded(
@@ -740,10 +747,11 @@ class _CompactDateBar extends StatelessWidget {
     final rowHeight = WeekStrip.monthRowHeightOf(context);
     final theme = Theme.of(context);
     final tokens = context.timelineTokens;
+    final dark = context.isDark;
 
     return ColoredBox(
       key: const Key('compactDateBar'),
-      color: theme.scaffoldBackgroundColor,
+      color: dark ? theme.scaffoldBackgroundColor : AppColors.cardSurface,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
@@ -759,8 +767,11 @@ class _CompactDateBar extends StatelessWidget {
                       '${day.month}月${day.day}日 ${TimeUtils.weekdayFull(day)}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w600,
+                      style: AppTextStyles.topBarTitle.copyWith(
+                        fontSize: 18,
+                        color: dark
+                            ? theme.colorScheme.onSurface
+                            : AppColors.titleDark,
                         fontFeatures: AppTextStyles.tabularFigures,
                       ),
                     ),
@@ -782,7 +793,12 @@ class _CompactDateBar extends StatelessWidget {
               ],
             ),
           ),
-          SizedBox(height: 1, child: ColoredBox(color: tokens.trackBorder)),
+          SizedBox(
+            height: dark ? 1 : AppConstants.hairlineDivider,
+            child: ColoredBox(
+              color: dark ? tokens.trackBorder : AppColors.divider,
+            ),
+          ),
         ],
       ),
     );

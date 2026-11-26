@@ -19,7 +19,6 @@ import '../../../providers/events_provider.dart';
 import '../../../providers/file_shelf_provider.dart';
 import '../../../providers/providers.dart';
 import '../../../providers/settings_provider.dart';
-import 'event_block.dart';
 import 'inline_input_card.dart';
 
 /// 底部导航右侧「文件栏」独立跨天视图（文件夹骨架 + 待办执行项）：
@@ -34,7 +33,7 @@ class FileShelfView extends ConsumerStatefulWidget {
 }
 
 class _FileShelfViewState extends ConsumerState<FileShelfView> {
-  static const double _cardRadius = AppConstants.blockRadius;
+  static const double _cardRadius = AppConstants.cardRadius;
 
   final _textController = TextEditingController();
   final _focusNode = FocusNode();
@@ -792,10 +791,13 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
     final directTodos = shelfState.directTodosOf(currentFolderId);
     final breadcrumbs = shelfState.breadcrumbPath(currentFolderId);
     final minTarget = UiScale.minTouchTargetOf(context);
-    final cardHeight = math.max(52.0, minTarget + 4.0);
+    final cardHeight = math.max(AppConstants.cardMinHeight, minTarget);
     final scheme = Theme.of(context).colorScheme;
     final tokens = context.timelineTokens;
     final dark = context.isDark;
+    final theme = Theme.of(context);
+    final headerBg = dark ? theme.scaffoldBackgroundColor : AppColors.cardSurface;
+    final canvasBg = dark ? theme.scaffoldBackgroundColor : AppColors.listCanvas;
 
     final String? nextActiveTodoId = directTodos
         .where((t) => !t.done)
@@ -811,142 +813,155 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
       },
       child: Column(
         children: <Widget>[
-          _buildTopBreadcrumbHeader(
-            context: context,
-            shelfState: shelfState,
-            currentFolder: activeFolder,
-            breadcrumbs: breadcrumbs,
-            minTarget: minTarget,
-            scheme: scheme,
-            tokens: tokens,
+          ColoredBox(
+            color: headerBg,
+            child: _buildTopBreadcrumbHeader(
+              context: context,
+              shelfState: shelfState,
+              currentFolder: activeFolder,
+              breadcrumbs: breadcrumbs,
+              minTarget: minTarget,
+              scheme: scheme,
+              tokens: tokens,
+              dark: dark,
+            ),
           ),
           Divider(
-            height: 1,
-            thickness: 1,
-            color: scheme.outlineVariant.withValues(alpha: 0.45),
+            height: dark ? 1 : AppConstants.hairlineDivider,
+            thickness: dark ? 1 : AppConstants.hairlineDivider,
+            color: dark
+                ? scheme.outlineVariant.withValues(alpha: 0.45)
+                : AppColors.divider,
           ),
           Expanded(
-            child: GestureDetector(
-              behavior: HitTestBehavior.translucent,
-              onTap: () {
-                if (_isEditing) unawaited(_commitEditor(continueFlow: false));
-              },
-              child: CustomScrollView(
-                key: const Key('fileShelfScroll'),
-                slivers: <Widget>[
-                  SliverPadding(
-                    padding: const EdgeInsets.only(top: AppConstants.sm),
-                    sliver: SliverList.list(
-                      children: <Widget>[
-                        if (_isBatchMode) ...<Widget>[
-                          Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: AppConstants.lg,
-                              vertical: 3,
-                            ),
-                            child: _buildBatchTopBar(
-                              directTodos: directTodos,
-                              minTarget: minTarget,
-                              scheme: scheme,
-                            ),
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: AppConstants.lg,
-                            ),
-                            child: ReorderableListView.builder(
-                              key: const Key('fileShelfBatchList'),
-                              shrinkWrap: true,
-                              physics: const NeverScrollableScrollPhysics(),
-                              buildDefaultDragHandles: false,
-                              itemCount: directTodos.length,
-                              onReorderItem: (oldIndex, newIndex) {
-                                ref
-                                    .read(fileShelfProvider.notifier)
-                                    .reorderTodos(
-                                      currentFolderId,
-                                      oldIndex,
-                                      newIndex,
-                                    );
-                              },
-                              itemBuilder: (context, index) {
-                                final todo = directTodos[index];
-                                return Padding(
-                                  key: ValueKey<String>(
-                                    'shelfBatchItem-${todo.id}',
-                                  ),
-                                  padding: const EdgeInsets.only(bottom: 6),
-                                  child: _buildBatchTodoRow(
-                                    todo: todo,
-                                    index: index,
-                                    selected: _selectedTodoIds.contains(todo.id),
-                                    cardHeight: cardHeight,
-                                    minTarget: minTarget,
-                                    scheme: scheme,
-                                    dark: dark,
-                                  ),
-                                );
-                              },
-                            ),
-                          ),
-                        ] else ...<Widget>[
-                          for (final folder in childFolders)
-                            _buildFolderCard(
-                              context: context,
-                              folder: folder,
-                              progress: shelfState.recursiveProgressOf(
-                                folder.id,
+            child: ColoredBox(
+              color: canvasBg,
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: () {
+                  if (_isEditing) unawaited(_commitEditor(continueFlow: false));
+                },
+                child: CustomScrollView(
+                  key: const Key('fileShelfScroll'),
+                  slivers: <Widget>[
+                    SliverPadding(
+                      padding: const EdgeInsets.only(top: AppConstants.md),
+                      sliver: SliverList.list(
+                        children: <Widget>[
+                          if (_isBatchMode) ...<Widget>[
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: AppConstants.lg,
+                                vertical: 4,
                               ),
+                              child: _buildBatchTopBar(
+                                directTodos: directTodos,
+                                minTarget: minTarget,
+                                scheme: scheme,
+                              ),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: AppConstants.lg,
+                              ),
+                              child: ReorderableListView.builder(
+                                key: const Key('fileShelfBatchList'),
+                                shrinkWrap: true,
+                                physics: const NeverScrollableScrollPhysics(),
+                                buildDefaultDragHandles: false,
+                                itemCount: directTodos.length,
+                                onReorderItem: (oldIndex, newIndex) {
+                                  ref
+                                      .read(fileShelfProvider.notifier)
+                                      .reorderTodos(
+                                        currentFolderId,
+                                        oldIndex,
+                                        newIndex,
+                                      );
+                                },
+                                itemBuilder: (context, index) {
+                                  final todo = directTodos[index];
+                                  return Padding(
+                                    key: ValueKey<String>(
+                                      'shelfBatchItem-${todo.id}',
+                                    ),
+                                    padding: const EdgeInsets.only(
+                                      bottom: AppConstants.cardGap,
+                                    ),
+                                    child: _buildBatchTodoRow(
+                                      todo: todo,
+                                      index: index,
+                                      selected: _selectedTodoIds.contains(
+                                        todo.id,
+                                      ),
+                                      cardHeight: cardHeight,
+                                      minTarget: minTarget,
+                                      scheme: scheme,
+                                      dark: dark,
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                          ] else ...<Widget>[
+                            for (final folder in childFolders)
+                              _buildFolderCard(
+                                context: context,
+                                folder: folder,
+                                progress: shelfState.recursiveProgressOf(
+                                  folder.id,
+                                ),
+                                cardHeight: cardHeight,
+                                scheme: scheme,
+                                tokens: tokens,
+                                dark: dark,
+                              ),
+                            if (childFolders.isNotEmpty && directTodos.isNotEmpty)
+                              const SizedBox(height: AppConstants.cardGap),
+                            for (final todo in directTodos)
+                              _buildTodoCard(
+                                context: context,
+                                todo: todo,
+                                isNextActive: todo.id == nextActiveTodoId,
+                                cardHeight: cardHeight,
+                                minTarget: minTarget,
+                                scheme: scheme,
+                                dark: dark,
+                              ),
+                            _buildQuickCreateRow(
+                              context: context,
                               cardHeight: cardHeight,
+                              minTarget: minTarget,
                               scheme: scheme,
                               tokens: tokens,
                               dark: dark,
                             ),
-                          if (childFolders.isNotEmpty && directTodos.isNotEmpty)
-                            const SizedBox(height: 6),
-                          for (final todo in directTodos)
-                            _buildTodoCard(
-                              context: context,
-                              todo: todo,
-                              isNextActive: todo.id == nextActiveTodoId,
-                              cardHeight: cardHeight,
-                              minTarget: minTarget,
-                              scheme: scheme,
-                              dark: dark,
-                            ),
-                          _buildQuickCreateRow(
-                            context: context,
-                            cardHeight: cardHeight,
-                            minTarget: minTarget,
-                            scheme: scheme,
-                            tokens: tokens,
-                            dark: dark,
-                          ),
+                          ],
                         ],
-                      ],
-                    ),
-                  ),
-                  if (!_isBatchMode)
-                    SliverFillRemaining(
-                      hasScrollBody: false,
-                      fillOverscroll: true,
-                      child: GestureDetector(
-                        key: const Key('fileShelfBlankHotzone'),
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () {
-                          if (_isEditing) {
-                            unawaited(_commitEditor(continueFlow: false));
-                          } else {
-                            unawaited(_startCreate(asFolder: false));
-                          }
-                        },
-                        child: const SizedBox(
-                          width: double.infinity,
-                          height: AppConstants.xl * 3,
-                        ),
                       ),
                     ),
-                ],
+                    if (!_isBatchMode)
+                      SliverFillRemaining(
+                        hasScrollBody: false,
+                        fillOverscroll: true,
+                        child: GestureDetector(
+                          key: const Key('fileShelfBlankHotzone'),
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () {
+                            if (_isEditing) {
+                              unawaited(_commitEditor(continueFlow: false));
+                            } else {
+                              unawaited(_startCreate(asFolder: false));
+                            }
+                          },
+                          child: const SizedBox(
+                            width: double.infinity,
+                            height: AppConstants.xl * 3,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -977,6 +992,7 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
     required double minTarget,
     required ColorScheme scheme,
     required TimelineTokens tokens,
+    required bool dark,
   }) {
     final textTheme = Theme.of(context).textTheme;
     final leftReserve = math.max(52.0, minTarget + 4);
@@ -986,7 +1002,7 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
     final allDone = progress.total > 0 && progress.done == progress.total;
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(leftReserve, 4, AppConstants.sm, 4),
+      padding: EdgeInsets.fromLTRB(leftReserve, 4, AppConstants.xs, 4),
       child: ConstrainedBox(
         constraints: BoxConstraints(minHeight: math.max(44.0, minTarget * 0.9)),
         child: Row(
@@ -998,8 +1014,8 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
                       key: const Key('fileShelfRootTitle'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
+                      style: AppTextStyles.topBarTitle.copyWith(
+                        color: dark ? scheme.onSurface : AppColors.titleDark,
                       ),
                     )
                   : SingleChildScrollView(
@@ -1050,10 +1066,12 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
                                   breadcrumbs[i].name,
                                   style: textTheme.bodyMedium?.copyWith(
                                     color: i == breadcrumbs.length - 1
-                                        ? scheme.onSurface
+                                        ? (dark
+                                              ? scheme.onSurface
+                                              : AppColors.titleDark)
                                         : scheme.primary,
                                     fontWeight: i == breadcrumbs.length - 1
-                                        ? FontWeight.w700
+                                        ? FontWeight.w600
                                         : FontWeight.w500,
                                   ),
                                 ),
@@ -1065,13 +1083,14 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
                     ),
             ),
             if (progress.total > 0) ...<Widget>[
-              const SizedBox(width: 6),
+              const SizedBox(width: 4),
               Text(
                 '${progress.done}/${progress.total}',
                 key: const Key('fileShelfHeaderProgress'),
-                style: AppTextStyles.axisTick.copyWith(
-                  color: allDone ? const Color(0xFF10B981) : tokens.axisLabel,
-                  fontWeight: FontWeight.w600,
+                style: AppTextStyles.metaText.copyWith(
+                  color: allDone
+                      ? const Color(0xFF10B981)
+                      : (dark ? tokens.axisLabel : AppColors.textSecondary),
                 ),
               ),
             ],
@@ -1085,7 +1104,7 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
               icon: Icon(
                 Icons.account_tree_outlined,
                 size: 20,
-                color: scheme.onSurfaceVariant,
+                color: dark ? scheme.onSurfaceVariant : AppColors.textSecondary,
               ),
             ),
           ],
@@ -1104,20 +1123,30 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
     required bool dark,
   }) {
     final completed = progress.total > 0 && progress.done == progress.total;
-    final accent = completed
+    final rawColor = Color(folder.colorArgb);
+    final isDefaultBlue =
+        folder.colorArgb == 0xFF4A90D9 || folder.colorArgb == 0xFF1A73E8;
+    final iconColor = completed
         ? const Color(0xFF10B981)
-        : Color(folder.colorArgb);
-    final cardFill = dark
-        ? scheme.surfaceContainerLow
-        : Color.lerp(Colors.white, Color(folder.colorArgb), 0.05)!;
-    final ratio = progress.total == 0
-        ? 0.0
-        : (progress.done / progress.total).clamp(0.0, 1.0);
+        : (isDefaultBlue && !dark ? AppColors.primary : rawColor);
+    final iconBg = completed
+        ? const Color(0xFF10B981).withValues(alpha: dark ? 0.22 : 0.12)
+        : (isDefaultBlue && !dark
+              ? AppColors.primaryContainer
+              : (dark
+                    ? rawColor.withValues(alpha: 0.22)
+                    : Color.lerp(Colors.white, rawColor, 0.14)!));
+    final cardFill = dark ? scheme.surfaceContainerLow : AppColors.cardSurface;
+    final counterColor = completed
+        ? const Color(0xFF10B981)
+        : (dark ? tokens.axisLabel : AppColors.textMuted);
 
     return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppConstants.lg,
-        vertical: 3,
+      padding: const EdgeInsets.fromLTRB(
+        AppConstants.lg,
+        0,
+        AppConstants.lg,
+        AppConstants.cardGap,
       ),
       child: Material(
         color: cardFill,
@@ -1132,121 +1161,98 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
             unawaited(HapticFeedback.mediumImpact());
             unawaited(_openFolderEditSheet(folder));
           },
-          child: Container(
+          child: ConstrainedBox(
             constraints: BoxConstraints(minHeight: cardHeight),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(_cardRadius),
-              border: Border.all(
-                color: completed
-                    ? const Color(0xFF10B981).withValues(alpha: 0.45)
-                    : scheme.outlineVariant.withValues(alpha: 0.72),
-                width: AppConstants.blockRingWidth,
-              ),
-            ),
-            child: Stack(
-              children: <Widget>[
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 10, 10),
-                  child: LayoutBuilder(
-                    builder: (context, constraints) {
-                      final compact = constraints.maxWidth < 140;
-                      final badgeSize = compact ? 24.0 : 32.0;
-                      final iconSize = compact ? 15.0 : 19.0;
-                      final gap = compact ? 6.0 : 10.0;
-                      return Row(
-                        children: <Widget>[
-                          Container(
-                            width: badgeSize,
-                            height: badgeSize,
-                            decoration: BoxDecoration(
-                              color: accent.withValues(
-                                alpha: dark ? 0.22 : 0.14,
-                              ),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Icon(
-                              completed
-                                  ? Icons.folder_copy_rounded
-                                  : Icons.folder_rounded,
-                              size: iconSize,
-                              color: accent,
-                            ),
-                          ),
-                          SizedBox(width: gap),
-                          Expanded(
-                            child: Text(
-                              folder.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: AppTextStyles.blockTitle.copyWith(
-                                fontWeight: FontWeight.w600,
-                                color: completed
-                                    ? scheme.onSurface.withValues(alpha: 0.72)
-                                    : scheme.onSurface,
-                                decoration: completed
-                                    ? TextDecoration.lineThrough
-                                    : null,
-                              ),
-                            ),
-                          ),
-                          SizedBox(width: compact ? 4.0 : 8.0),
-                          ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxWidth: math.max(
-                                24.0,
-                                constraints.maxWidth * 0.42,
-                              ),
-                            ),
-                            child: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              alignment: Alignment.centerRight,
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: <Widget>[
-                                  if (progress.total > 0) ...<Widget>[
-                                    Text(
-                                      '${progress.done}/${progress.total}',
-                                      key: ValueKey<String>(
-                                        'shelfFolderProgress-${folder.id}',
-                                      ),
-                                      style: AppTextStyles.axisTick.copyWith(
-                                        color: completed
-                                            ? const Color(0xFF10B981)
-                                            : tokens.axisLabel,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 4),
-                                  ],
-                                  Icon(
-                                    Icons.chevron_right_rounded,
-                                    size: 18,
-                                    color: tokens.axisLabel,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-                      );
-                    },
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final compact = constraints.maxWidth < 140;
+                final hPad = compact ? 8.0 : AppConstants.lg;
+                final badgeSize = compact ? 24.0 : 36.0;
+                final iconSize = compact ? 15.0 : 20.0;
+                final gap = compact ? 6.0 : 12.0;
+                return Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: hPad,
+                    vertical: 10,
                   ),
-                ),
-                if (progress.total > 0)
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 0,
-                    height: 2.5,
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: FractionallySizedBox(
-                        widthFactor: ratio,
-                        child: ColoredBox(color: accent),
+                  child: Row(
+                    children: <Widget>[
+                      Container(
+                        width: badgeSize,
+                        height: badgeSize,
+                        decoration: BoxDecoration(
+                          color: iconBg,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Icon(
+                          completed
+                              ? Icons.folder_copy_rounded
+                              : Icons.folder_rounded,
+                          size: iconSize,
+                          color: iconColor,
+                        ),
                       ),
-                    ),
+                      SizedBox(width: gap),
+                      Expanded(
+                        child: Text(
+                          folder.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTextStyles.folderTitle.copyWith(
+                            color: completed
+                                ? (dark
+                                      ? scheme.onSurface.withValues(alpha: 0.55)
+                                      : AppColors.textMuted)
+                                : (dark
+                                      ? scheme.onSurface
+                                      : AppColors.textPrimary),
+                            decoration: completed
+                                ? TextDecoration.lineThrough
+                                : null,
+                          ),
+                        ),
+                      ),
+                      SizedBox(width: compact ? 4.0 : 8.0),
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: math.max(
+                            24.0,
+                            constraints.maxWidth * 0.42,
+                          ),
+                        ),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerRight,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              if (progress.total > 0) ...<Widget>[
+                                Text(
+                                  '${progress.done}/${progress.total}',
+                                  key: ValueKey<String>(
+                                    'shelfFolderProgress-${folder.id}',
+                                  ),
+                                  style: AppTextStyles.metaText.copyWith(
+                                    color: counterColor,
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                              ],
+                              Icon(
+                                Icons.chevron_right_rounded,
+                                size: 18,
+                                color: dark
+                                    ? tokens.axisLabel
+                                    : AppColors.textMuted,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-              ],
+                );
+              },
             ),
           ),
         ),
@@ -1265,13 +1271,20 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
   }) {
     final base = Color(todo.colorArgb);
     final isEditingThis = _editingTodoId == todo.id;
+    const circleSize = AppConstants.checkCircleSize;
+    final btnInset = math.max(
+      0.0,
+      AppConstants.lg - (minTarget - circleSize) / 2,
+    );
+    final primaryAccent = dark ? scheme.primary : AppColors.primary;
 
     if (isEditingThis) {
-      final selectedRing = EventBlockStyle.selectedBorder(base, dark: dark);
       return Padding(
-        padding: const EdgeInsets.symmetric(
-          horizontal: AppConstants.lg,
-          vertical: 3,
+        padding: const EdgeInsets.fromLTRB(
+          AppConstants.lg,
+          0,
+          AppConstants.lg,
+          AppConstants.cardGap,
         ),
         child: KeyedSubtree(
           key: _activeEditorKey,
@@ -1280,26 +1293,36 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
               key: ValueKey<String>('shelfEditTodo-${todo.id}'),
               fieldKey: const Key('shelfTodoEditInput'),
               baseColor: base,
-              focusRingColor: selectedRing,
+              fillColor: dark
+                  ? scheme.surfaceContainerLow
+                  : AppColors.cardSurface,
+              focusRingColor: primaryAccent,
+              borderWidth: 1.5,
+              showStripe: false,
               controller: _textController,
               focusNode: _focusNode,
               hintText: '写下要做的事…',
               borderRadius: _cardRadius,
               expand: false,
               minHeight: cardHeight,
-              contentPadding: const EdgeInsets.fromLTRB(4, 0, 10, 0),
+              contentPadding: EdgeInsets.fromLTRB(
+                btnInset,
+                0,
+                AppConstants.lg,
+                0,
+              ),
               leading: SizedBox(
                 width: minTarget,
                 height: cardHeight,
                 child: Center(
                   child: Container(
-                    width: 19,
-                    height: 19,
+                    width: circleSize,
+                    height: circleSize,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
                       border: Border.all(
-                        color: selectedRing.withValues(alpha: 0.72),
-                        width: 1.6,
+                        color: primaryAccent,
+                        width: 1.8,
                       ),
                     ),
                   ),
@@ -1315,188 +1338,142 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
     final duration = AppMotion.resolve(context, AppMotion.fast);
     final locationText = todo.location?.trim() ?? '';
     final notesText = todo.notes?.trim() ?? '';
-
-    final Color fill;
-    final Color? ring;
-    final Color stripe;
-    final double stripeWidth;
-    final Color titleColor;
-    final Color metaColor;
-    final Color selectedAccent = EventBlockStyle.selectedBorder(
-      base,
-      dark: dark,
-    );
-
-    if (todo.done) {
-      fill = dark ? scheme.surfaceContainerLow : const Color(0xFFF1F5F9);
-      ring = dark
-          ? scheme.outlineVariant.withValues(alpha: 0.32)
-          : const Color(0xFFE2E8F0);
-      stripe = dark ? scheme.outlineVariant : const Color(0xFFCBD5E1);
-      stripeWidth = AppConstants.blockStripeWidth;
-      titleColor = dark
-          ? scheme.onSurfaceVariant.withValues(alpha: 0.55)
-          : const Color(0xFF94A3B8);
-      metaColor = titleColor;
-    } else {
-      fill = EventBlockStyle.fill(base, dark: dark);
-      ring = EventBlockStyle.ring(base, dark: dark);
-      stripe = EventBlockStyle.stripe(base, dark: dark);
-      stripeWidth = isNextActive ? 4.0 : AppConstants.blockStripeWidth;
-      titleColor = EventBlockStyle.titleColor(base, dark: dark);
-      metaColor = EventBlockStyle.metaColor(base, dark: dark);
-    }
+    final cardFill = dark ? scheme.surfaceContainerLow : AppColors.cardSurface;
+    final titleColor = todo.done
+        ? (dark
+              ? scheme.onSurfaceVariant.withValues(alpha: 0.55)
+              : AppColors.textMuted)
+        : (dark ? scheme.onSurface : AppColors.textPrimary);
+    final metaColor = todo.done
+        ? titleColor
+        : (dark ? scheme.onSurfaceVariant : AppColors.textSecondary);
+    final circleBorderColor = isNextActive
+        ? primaryAccent
+        : (dark ? scheme.onSurfaceVariant : AppColors.textMuted);
+    final doneCircleFill = isNextActive
+        ? primaryAccent
+        : (dark ? Colors.white.withValues(alpha: 0.28) : AppColors.textMuted);
 
     return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppConstants.lg,
-        vertical: 3,
+      padding: const EdgeInsets.fromLTRB(
+        AppConstants.lg,
+        0,
+        AppConstants.lg,
+        AppConstants.cardGap,
       ),
-      child: InkWell(
-        key: ValueKey<String>('shelfTodoTap-${todo.id}'),
+      child: Material(
+        color: cardFill,
         borderRadius: BorderRadius.circular(_cardRadius),
-        onTap: () => unawaited(_startEditTodo(todo)),
-        onDoubleTap: () => unawaited(_openTodoEditSheet(todo)),
-        onLongPress: () {
-          unawaited(HapticFeedback.mediumImpact());
-          if (_isEditing) {
-            unawaited(_commitEditor(continueFlow: false));
-          }
-          setState(() {
-            _isBatchMode = true;
-            _selectedTodoIds
-              ..clear()
-              ..add(todo.id);
-          });
-          _syncBlockingFlag(true);
-        },
-        child: Container(
-          key: ValueKey<String>('shelfTodoCard-${todo.id}'),
-          decoration: BoxDecoration(
-            color: fill,
-            borderRadius: BorderRadius.circular(_cardRadius),
-          ),
-          foregroundDecoration: ring != null
-              ? BoxDecoration(
-                  borderRadius: BorderRadius.circular(_cardRadius),
-                  border: Border.all(
-                    color: ring,
-                    width: AppConstants.blockRingWidth,
-                  ),
-                )
-              : null,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(_cardRadius),
-            child: Stack(
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: ValueKey<String>('shelfTodoTap-${todo.id}'),
+          borderRadius: BorderRadius.circular(_cardRadius),
+          onTap: () => unawaited(_startEditTodo(todo)),
+          onDoubleTap: () => unawaited(_openTodoEditSheet(todo)),
+          onLongPress: () {
+            unawaited(HapticFeedback.mediumImpact());
+            if (_isEditing) {
+              unawaited(_commitEditor(continueFlow: false));
+            }
+            setState(() {
+              _isBatchMode = true;
+              _selectedTodoIds
+                ..clear()
+                ..add(todo.id);
+            });
+            _syncBlockingFlag(true);
+          },
+          child: Container(
+            key: ValueKey<String>('shelfTodoCard-${todo.id}'),
+            constraints: BoxConstraints(minHeight: cardHeight),
+            padding: EdgeInsets.fromLTRB(
+              btnInset,
+              6,
+              AppConstants.lg,
+              6,
+            ),
+            child: Row(
               children: <Widget>[
-                Positioned(
-                  left: 0,
-                  top: 0,
-                  bottom: 0,
-                  width: stripeWidth,
-                  child: ColoredBox(color: stripe),
+                IconButton(
+                  key: ValueKey<String>('shelfTodoCheck-${todo.id}'),
+                  tooltip: todo.done ? '标记未完成' : '标记完成',
+                  style: IconButton.styleFrom(
+                    minimumSize: Size(minTarget, minTarget),
+                    padding: EdgeInsets.zero,
+                  ),
+                  onPressed: () => _toggleTodoDone(todo),
+                  icon: AnimatedContainer(
+                    duration: duration,
+                    curve: AppMotion.emphasized,
+                    width: circleSize,
+                    height: circleSize,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: todo.done ? doneCircleFill : Colors.transparent,
+                      border: Border.all(
+                        color: todo.done
+                            ? Colors.transparent
+                            : circleBorderColor,
+                        width: isNextActive ? 1.8 : 1.5,
+                      ),
+                    ),
+                    child: todo.done
+                        ? const Icon(
+                            Icons.check_rounded,
+                            size: 13,
+                            color: Colors.white,
+                          )
+                        : null,
+                  ),
                 ),
-                ConstrainedBox(
-                  constraints: BoxConstraints(minHeight: cardHeight),
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(4, 4, 12, 4),
-                    child: Row(
-                      children: <Widget>[
-                        IconButton(
-                          key: ValueKey<String>('shelfTodoCheck-${todo.id}'),
-                          tooltip: todo.done ? '标记未完成' : '标记完成',
-                          style: IconButton.styleFrom(
-                            minimumSize: Size(minTarget, minTarget),
-                            padding: EdgeInsets.zero,
-                          ),
-                          onPressed: () => _toggleTodoDone(todo),
-                          icon: AnimatedContainer(
-                            duration: duration,
-                            curve: AppMotion.emphasized,
-                            width: 19,
-                            height: 19,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: todo.done
-                                  ? (dark
-                                        ? Colors.white.withValues(alpha: 0.22)
-                                        : const Color(0xFFCBD5E1))
-                                  : (isNextActive && !dark
-                                        ? Colors.white
-                                        : Colors.transparent),
-                              border: Border.all(
-                                color: todo.done
-                                    ? Colors.transparent
-                                    : (isNextActive
-                                          ? selectedAccent
-                                          : titleColor.withValues(alpha: 0.52)),
-                                width: isNextActive ? 1.8 : 1.5,
-                              ),
-                            ),
-                            child: todo.done
-                                ? const Icon(
-                                    Icons.check_rounded,
-                                    size: 13,
-                                    color: Colors.white,
-                                  )
-                                : null,
-                          ),
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        todo.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTextStyles.todoBody.copyWith(
+                          color: titleColor,
+                          decoration: todo.done
+                              ? TextDecoration.lineThrough
+                              : null,
+                          decorationColor: titleColor,
                         ),
-                        Expanded(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
+                      ),
+                      if (locationText.isNotEmpty ||
+                          notesText.isNotEmpty) ...<Widget>[
+                        const SizedBox(height: 2),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 2,
+                          children: <Widget>[
+                            if (locationText.isNotEmpty)
                               Text(
-                                todo.title,
-                                maxLines: 2,
+                                locationText,
+                                maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: AppTextStyles.blockTitle.copyWith(
-                                  color: titleColor,
-                                  fontWeight: todo.done
-                                      ? FontWeight.w400
-                                      : (isNextActive
-                                            ? FontWeight.w600
-                                            : FontWeight.w500),
-                                  decoration: todo.done
-                                      ? TextDecoration.lineThrough
-                                      : null,
-                                  decorationColor: titleColor,
+                                style: AppTextStyles.metaText.copyWith(
+                                  fontSize: 12,
+                                  color: metaColor,
                                 ),
                               ),
-                              if (locationText.isNotEmpty ||
-                                  notesText.isNotEmpty) ...<Widget>[
-                                const SizedBox(height: 2),
-                                Wrap(
-                                  spacing: 8,
-                                  runSpacing: 2,
-                                  children: <Widget>[
-                                    if (locationText.isNotEmpty)
-                                      Text(
-                                        locationText,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: AppTextStyles.axisTick.copyWith(
-                                          color: metaColor,
-                                        ),
-                                      ),
-                                    if (notesText.isNotEmpty)
-                                      Text(
-                                        notesText,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: AppTextStyles.axisTick.copyWith(
-                                          color: metaColor,
-                                        ),
-                                      ),
-                                  ],
+                            if (notesText.isNotEmpty)
+                              Text(
+                                notesText,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTextStyles.metaText.copyWith(
+                                  fontSize: 12,
+                                  color: metaColor,
                                 ),
-                              ],
-                            ],
-                          ),
+                              ),
+                          ],
                         ),
                       ],
-                    ),
+                    ],
                   ),
                 ),
               ],
@@ -1515,15 +1492,20 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
     required TimelineTokens tokens,
     required bool dark,
   }) {
-    if (_isCreating) {
-      final base = Color(ref.read(settingsProvider).defaultEventColor);
-      final selectedRing = EventBlockStyle.selectedBorder(base, dark: dark);
-      final fill = EventBlockStyle.fill(base, dark: dark);
+    const circleSize = AppConstants.checkCircleSize;
+    final btnInset = math.max(
+      0.0,
+      AppConstants.lg - (minTarget - circleSize) / 2,
+    );
+    final primaryAccent = dark ? scheme.primary : AppColors.primary;
 
+    if (_isCreating) {
       return Padding(
-        padding: const EdgeInsets.symmetric(
-          horizontal: AppConstants.lg,
-          vertical: 3,
+        padding: const EdgeInsets.fromLTRB(
+          AppConstants.lg,
+          0,
+          AppConstants.lg,
+          AppConstants.cardGap,
         ),
         child: KeyedSubtree(
           key: _activeEditorKey,
@@ -1531,19 +1513,21 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
             child: Container(
               height: cardHeight,
               decoration: BoxDecoration(
-                color: fill,
+                color: dark ? scheme.surfaceContainerLow : AppColors.cardSurface,
                 borderRadius: BorderRadius.circular(_cardRadius),
                 border: Border.all(
-                  color: selectedRing,
-                  width: AppConstants.selectedBorderWidth,
+                  color: primaryAccent,
+                  width: 1.5,
                 ),
               ),
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final compact = constraints.maxWidth < 150;
-                  final sidePad = compact ? 6.0 : 10.0;
-                  final iconBox = compact ? 18.0 : 24.0;
-                  final gap = compact ? 4.0 : 8.0;
+                  final sidePad = compact ? 6.0 : AppConstants.lg;
+                  final iconBox = compact ? 18.0 : circleSize;
+                  final gap = compact
+                      ? 4.0
+                      : math.max(12.0, btnInset + minTarget - AppConstants.lg - circleSize);
                   final innerMaxWidth = math.max(
                     0.0,
                     constraints.maxWidth - sidePad * 2,
@@ -1560,17 +1544,17 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
                             child: _createAsFolder
                                 ? Icon(
                                     Icons.folder_outlined,
-                                    size: compact ? 16 : 19,
-                                    color: selectedRing,
+                                    size: compact ? 16 : 20,
+                                    color: primaryAccent,
                                   )
                                 : Container(
-                                    width: compact ? 15 : 18,
-                                    height: compact ? 15 : 18,
+                                    width: compact ? 15 : circleSize,
+                                    height: compact ? 15 : circleSize,
                                     decoration: BoxDecoration(
                                       shape: BoxShape.circle,
                                       border: Border.all(
-                                        color: selectedRing,
-                                        width: 1.6,
+                                        color: primaryAccent,
+                                        width: 1.8,
                                       ),
                                     ),
                                   ),
@@ -1586,17 +1570,20 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
                             minLines: 1,
                             textAlignVertical: TextAlignVertical.center,
                             textInputAction: TextInputAction.done,
-                            cursorColor: selectedRing,
-                            style: AppTextStyles.blockTitle.copyWith(
-                              color: tokens.blockTitle,
+                            cursorColor: primaryAccent,
+                            style: AppTextStyles.todoBody.copyWith(
+                              color: dark
+                                  ? scheme.onSurface
+                                  : AppColors.textPrimary,
                             ),
                             decoration: InputDecoration(
                               hintText: _createAsFolder
                                   ? '文件夹名称…'
                                   : '新建待办（敲空格建文件夹）…',
-                              hintStyle: AppTextStyles.blockTitle.copyWith(
-                                fontWeight: FontWeight.w400,
-                                color: tokens.axisLabel,
+                              hintStyle: AppTextStyles.todoBody.copyWith(
+                                color: dark
+                                    ? tokens.axisLabel
+                                    : AppColors.textSecondary,
                               ),
                               isDense: true,
                               filled: false,
@@ -1621,9 +1608,9 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
                             child: ExcludeFocus(
                               child: Material(
                                 color: _createAsFolder
-                                    ? selectedRing.withValues(
-                                        alpha: dark ? 0.28 : 0.16,
-                                      )
+                                    ? (dark
+                                          ? primaryAccent.withValues(alpha: 0.24)
+                                          : AppColors.primaryContainer)
                                     : scheme.surfaceContainerHighest.withValues(
                                         alpha: dark ? 0.6 : 0.72,
                                       ),
@@ -1647,7 +1634,7 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
                                                     .check_circle_outline_rounded,
                                           size: 14,
                                           color: _createAsFolder
-                                              ? selectedRing
+                                              ? primaryAccent
                                               : scheme.onSurfaceVariant,
                                         ),
                                         const SizedBox(width: 4),
@@ -1659,7 +1646,7 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
                                               ?.copyWith(
                                                 fontWeight: FontWeight.w600,
                                                 color: _createAsFolder
-                                                    ? selectedRing
+                                                    ? primaryAccent
                                                     : scheme.onSurfaceVariant,
                                               ),
                                         ),
@@ -1682,13 +1669,17 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
       );
     }
 
-    final subtleHintColor = tokens.axisLabel.withValues(
-      alpha: dark ? 0.68 : 0.65,
+    final promptColor = dark ? tokens.axisLabel : AppColors.textSecondary;
+    final alignedTextGap = math.max(
+      12.0,
+      btnInset + minTarget - AppConstants.lg - circleSize,
     );
     return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppConstants.lg,
-        vertical: 3,
+      padding: const EdgeInsets.fromLTRB(
+        AppConstants.lg,
+        0,
+        AppConstants.lg,
+        AppConstants.cardGap,
       ),
       child: Material(
         color: Colors.transparent,
@@ -1701,29 +1692,28 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
           child: SizedBox(
             height: cardHeight,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
+              padding: const EdgeInsets.symmetric(horizontal: AppConstants.lg),
               child: Row(
                 children: <Widget>[
                   SizedBox(
-                    width: 18,
+                    width: circleSize,
                     height: 24,
                     child: Center(
                       child: Icon(
                         Icons.add_rounded,
-                        size: 18,
-                        color: subtleHintColor,
+                        size: 20,
+                        color: promptColor,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 6),
+                  SizedBox(width: alignedTextGap),
                   Expanded(
                     child: Text(
                       '新建待办或文件夹…',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: AppTextStyles.blockTitle.copyWith(
-                        fontWeight: FontWeight.w400,
-                        color: subtleHintColor,
+                      style: AppTextStyles.todoBody.copyWith(
+                        color: promptColor,
                       ),
                     ),
                   ),
@@ -1803,11 +1793,13 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
     required ColorScheme scheme,
     required bool dark,
   }) {
-    final base = Color(todo.colorArgb);
-    final fill = EventBlockStyle.fill(base, dark: dark);
-    final stripe = EventBlockStyle.stripe(base, dark: dark);
-    final titleColor = EventBlockStyle.titleColor(base, dark: dark);
-    final selectedBorder = EventBlockStyle.selectedBorder(base, dark: dark);
+    final primaryAccent = dark ? scheme.primary : AppColors.primary;
+    final fill = dark ? scheme.surfaceContainerLow : AppColors.cardSurface;
+    final titleColor = todo.done
+        ? (dark
+              ? scheme.onSurfaceVariant.withValues(alpha: 0.55)
+              : AppColors.textMuted)
+        : (dark ? scheme.onSurface : AppColors.textPrimary);
 
     return Material(
       color: fill,
@@ -1825,62 +1817,46 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
           constraints: BoxConstraints(minHeight: cardHeight),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(_cardRadius),
-            border: Border.all(
-              color: selected ? selectedBorder : scheme.outlineVariant,
-              width: selected
-                  ? AppConstants.selectedBorderWidth
-                  : AppConstants.blockRingWidth,
-            ),
+            border: selected
+                ? Border.all(color: primaryAccent, width: 1.5)
+                : null,
           ),
-          child: Stack(
+          padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+          child: Row(
             children: <Widget>[
-              Positioned(
-                left: 0,
-                top: 0,
-                bottom: 0,
-                width: AppConstants.blockStripeWidth,
-                child: ColoredBox(color: stripe),
+              Checkbox(
+                value: selected,
+                onChanged: (_) {
+                  setState(() {
+                    if (!_selectedTodoIds.add(todo.id)) {
+                      _selectedTodoIds.remove(todo.id);
+                    }
+                  });
+                },
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(8, 4, 4, 4),
-                child: Row(
-                  children: <Widget>[
-                    Checkbox(
-                      value: selected,
-                      onChanged: (_) {
-                        setState(() {
-                          if (!_selectedTodoIds.add(todo.id)) {
-                            _selectedTodoIds.remove(todo.id);
-                          }
-                        });
-                      },
-                    ),
-                    Expanded(
-                      child: Text(
-                        todo.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTextStyles.blockTitle.copyWith(
-                          color: titleColor,
-                          decoration: todo.done
-                              ? TextDecoration.lineThrough
-                              : null,
-                        ),
-                      ),
-                    ),
-                    ReorderableDragStartListener(
-                      key: ValueKey<String>('shelfDragHandle-${todo.id}'),
-                      index: index,
-                      child: SizedBox(
-                        width: minTarget,
-                        height: minTarget,
-                        child: Icon(
-                          Icons.drag_handle_rounded,
-                          color: titleColor.withValues(alpha: 0.72),
-                        ),
-                      ),
-                    ),
-                  ],
+              Expanded(
+                child: Text(
+                  todo.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTextStyles.todoBody.copyWith(
+                    color: titleColor,
+                    decoration: todo.done ? TextDecoration.lineThrough : null,
+                  ),
+                ),
+              ),
+              ReorderableDragStartListener(
+                key: ValueKey<String>('shelfDragHandle-${todo.id}'),
+                index: index,
+                child: SizedBox(
+                  width: minTarget,
+                  height: minTarget,
+                  child: Icon(
+                    Icons.drag_handle_rounded,
+                    color: dark
+                        ? scheme.onSurfaceVariant
+                        : AppColors.textMuted,
+                  ),
                 ),
               ),
             ],

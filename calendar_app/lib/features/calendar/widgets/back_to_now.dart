@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/constants/app_constants.dart';
+import '../../../core/constants/colors.dart';
+import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/time_utils.dart';
 import '../../../core/widgets/ui_scale.dart';
 import '../../../providers/events_provider.dart';
@@ -109,6 +111,8 @@ class _BackToNowState extends ConsumerState<BackToNow> {
       _Target.none => '',
     };
 
+    final scheme = Theme.of(context).colorScheme;
+    final dark = context.isDark;
     final animDuration = MediaQuery.disableAnimationsOf(context)
         ? Duration.zero
         : AppConstants.backToNowFadeIn;
@@ -130,6 +134,18 @@ class _BackToNowState extends ConsumerState<BackToNow> {
                     key: const Key('backToNowButton'),
                     style: FilledButton.styleFrom(
                       minimumSize: Size(minimum, minimum),
+                      backgroundColor: dark
+                          ? scheme.surfaceContainerHigh
+                          : AppColors.cardSurface,
+                      foregroundColor:
+                          dark ? scheme.primary : AppColors.primary,
+                      elevation: 2,
+                      shadowColor: const Color(0x1F111827),
+                      side: BorderSide(
+                        color: dark ? scheme.outlineVariant : AppColors.divider,
+                        width: 1.0,
+                      ),
+                      shape: const StadiumBorder(),
                       visualDensity: VisualDensity.standard,
                       tapTargetSize: MaterialTapTargetSize.padded,
                       textStyle: Theme.of(context).textTheme.labelMedium,

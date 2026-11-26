@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_slidable/flutter_slidable.dart';
 
 import '../../../core/constants/app_constants.dart';
+import '../../../core/constants/colors.dart';
 import '../../../core/theme/app_motion.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/time_utils.dart';
@@ -17,7 +18,6 @@ import '../../../data/models/event_model.dart';
 import '../../../providers/event_axis_provider.dart';
 import '../../../providers/providers.dart';
 import '../../../providers/settings_provider.dart';
-import 'event_block.dart';
 import 'inline_input_card.dart';
 
 /// 视图二：「时段」轴视图
@@ -42,7 +42,7 @@ class PeriodTimelineView extends ConsumerStatefulWidget {
 
 class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
   static const int _emptyRowCount = 1;
-  static const double _cardRadius = AppConstants.blockRadius;
+  static const double _cardRadius = AppConstants.cardRadius;
 
   final _textController = TextEditingController();
   final _focusNode = FocusNode();
@@ -273,69 +273,74 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
 
     final guideLineColor = dark
         ? scheme.outlineVariant.withValues(alpha: 0.55)
-        : const Color(0xFFD5DCE6);
-    final scaffoldBg = Theme.of(context).scaffoldBackgroundColor;
+        : AppColors.timelineGuideLine;
+    final scaffoldBg = dark
+        ? Theme.of(context).scaffoldBackgroundColor
+        : AppColors.listCanvas;
 
-    return GestureDetector(
-      behavior: HitTestBehavior.translucent,
-      onTap: () {
-        if (_isEditing) unawaited(_commitEditor(continueNext: false));
-      },
-      child: SlidableAutoCloseBehavior(
-        child: CustomScrollView(
-          key: const Key('periodTimelineList'),
-          slivers: <Widget>[
-            SliverPadding(
-              padding: EdgeInsets.fromLTRB(
-                0,
-                AppConstants.xs,
-                0,
-                isSingleCategory ? 0 : AppConstants.xl * 3,
-              ),
-              sliver: SliverList.list(
-                children: <Widget>[
-                  for (int i = 0; i < visibleSlots.length; i++)
-                    _buildPeriodSection(
-                      context: context,
-                      slot: visibleSlots[i],
-                      isFirst: i == 0,
-                      isLast: i == visibleSlots.length - 1,
-                      borderlessQuickAdd: isSingleCategory,
-                      items: grouped[visibleSlots[i].id] ?? const <Event>[],
-                      firstActiveEventId: firstActiveEventId,
-                      isCurrentPeriod:
-                          isToday && currentSlot.id == visibleSlots[i].id,
-                      axisState: axisState,
-                      minTarget: minTarget,
-                      tokens: tokens,
-                      scheme: scheme,
-                      guideLineColor: guideLineColor,
-                      scaffoldBg: scaffoldBg,
-                    ),
-                ],
-              ),
-            ),
-            if (singleSlot != null)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                fillOverscroll: true,
-                child: GestureDetector(
-                  key: const Key('periodSingleBlankHotzone'),
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () {
-                    if (_isEditing) {
-                      unawaited(_commitEditor(continueNext: false));
-                    } else {
-                      _startEditNew(singleSlot, 0);
-                    }
-                  },
-                  child: const SizedBox(
-                    width: double.infinity,
-                    height: AppConstants.xl * 3,
-                  ),
+    return ColoredBox(
+      color: scaffoldBg,
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTap: () {
+          if (_isEditing) unawaited(_commitEditor(continueNext: false));
+        },
+        child: SlidableAutoCloseBehavior(
+          child: CustomScrollView(
+            key: const Key('periodTimelineList'),
+            slivers: <Widget>[
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(
+                  0,
+                  AppConstants.xs,
+                  0,
+                  isSingleCategory ? 0 : AppConstants.xl * 3,
+                ),
+                sliver: SliverList.list(
+                  children: <Widget>[
+                    for (int i = 0; i < visibleSlots.length; i++)
+                      _buildPeriodSection(
+                        context: context,
+                        slot: visibleSlots[i],
+                        isFirst: i == 0,
+                        isLast: i == visibleSlots.length - 1,
+                        borderlessQuickAdd: isSingleCategory,
+                        items: grouped[visibleSlots[i].id] ?? const <Event>[],
+                        firstActiveEventId: firstActiveEventId,
+                        isCurrentPeriod:
+                            isToday && currentSlot.id == visibleSlots[i].id,
+                        axisState: axisState,
+                        minTarget: minTarget,
+                        tokens: tokens,
+                        scheme: scheme,
+                        guideLineColor: guideLineColor,
+                        scaffoldBg: scaffoldBg,
+                      ),
+                  ],
                 ),
               ),
-          ],
+              if (singleSlot != null)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  fillOverscroll: true,
+                  child: GestureDetector(
+                    key: const Key('periodSingleBlankHotzone'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      if (_isEditing) {
+                        unawaited(_commitEditor(continueNext: false));
+                      } else {
+                        _startEditNew(singleSlot, 0);
+                      }
+                    },
+                    child: const SizedBox(
+                      width: double.infinity,
+                      height: AppConstants.xl * 3,
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -357,7 +362,7 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
     required Color guideLineColor,
     required Color scaffoldBg,
   }) {
-    final cardHeight = math.max(52.0, minTarget + 4.0);
+    final cardHeight = math.max(AppConstants.cardMinHeight, minTarget);
     final dark = context.isDark;
     final doneInSlot = items
         .where((e) => axisState.doneEventIds.contains(e.id))
@@ -372,7 +377,7 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        // 方案一（时间刻度节点 + 贯穿右侧 1dp 细线 + 右侧完成进度统计）
+        // 时间刻度节点 + 贯穿右侧 1dp 细线 + 右侧完成进度统计
         Stack(
           children: <Widget>[
             Positioned(
@@ -446,10 +451,12 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
                                         slot.label,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: AppTextStyles.blockTitle
+                                        style: AppTextStyles.folderTitle
                                             .copyWith(
-                                              fontWeight: FontWeight.w700,
-                                              color: scheme.onSurface,
+                                              fontWeight: FontWeight.w600,
+                                              color: dark
+                                                  ? scheme.onSurface
+                                                  : AppColors.textPrimary,
                                             ),
                                       ),
                                     ),
@@ -460,8 +467,10 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
                                         slot.rangeLabel,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: AppTextStyles.axisTick.copyWith(
-                                          color: tokens.axisLabel,
+                                        style: AppTextStyles.metaText.copyWith(
+                                          color: dark
+                                              ? tokens.axisLabel
+                                              : AppColors.textSecondary,
                                         ),
                                       ),
                                     ),
@@ -473,7 +482,11 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
                                 Expanded(
                                   child: Container(
                                     height: 1,
-                                    color: guideLineColor,
+                                    color: dark
+                                        ? guideLineColor
+                                        : AppColors.divider.withValues(
+                                            alpha: 0.75,
+                                          ),
                                   ),
                                 ),
                                 Padding(
@@ -484,11 +497,12 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
                                   child: Text(
                                     '$doneInSlot/${items.length}',
                                     maxLines: 1,
-                                    style: AppTextStyles.axisTick.copyWith(
+                                    style: AppTextStyles.metaText.copyWith(
                                       color: allSlotDone
                                           ? const Color(0xFF10B981)
-                                          : tokens.axisLabel,
-                                      fontWeight: FontWeight.w600,
+                                          : (dark
+                                                ? tokens.axisLabel
+                                                : AppColors.textSecondary),
                                     ),
                                   ),
                                 ),
@@ -582,8 +596,8 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
         ),
         Padding(
           padding: const EdgeInsets.only(
-            top: 3,
-            bottom: 3,
+            top: AppConstants.cardGap / 2,
+            bottom: AppConstants.cardGap / 2,
             right: AppConstants.lg,
           ),
           child: Row(
@@ -633,220 +647,168 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
     required Color scaffoldBg,
   }) {
     final dark = context.isDark;
-    final base = Color(event.color);
     final duration = AppMotion.resolve(context, AppMotion.fast);
     final notesText = event.notes?.trim() ?? '';
-
-    final Color fill;
-    final Color? ring;
-    final Color stripe;
-    final double stripeWidth;
-    final Color titleColor;
-    final Color metaColor;
-    final List<BoxShadow>? cardShadow;
-    final Color selectedAccent = EventBlockStyle.selectedBorder(
-      base,
-      dark: dark,
+    const circleSize = AppConstants.checkCircleSize;
+    final btnInset = math.max(
+      0.0,
+      AppConstants.lg - (minTarget - circleSize) / 2,
     );
+    final primaryAccent = dark ? scheme.primary : AppColors.primary;
 
-    if (done) {
-      fill = dark ? scheme.surfaceContainerLow : const Color(0xFFF1F5F9);
-      ring = dark
-          ? scheme.outlineVariant.withValues(alpha: 0.32)
-          : const Color(0xFFE2E8F0);
-      stripe = dark ? scheme.outlineVariant : const Color(0xFFCBD5E1);
-      stripeWidth = AppConstants.blockStripeWidth;
-      titleColor = dark
-          ? scheme.onSurfaceVariant.withValues(alpha: 0.55)
-          : const Color(0xFF94A3B8);
-      metaColor = titleColor;
-      cardShadow = null;
-    } else {
-      fill = EventBlockStyle.fill(base, dark: dark);
-      ring = EventBlockStyle.ring(base, dark: dark);
-      stripe = EventBlockStyle.stripe(base, dark: dark);
-      stripeWidth = isNextActive ? 4.0 : AppConstants.blockStripeWidth;
-      titleColor = EventBlockStyle.titleColor(base, dark: dark);
-      metaColor = EventBlockStyle.metaColor(base, dark: dark);
-      cardShadow = null;
-    }
+    final fill = dark ? scheme.surfaceContainerLow : AppColors.cardSurface;
+    final titleColor = done
+        ? (dark
+              ? scheme.onSurfaceVariant.withValues(alpha: 0.55)
+              : AppColors.textMuted)
+        : (dark ? scheme.onSurface : AppColors.textPrimary);
+    final metaColor = done
+        ? titleColor
+        : (dark ? scheme.onSurfaceVariant : AppColors.textSecondary);
+    final circleBorderColor = isNextActive
+        ? primaryAccent
+        : (dark ? scheme.onSurfaceVariant : AppColors.textMuted);
+    final doneCircleFill = isNextActive
+        ? primaryAccent
+        : (dark ? Colors.white.withValues(alpha: 0.28) : AppColors.textMuted);
 
-    final card = InkWell(
-      key: ValueKey<String>('periodItem-${event.id}'),
+    final card = Material(
+      color: fill,
       borderRadius: BorderRadius.circular(_cardRadius),
-      onTap: () => _startEditExisting(event),
-      child: Container(
-        decoration: BoxDecoration(
-          color: fill,
-          borderRadius: BorderRadius.circular(_cardRadius),
-          boxShadow: cardShadow,
-        ),
-        foregroundDecoration: ring != null
-            ? BoxDecoration(
-                borderRadius: BorderRadius.circular(_cardRadius),
-                border: Border.all(
-                  color: ring,
-                  width: AppConstants.blockRingWidth,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: ValueKey<String>('periodItem-${event.id}'),
+        borderRadius: BorderRadius.circular(_cardRadius),
+        onTap: () => _startEditExisting(event),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: blockHeight),
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(btnInset, 6, AppConstants.lg, 6),
+            child: Row(
+              children: <Widget>[
+                IconButton(
+                  key: ValueKey<String>('periodCheck-${event.id}'),
+                  tooltip: done ? '标记为未完成' : '标记为已完成',
+                  style: IconButton.styleFrom(
+                    minimumSize: Size(minTarget, minTarget),
+                    padding: EdgeInsets.zero,
+                  ),
+                  onPressed: () => ref
+                      .read(eventAxisProvider.notifier)
+                      .toggleEventDone(event.id),
+                  icon: AnimatedContainer(
+                    duration: duration,
+                    curve: AppMotion.emphasized,
+                    width: circleSize,
+                    height: circleSize,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: done ? doneCircleFill : Colors.transparent,
+                      border: Border.all(
+                        color: done ? Colors.transparent : circleBorderColor,
+                        width: isNextActive ? 1.8 : 1.5,
+                      ),
+                    ),
+                    child: done
+                        ? const Icon(
+                            Icons.check_rounded,
+                            size: 13,
+                            color: Colors.white,
+                          )
+                        : null,
+                  ),
                 ),
-              )
-            : null,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(_cardRadius),
-          child: Stack(
-            children: <Widget>[
-              Positioned(
-                left: 0,
-                top: 0,
-                bottom: 0,
-                width: stripeWidth,
-                child: ColoredBox(color: stripe),
-              ),
-              ConstrainedBox(
-                constraints: BoxConstraints(minHeight: blockHeight),
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(4, 4, 12, 4),
-                  child: Row(
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      IconButton(
-                        key: ValueKey<String>('periodCheck-${event.id}'),
-                        tooltip: done ? '标记为未完成' : '标记为已完成',
-                        style: IconButton.styleFrom(
-                          minimumSize: Size(minTarget, minTarget),
-                          padding: EdgeInsets.zero,
-                        ),
-                        onPressed: () => ref
-                            .read(eventAxisProvider.notifier)
-                            .toggleEventDone(event.id),
-                        icon: AnimatedContainer(
-                          duration: duration,
-                          curve: AppMotion.emphasized,
-                          width: 19,
-                          height: 19,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: done
-                                ? (dark
-                                      ? Colors.white.withValues(alpha: 0.22)
-                                      : const Color(0xFFCBD5E1))
-                                : (isNextActive && !dark
-                                      ? Colors.white
-                                      : Colors.transparent),
-                            border: Border.all(
-                              color: done
-                                  ? Colors.transparent
-                                  : (isNextActive
-                                        ? scheme.primary
-                                        : titleColor.withValues(alpha: 0.52)),
-                              width: isNextActive ? 1.8 : 1.5,
-                            ),
-                          ),
-                          child: done
-                              ? const Icon(
-                                  Icons.check_rounded,
-                                  size: 13,
-                                  color: Colors.white,
-                                )
-                              : null,
-                        ),
-                      ),
-                      Expanded(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Row(
-                              children: <Widget>[
-                                Flexible(
-                                  child: Text(
-                                    event.title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: AppTextStyles.blockTitle.copyWith(
-                                      color: titleColor,
-                                      fontWeight: done
-                                          ? FontWeight.w400
-                                          : (isNextActive
-                                                ? FontWeight.w600
-                                                : FontWeight.w500),
-                                      decoration: done
-                                          ? TextDecoration.lineThrough
-                                          : null,
-                                      decorationColor: titleColor,
-                                    ),
-                                  ),
-                                ),
-                                if (isNextActive && !done) ...<Widget>[
-                                  const SizedBox(width: 6),
-                                  Container(
-                                    key: Key('periodNextBadge-${event.id}'),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 2,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: selectedAccent,
-                                      borderRadius: BorderRadius.circular(5),
-                                    ),
-                                    child: Text(
-                                      '下一步',
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .labelSmall
-                                          ?.copyWith(
-                                            fontSize: 10,
-                                            height: 1.1,
-                                            fontWeight: FontWeight.w600,
-                                            color: dark
-                                                ? const Color(0xFF111827)
-                                                : Colors.white,
-                                          ),
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                            if (notesText.isNotEmpty) ...<Widget>[
-                              const SizedBox(height: 2),
-                              Row(
-                                children: <Widget>[
-                                  Icon(
-                                    Icons.notes_rounded,
-                                    size: 12,
-                                    color: metaColor,
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Expanded(
-                                    child: Text(
-                                      notesText,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: AppTextStyles.blockMeta.copyWith(
-                                        color: metaColor,
-                                      ),
-                                    ),
-                                  ),
-                                ],
+                      Row(
+                        children: <Widget>[
+                          Flexible(
+                            child: Text(
+                              event.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTextStyles.todoBody.copyWith(
+                                color: titleColor,
+                                fontWeight: (isNextActive && !done)
+                                    ? FontWeight.w500
+                                    : FontWeight.w400,
+                                decoration: done
+                                    ? TextDecoration.lineThrough
+                                    : null,
+                                decorationColor: titleColor,
                               ),
-                            ],
+                            ),
+                          ),
+                          if (isNextActive && !done) ...<Widget>[
+                            const SizedBox(width: 8),
+                            Container(
+                              key: Key('periodNextBadge-${event.id}'),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: dark
+                                    ? scheme.primaryContainer
+                                    : AppColors.primaryContainer,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                '下一步',
+                                style: AppTextStyles.statusBadge.copyWith(
+                                  color: dark
+                                      ? scheme.onPrimaryContainer
+                                      : AppColors.primary,
+                                ),
+                              ),
+                            ),
                           ],
-                        ),
+                        ],
                       ),
-                      if (explicitDurationMinutes != null) ...<Widget>[
-                        const SizedBox(width: 6),
-                        Text(
-                          TimeUtils.durationLabel(
-                            Duration(minutes: explicitDurationMinutes),
-                          ),
-                          style: AppTextStyles.axisTick.copyWith(
-                            color: metaColor,
-                          ),
+                      if (notesText.isNotEmpty) ...<Widget>[
+                        const SizedBox(height: 2),
+                        Row(
+                          children: <Widget>[
+                            Icon(
+                              Icons.notes_rounded,
+                              size: 12,
+                              color: metaColor,
+                            ),
+                            const SizedBox(width: 4),
+                            Expanded(
+                              child: Text(
+                                notesText,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTextStyles.metaText.copyWith(
+                                  fontSize: 12,
+                                  color: metaColor,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ],
                   ),
                 ),
-              ),
-            ],
+                if (explicitDurationMinutes != null) ...<Widget>[
+                  const SizedBox(width: 6),
+                  Text(
+                    TimeUtils.durationLabel(
+                      Duration(minutes: explicitDurationMinutes),
+                    ),
+                    style: AppTextStyles.metaText.copyWith(
+                      fontSize: 12,
+                      color: metaColor,
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
         ),
       ),
@@ -943,31 +905,40 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
     final dark = context.isDark;
     final animDuration = AppMotion.resolve(context, AppMotion.fast);
     final isBorderlessIdle = borderlessIdle && !isActive;
-    final subtleHintColor = tokens.axisLabel.withValues(
-      alpha: dark ? 0.68 : 0.65,
+    final minTarget = UiScale.minTouchTargetOf(context);
+    const circleSize = AppConstants.checkCircleSize;
+    final btnInset = math.max(
+      0.0,
+      AppConstants.lg - (minTarget - circleSize) / 2,
     );
+    final alignedTextGap = math.max(
+      12.0,
+      btnInset + minTarget - AppConstants.lg - circleSize,
+    );
+    final primaryAccent = dark ? scheme.primary : AppColors.primary;
+    final subtleHintColor = dark ? tokens.axisLabel : AppColors.textSecondary;
     final dashColor = dark
         ? scheme.outlineVariant.withValues(alpha: 0.55)
-        : const Color(0xFFCBD5E1);
+        : AppColors.timelineGuideLine;
     final idleFill = dark
         ? scheme.surfaceContainerLowest.withValues(alpha: 0.45)
-        : const Color(0xFFF8FAFC);
-    final activeFill = dark ? scheme.surfaceContainerLowest : Colors.white;
-    final textStyle = AppTextStyles.blockTitle.copyWith(
-      color: tokens.blockTitle,
+        : AppColors.cardSurface.withValues(alpha: 0.72);
+    final activeFill = dark
+        ? scheme.surfaceContainerLow
+        : AppColors.cardSurface;
+    final textStyle = AppTextStyles.todoBody.copyWith(
+      color: dark ? scheme.onSurface : AppColors.textPrimary,
     );
 
     final innerContent = SizedBox(
       height: rowHeight,
       child: Padding(
-        padding: isBorderlessIdle
-            ? const EdgeInsets.fromLTRB(0, 0, 10, 0)
-            : const EdgeInsets.fromLTRB(12, 0, 10, 0),
+        padding: const EdgeInsets.symmetric(horizontal: AppConstants.lg),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: <Widget>[
             SizedBox(
-              width: isBorderlessIdle ? 18 : 24,
+              width: circleSize,
               height: 24,
               child: Center(
                 child: AnimatedSwitcher(
@@ -977,28 +948,26 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
                   child: isActive
                       ? Container(
                           key: const ValueKey<String>('quickAddCircle'),
-                          width: 19,
-                          height: 19,
+                          width: circleSize,
+                          height: circleSize,
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
                             border: Border.all(
-                              color: scheme.primary,
-                              width: 1.6,
+                              color: primaryAccent,
+                              width: 1.8,
                             ),
                           ),
                         )
                       : Icon(
                           Icons.add_rounded,
                           key: const ValueKey<String>('quickAddPlus'),
-                          size: 18,
-                          color: isBorderlessIdle
-                              ? subtleHintColor
-                              : tokens.axisLabel,
+                          size: 20,
+                          color: subtleHintColor,
                         ),
                 ),
               ),
             ),
-            SizedBox(width: isBorderlessIdle ? 6 : 8),
+            SizedBox(width: alignedTextGap),
             Expanded(
               child: isActive
                   ? TextField(
@@ -1009,13 +978,12 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
                       minLines: 1,
                       textAlignVertical: TextAlignVertical.center,
                       textInputAction: TextInputAction.done,
-                      cursorColor: scheme.primary,
+                      cursorColor: primaryAccent,
                       style: textStyle,
                       decoration: InputDecoration(
                         hintText: '写下${slot.label}安排…',
                         hintStyle: textStyle.copyWith(
-                          fontWeight: FontWeight.w400,
-                          color: tokens.axisLabel,
+                          color: subtleHintColor,
                         ),
                         isDense: true,
                         filled: false,
@@ -1032,12 +1000,11 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: isBorderlessIdle
-                          ? textStyle.copyWith(
-                              fontWeight: FontWeight.w400,
+                          ? AppTextStyles.todoBody.copyWith(
                               color: subtleHintColor,
                             )
                           : Theme.of(context).textTheme.labelMedium?.copyWith(
-                              color: tokens.axisLabel,
+                              color: subtleHintColor,
                             ),
                     ),
             ),
@@ -1049,8 +1016,10 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
                   final hasText = value.text.trim().isNotEmpty;
                   return Material(
                     color: hasText
-                        ? scheme.primary
-                        : scheme.primaryContainer.withValues(alpha: 0.72),
+                        ? primaryAccent
+                        : (dark
+                              ? scheme.primaryContainer.withValues(alpha: 0.72)
+                              : AppColors.primaryContainer),
                     borderRadius: BorderRadius.circular(8),
                     clipBehavior: Clip.antiAlias,
                     child: InkWell(
@@ -1068,7 +1037,9 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
                                 fontWeight: FontWeight.w600,
                                 color: hasText
                                     ? scheme.onPrimary
-                                    : scheme.onPrimaryContainer,
+                                    : (dark
+                                          ? scheme.onPrimaryContainer
+                                          : primaryAccent),
                               ),
                         ),
                       ),
@@ -1090,7 +1061,7 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
       guideLineColor: guideLineColor,
       scaffoldBg: scaffoldBg,
       showBottomGuide: showBottomGuide,
-      halfLineStopHeight: (rowHeight + 6) / 2,
+      halfLineStopHeight: (rowHeight + AppConstants.cardGap) / 2,
       child: AnimatedContainer(
         duration: animDuration,
         curve: AppMotion.emphasized,
@@ -1101,16 +1072,7 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
               : (isBorderlessIdle ? Colors.transparent : idleFill),
           borderRadius: BorderRadius.circular(_cardRadius),
           border: isActive
-              ? Border.all(color: scheme.primary, width: 2.0)
-              : null,
-          boxShadow: isActive
-              ? <BoxShadow>[
-                  BoxShadow(
-                    color: scheme.primary.withValues(alpha: dark ? 0.24 : 0.12),
-                    blurRadius: 10,
-                    offset: const Offset(0, 3),
-                  ),
-                ]
+              ? Border.all(color: primaryAccent, width: 1.5)
               : null,
         ),
         child: CustomPaint(
@@ -1119,7 +1081,7 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
               : _DashedRRectPainter(
                   color: dashColor,
                   radius: _cardRadius,
-                  strokeWidth: 1.5,
+                  strokeWidth: 1.2,
                 ),
           child: isActive
               ? innerContent
@@ -1160,6 +1122,13 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
     bool showBottomGuide = true,
     VoidCallback? onDelete,
   }) {
+    final dark = context.isDark;
+    final primaryAccent = dark ? scheme.primary : AppColors.primary;
+    const circleSize = AppConstants.checkCircleSize;
+    final btnInset = math.max(
+      0.0,
+      AppConstants.lg - (minTarget - circleSize) / 2,
+    );
     final baseColor = Color(
       _editingEventId != null
           ? (widget.events
@@ -1173,37 +1142,38 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
     return _buildTrackSlot(
       key: key,
       timeLabel: timeLabel,
-      timeColor: scheme.primary,
+      timeColor: primaryAccent,
       tokens: tokens,
       guideLineColor: guideLineColor,
       scaffoldBg: scaffoldBg,
       showBottomGuide: showBottomGuide,
-      halfLineStopHeight: (rowHeight + 6) / 2,
+      halfLineStopHeight: (rowHeight + AppConstants.cardGap) / 2,
       child: InlineEventCardFrame(
         fieldKey: const Key('periodInlineInput'),
         baseColor: baseColor,
+        fillColor: dark ? scheme.surfaceContainerLow : AppColors.cardSurface,
+        focusRingColor: primaryAccent,
+        borderWidth: 1.5,
+        showStripe: false,
         controller: _textController,
         focusNode: _focusNode,
         hintText: '写下安排…',
         borderRadius: _cardRadius,
         expand: false,
         minHeight: rowHeight,
-        contentPadding: const EdgeInsets.fromLTRB(4, 0, 10, 0),
+        contentPadding: EdgeInsets.fromLTRB(btnInset, 0, AppConstants.md, 0),
         leading: SizedBox(
           width: minTarget,
           height: rowHeight,
           child: Center(
             child: Container(
-              width: 19,
-              height: 19,
+              width: circleSize,
+              height: circleSize,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 border: Border.all(
-                  color: EventBlockStyle.selectedBorder(
-                    baseColor,
-                    dark: context.isDark,
-                  ).withValues(alpha: 0.72),
-                  width: 1.5,
+                  color: primaryAccent,
+                  width: 1.8,
                 ),
               ),
             ),
@@ -1228,7 +1198,7 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
               key: const Key('periodInlineDone'),
               style: TextButton.styleFrom(
                 minimumSize: Size(minTarget, rowHeight),
-                foregroundColor: scheme.primary,
+                foregroundColor: primaryAccent,
                 padding: const EdgeInsets.symmetric(horizontal: 8),
               ),
               onPressed: () => unawaited(_commitEditor(continueNext: false)),

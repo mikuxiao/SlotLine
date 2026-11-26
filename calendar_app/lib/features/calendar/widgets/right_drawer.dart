@@ -123,13 +123,12 @@ class RightDrawerButton extends StatelessWidget {
     final size = math.max(52.0, UiScale.minTouchTargetOf(context));
     final shape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(16),
-      side: BorderSide(color: scheme.outlineVariant),
     );
 
     return Material(
       color: scheme.primaryContainer,
       elevation: 3,
-      shadowColor: Colors.black26,
+      shadowColor: const Color(0x26111827),
       shape: shape,
       clipBehavior: Clip.antiAlias,
       child: SizedBox(

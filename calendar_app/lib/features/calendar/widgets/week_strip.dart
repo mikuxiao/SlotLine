@@ -169,16 +169,18 @@ class _WeekStripState extends ConsumerState<WeekStrip> {
     _requestCenter(index, jump: widthChanged);
 
     final theme = Theme.of(context);
+    final dark = context.isDark;
     final monthHeight = WeekStrip.monthRowHeightOf(context);
+    final dividerThickness = dark ? 1.0 : AppConstants.hairlineDivider;
     return SizedBox(
       height:
           AppConstants.weekMonthTopPad +
           monthHeight +
           AppConstants.weekMonthBottomPad +
           metrics.height +
-          1,
+          dividerThickness,
       child: ColoredBox(
-        color: theme.scaffoldBackgroundColor,
+        color: dark ? theme.scaffoldBackgroundColor : AppColors.cardSurface,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
@@ -190,9 +192,9 @@ class _WeekStripState extends ConsumerState<WeekStrip> {
                 child: Text(
                   '${selected.month}月',
                   textAlign: TextAlign.center,
-                  style: _monthLabelStyle(
-                    theme.textTheme,
-                  )?.copyWith(color: theme.colorScheme.onSurface),
+                  style: _monthLabelStyle(theme.textTheme)?.copyWith(
+                    color: dark ? theme.colorScheme.onSurface : AppColors.titleDark,
+                  ),
                 ),
               ),
             ),
@@ -256,10 +258,14 @@ class _WeekStripState extends ConsumerState<WeekStrip> {
                 },
               ),
             ),
-            // 备案5 .datebar 的下边框（用 §9.1 divider token，不用 M3 默认 outlineVariant）
+            // 顶栏极细分割线（0.5dp #E5E7EB）
             SizedBox(
-              height: 1,
-              child: ColoredBox(color: context.timelineTokens.trackBorder),
+              height: dividerThickness,
+              child: ColoredBox(
+                color: dark
+                    ? context.timelineTokens.trackBorder
+                    : AppColors.divider,
+              ),
             ),
           ],
         ),

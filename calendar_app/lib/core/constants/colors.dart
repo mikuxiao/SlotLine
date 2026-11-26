@@ -21,20 +21,29 @@ enum DeckColorStyle {
 class AppColors {
   const AppColors._();
 
-  // ---- 亮色 ----
-  static const primary = Color(0xFF4A90D9);
-  static const primaryDark = Color(0xFF2F6DB3);
+  // ---- 亮色（Material 3 中性为主 + 单主色克制点缀） ----
+  static const primary = Color(0xFF1A73E8);
+  static const primaryDark = Color(0xFF174EA6);
+  static const primaryContainer = Color(0xFFE8F0FE);
+  static const onPrimaryContainer = Color(0xFF174EA6);
   static const secondary = Color(0xFFF5A623);
   static const danger = Color(0xFFE74C3C);
   static const background = Color(0xFFFFFFFF);
+  static const listCanvas = Color(0xFFF5F6F8); // 文件栏与时段视图画布底色
+  static const cardSurface = Color(0xFFFFFFFF); // 纯白卡片表面
   static const surface = Color(0xFFF7F8FA);
-  static const divider = Color(0xFFE0E0E0);
-  static const textPrimary = Color(0xFF1A1A1A);
-  static const textSecondary = Color(0xFF666666);
+  static const divider = Color(0xFFE5E7EB);
+  static const timelineHourLine = Color(0xFFEEF0F3); // 时间轴小时网格线
+  static const halfHourLine = Color(0xFFF4F5F7);
+  static const timelineGuideLine = Color(0xFFD1D5DB); // 时段视图左侧 1dp 竖线
+  static const titleDark = Color(0xFF111827); // 顶栏标题色
+  static const textPrimary = Color(0xFF1F2937); // 文件夹/待办正文色
+  static const textSecondary = Color(0xFF6B7280); // 辅助信息、时间刻度
+  static const textMuted = Color(0xFF9CA3AF); // 默认勾选框边框、计数、箭头
   static const textDisabled = Color(0xFFBDBDBD);
   static const onPrimary = Color(0xFFFFFFFF);
-  static const halfHourLine = Color(0xFFEFEFEF);
-  static const eventTimeText = Color(0xFF4F5863);
+  static const eventTimeText = Color(0xFF4B5563); // 时间轴日程块副标题时间
+  static const timelineBlueTitle = Color(0xFF174EA6); // 时间轴蓝色日程块标题深蓝黑
 
   // ---- 暗色 ----
   static const primaryDarkTheme = Color(0xFF6AA9E8);
@@ -69,9 +78,10 @@ class AppColors {
     0xFF34495E,
   ];
 
-  /// 亮色高明度、低饱和马卡龙/莫兰迪浅色底（白底透出淡淡色彩感，同时兼容历史 8 色数据）。
+  /// 亮色高明度、低饱和浅色底（白底透出淡淡色彩感，同时兼容历史 8 色数据）。
   static const lightBlockFills = <int, Color>{
-    0xFF4A90D9: Color(0xFFF2F7FF),
+    0xFF4A90D9: Color(0xFFE8F0FE), // 兼容旧默认蓝 -> Google Calendar 主蓝浅容器
+    0xFF1A73E8: Color(0xFFE8F0FE),
     0xFF50C878: Color(0xFFF2FBF5),
     0xFFF5A623: Color(0xFFFFF8EB),
     0xFFE74C3C: Color(0xFFFFF3F2),
@@ -84,7 +94,8 @@ class AppColors {
 
   /// 亮色浅色同色系微边框。
   static const lightBlockRings = <int, Color>{
-    0xFF4A90D9: Color(0xFFD6E6FA),
+    0xFF4A90D9: Color(0xFFD2E3FC),
+    0xFF1A73E8: Color(0xFFD2E3FC),
     0xFF50C878: Color(0xFFCDEFD9),
     0xFFF5A623: Color(0xFFFBE4BD),
     0xFFE74C3C: Color(0xFFFAD7D3),
@@ -97,7 +108,8 @@ class AppColors {
 
   /// 亮色选中/编辑外边框：同色系加深一档。
   static const lightSelectedBorders = <int, Color>{
-    0xFF4A90D9: Color(0xFF2F6DB3),
+    0xFF4A90D9: Color(0xFF1A73E8),
+    0xFF1A73E8: Color(0xFF174EA6),
     0xFF50C878: Color(0xFF2D9A56),
     0xFFF5A623: Color(0xFFD4840A),
     0xFFE74C3C: Color(0xFFC63628),

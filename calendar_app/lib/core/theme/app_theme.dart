@@ -98,9 +98,9 @@ class TimelineTokens extends ThemeExtension<TimelineTokens> {
 
   static const light = TimelineTokens(
     axisLabel: AppColors.textSecondary,
-    hourLine: AppColors.divider,
+    hourLine: AppColors.timelineHourLine,
     halfHourLine: AppColors.halfHourLine,
-    trackBorder: AppColors.divider,
+    trackBorder: AppColors.timelineHourLine,
     nowLine: AppColors.danger,
     nowCapsule: AppColors.danger,
     nowCapsuleText: AppColors.onPrimary,
@@ -176,6 +176,42 @@ class AppTextStyles {
 
   static const tabularFigures = <FontFeature>[FontFeature.tabularFigures()];
 
+  /// 顶栏标题（19sp SemiBold，18~20sp 规范）
+  static const topBarTitle = TextStyle(
+    fontSize: 19,
+    fontWeight: FontWeight.w600,
+    height: 1.25,
+  );
+
+  /// 文件夹/主标题（16sp Medium）
+  static const folderTitle = TextStyle(
+    fontSize: 16,
+    fontWeight: FontWeight.w500,
+    height: 1.3,
+  );
+
+  /// 待办正文（15sp Regular）
+  static const todoBody = TextStyle(
+    fontSize: 15,
+    fontWeight: FontWeight.w400,
+    height: 1.35,
+  );
+
+  /// 辅助信息：时间、计数、时长（12.5sp Regular 等宽数字，12~13sp 规范）
+  static const metaText = TextStyle(
+    fontSize: 12.5,
+    fontWeight: FontWeight.w400,
+    height: 1.25,
+    fontFeatures: tabularFigures,
+  );
+
+  /// 状态标签，如「下一步」（11sp Medium）
+  static const statusBadge = TextStyle(
+    fontSize: 11,
+    fontWeight: FontWeight.w500,
+    height: 1.1,
+  );
+
   /// 跨日热区、次要说明与兜底标注（三级 12sp）
   static const caption = TextStyle(fontSize: 12, height: 1.3);
 
@@ -240,12 +276,12 @@ class AppTheme {
     scheme: const ColorScheme.light(
       primary: AppColors.primary,
       onPrimary: AppColors.onPrimary,
-      primaryContainer: Color(0xFFDCEBFA),
-      onPrimaryContainer: Color(0xFF144374),
+      primaryContainer: AppColors.primaryContainer,
+      onPrimaryContainer: AppColors.onPrimaryContainer,
       secondary: AppColors.secondary,
       onSecondary: AppColors.textPrimary,
-      secondaryContainer: Color(0xFFDCEBFA),
-      onSecondaryContainer: Color(0xFF144374),
+      secondaryContainer: AppColors.primaryContainer,
+      onSecondaryContainer: AppColors.onPrimaryContainer,
       error: AppColors.danger,
       onError: AppColors.onPrimary,
       errorContainer: Color(0xFFFDECEC),
@@ -258,7 +294,7 @@ class AppTheme {
       surfaceContainer: Color(0xFFF1F4F8),
       surfaceContainerHigh: Color(0xFFE9EEF4),
       outline: AppColors.textSecondary,
-      outlineVariant: Color(0xFFE2E6EC),
+      outlineVariant: AppColors.divider,
     ),
     scaffold: AppColors.background,
   );

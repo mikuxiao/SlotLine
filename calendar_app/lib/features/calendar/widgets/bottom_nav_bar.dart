@@ -2,7 +2,10 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../../../core/constants/app_constants.dart';
+import '../../../core/constants/colors.dart';
 import '../../../core/theme/app_motion.dart';
+import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/ui_scale.dart';
 
 /// 底部导航栏：左侧为“时间轴”，正中间为“更多”（弹出浮动菜单面板），右侧为“文件栏”。
@@ -59,9 +62,14 @@ class _BottomNavBarState extends State<BottomNavBar> {
       onHorizontalDragCancel: () => _dragDx = 0,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          color: scheme.surfaceContainerLowest,
+          color: context.isDark
+              ? scheme.surfaceContainerLowest
+              : AppColors.cardSurface,
           border: Border(
-            top: BorderSide(color: scheme.outlineVariant, width: 1),
+            top: BorderSide(
+              color: context.isDark ? scheme.outlineVariant : AppColors.divider,
+              width: context.isDark ? 1 : AppConstants.hairlineDivider,
+            ),
           ),
         ),
         child: SafeArea(
@@ -152,10 +160,14 @@ class _NavItemCell extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final dark = context.isDark;
     final indicatorWidth = math.min(
       64.0,
       math.max(36.0, cellWidth - 8.0),
     );
+    final activeIconColor = dark ? scheme.onSecondaryContainer : AppColors.primary;
+    final inactiveColor = dark ? scheme.onSurfaceVariant : AppColors.textSecondary;
+    final activeLabelColor = dark ? scheme.onSurface : AppColors.titleDark;
 
     return Semantics(
       button: true,
@@ -183,9 +195,7 @@ class _NavItemCell extends StatelessWidget {
                   child: Icon(
                     selected ? selectedIcon : icon,
                     size: 22,
-                    color: selected
-                        ? scheme.onSecondaryContainer
-                        : scheme.onSurfaceVariant,
+                    color: selected ? activeIconColor : inactiveColor,
                   ),
                 ),
               ),
@@ -197,9 +207,7 @@ class _NavItemCell extends StatelessWidget {
                 overflow: TextOverflow.clip,
                 style: theme.textTheme.labelMedium?.copyWith(
                   fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                  color: selected
-                      ? scheme.onSurface
-                      : scheme.onSurfaceVariant,
+                  color: selected ? activeLabelColor : inactiveColor,
                 ),
               ),
             ],

@@ -294,10 +294,14 @@ class CalendarBodyState extends ConsumerState<CalendarBody> {
         context,
         box.localToGlobal(Offset.zero),
       );
+      const hPad = AppConstants.blockHorizontalGap / 2;
       return Rect.fromLTWH(
-        origin.dx + AppConstants.timeAxisWidth + item.left,
+        origin.dx + AppConstants.timeAxisWidth + item.left + hPad,
         origin.dy + item.top - scrollOffset,
-        width - item.left - item.right,
+        math.max(
+          1.0,
+          width - item.left - item.right - AppConstants.blockHorizontalGap,
+        ),
         (dayOffset - item.top - item.bottom).clamp(1.0, double.infinity),
       );
     }
@@ -1126,8 +1130,12 @@ class _SelectedEventOverlayState extends State<_SelectedEventOverlay> {
     }
     if (item == null) return const SizedBox.shrink();
 
-    final blockLeft = AppConstants.timeAxisWidth + item.left;
-    final blockWidth = math.max(1.0, eventsWidth - item.left - item.right);
+    const hPad = AppConstants.blockHorizontalGap / 2;
+    final blockLeft = AppConstants.timeAxisWidth + item.left + hPad;
+    final blockWidth = math.max(
+      1.0,
+      eventsWidth - item.left - item.right - AppConstants.blockHorizontalGap,
+    );
     final contentTop = item.top;
     final blockHeight =
         (widget.dayHeight - item.top - item.bottom - AppConstants.blockGap)

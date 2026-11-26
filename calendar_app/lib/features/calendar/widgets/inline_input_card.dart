@@ -25,6 +25,9 @@ class InlineEventCardFrame extends StatelessWidget {
     this.contentPadding,
     this.expand = true,
     this.minHeight,
+    this.showStripe = true,
+    this.fillColor,
+    this.borderWidth,
   });
 
   final Color baseColor;
@@ -40,6 +43,9 @@ class InlineEventCardFrame extends StatelessWidget {
   final EdgeInsetsGeometry? contentPadding;
   final bool expand;
   final double? minHeight;
+  final bool showStripe;
+  final Color? fillColor;
+  final double? borderWidth;
 
   @override
   Widget build(BuildContext context) {
@@ -116,31 +122,33 @@ class InlineEventCardFrame extends StatelessWidget {
 
         return Container(
           decoration: BoxDecoration(
-            color: EventBlockStyle.fill(baseColor, dark: dark),
+            color: fillColor ?? EventBlockStyle.fill(baseColor, dark: dark),
             borderRadius: BorderRadius.circular(radius),
           ),
           foregroundDecoration: BoxDecoration(
             borderRadius: BorderRadius.circular(radius),
             border: Border.all(
               color: ringColor,
-              width: AppConstants.selectedBorderWidth,
+              width: borderWidth ?? AppConstants.selectedBorderWidth,
             ),
           ),
           clipBehavior: Clip.antiAlias,
-          child: Stack(
-            children: <Widget>[
-              Positioned(
-                left: 0,
-                top: 0,
-                bottom: 0,
-                width: AppConstants.blockStripeWidth,
-                child: ColoredBox(
-                  color: EventBlockStyle.stripe(baseColor, dark: dark),
-                ),
-              ),
-              fieldRow,
-            ],
-          ),
+          child: showStripe
+              ? Stack(
+                  children: <Widget>[
+                    Positioned(
+                      left: 0,
+                      top: 0,
+                      bottom: 0,
+                      width: AppConstants.blockStripeWidth,
+                      child: ColoredBox(
+                        color: EventBlockStyle.stripe(baseColor, dark: dark),
+                      ),
+                    ),
+                    fieldRow,
+                  ],
+                )
+              : fieldRow,
         );
       },
     );

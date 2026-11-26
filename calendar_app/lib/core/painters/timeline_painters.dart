@@ -29,13 +29,13 @@ class GridLinesPainter extends CustomPainter {
     final step = zoomStepMinutes(cellHeight);
     final hourPaint = Paint()
       ..color = hourColor
-      ..strokeWidth = 1;
+      ..strokeWidth = 0.75;
     final subPaint = Paint()
       ..color = halfHourColor
-      ..strokeWidth = 1;
+      ..strokeWidth = 0.5;
     final borderPaint = Paint()
       ..color = trackBorderColor
-      ..strokeWidth = 1;
+      ..strokeWidth = 0.75;
 
     if (step == 120) {
       for (var hour = startHour; hour <= endHour; hour += 2) {

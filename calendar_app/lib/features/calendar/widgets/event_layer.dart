@@ -136,15 +136,22 @@ Widget buildEventBlock(
 }) {
   final event = domainOf(libEvent);
   if (event == null) return const SizedBox.shrink();
+  const hPad = AppConstants.blockHorizontalGap / 2;
   return RepaintBoundary(
-    child: EventBlock(
-      event: event,
-      // 块间距 2dp（§9.2）
-      height: (height - AppConstants.blockGap).clamp(1.0, double.infinity),
-      width: width,
-      heightPerMinute: heightPerMinute,
-      // 无回调的 TapGestureRecognizer 不竞逐手势，会穿透到空白创建。
-      onTap: onTap ?? () {},
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: hPad),
+      child: EventBlock(
+        event: event,
+        // 相邻块纵向间距 2dp，并排块横向间距 4dp
+        height: (height - AppConstants.blockGap).clamp(1.0, double.infinity),
+        width: (width - AppConstants.blockHorizontalGap).clamp(
+          1.0,
+          double.infinity,
+        ),
+        heightPerMinute: heightPerMinute,
+        // 无回调的 TapGestureRecognizer 不竞逐手势，会穿透到空白创建。
+        onTap: onTap ?? () {},
+      ),
     ),
   );
 }
