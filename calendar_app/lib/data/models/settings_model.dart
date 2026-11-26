@@ -14,6 +14,7 @@ class AppSettings {
     this.defaultEventColor = 0xFF4A90D9,
     this.zoomLevel = 1.17,
     this.blockIconMode = 'none',
+    this.deckColorStyle = 'sidebar_classic',
   });
 
   static const keyPrefix = 'calendar_app_';
@@ -42,6 +43,9 @@ class AppSettings {
   /// none / svg / emoji（D46：Demo 期恒 "none"，开关属 P1）
   final String blockIconMode;
 
+  /// sidebar_classic / soft_pastel / accent_border
+  final String deckColorStyle;
+
   bool get isFull24h => timelineRange != 'custom';
 
   static AppSettings load(SharedPreferences prefs) => AppSettings(
@@ -63,6 +67,8 @@ class AppSettings {
         ? prefs.getDouble('${keyPrefix}zoomLevel')!
         : 1.17,
     blockIconMode: prefs.getString('${keyPrefix}blockIconMode') ?? 'none',
+    deckColorStyle:
+        prefs.getString('${keyPrefix}deckColorStyle') ?? 'sidebar_classic',
   );
 
   static int _int(SharedPreferences prefs, String name, int fallback) =>
@@ -86,6 +92,7 @@ class AppSettings {
     await prefs.setInt('${keyPrefix}defaultEventColor', defaultEventColor);
     await prefs.setDouble('${keyPrefix}zoomLevel', zoomLevel);
     await prefs.setString('${keyPrefix}blockIconMode', blockIconMode);
+    await prefs.setString('${keyPrefix}deckColorStyle', deckColorStyle);
   }
 
   static void _writeInt(SharedPreferences prefs, String name, int? value) {
@@ -117,6 +124,7 @@ class AppSettings {
     int? defaultEventColor,
     double? zoomLevel,
     String? blockIconMode,
+    String? deckColorStyle,
   }) => AppSettings(
     defaultDurationMinutes:
         defaultDurationMinutes ?? this.defaultDurationMinutes,
@@ -130,6 +138,7 @@ class AppSettings {
     defaultEventColor: defaultEventColor ?? this.defaultEventColor,
     zoomLevel: zoomLevel ?? this.zoomLevel,
     blockIconMode: blockIconMode ?? this.blockIconMode,
+    deckColorStyle: deckColorStyle ?? this.deckColorStyle,
   );
 
   @override
@@ -145,7 +154,8 @@ class AppSettings {
       other.themeMode == themeMode &&
       other.defaultEventColor == defaultEventColor &&
       other.zoomLevel == zoomLevel &&
-      other.blockIconMode == blockIconMode;
+      other.blockIconMode == blockIconMode &&
+      other.deckColorStyle == deckColorStyle;
 
   @override
   int get hashCode => Object.hash(
@@ -160,5 +170,6 @@ class AppSettings {
     defaultEventColor,
     zoomLevel,
     blockIconMode,
+    deckColorStyle,
   );
 }

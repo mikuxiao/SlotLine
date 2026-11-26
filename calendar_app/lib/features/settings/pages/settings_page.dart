@@ -5,12 +5,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/constants/app_constants.dart';
+import '../../../core/constants/colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/time_utils.dart';
 import '../../../core/widgets/app_ui_kit.dart';
 import '../../../core/widgets/ui_scale.dart';
 import '../../../providers/event_axis_provider.dart';
 import '../../../providers/events_provider.dart';
+import '../../../providers/file_shelf_provider.dart';
 import '../../../providers/providers.dart';
 import '../../../providers/settings_provider.dart';
 import '../../calendar/widgets/bottom_nav_bar.dart';
@@ -30,26 +32,31 @@ class SettingsPage extends ConsumerWidget {
       showMoreMenuPanel(
         context,
         onSettingsPage: true,
+        showTimelineControls: false,
         currentMode: ref.read(timelineViewModeProvider),
         onSelectMode: (mode) {
+          ref.read(mainNavTabProvider.notifier).state = MainNavTab.timeline;
           unawaited(ref.read(timelineViewModeProvider.notifier).setMode(mode));
           Navigator.of(context).maybePop();
         },
         selectedDate: ref.read(currentDateProvider),
         onSelectDate: (picked) {
+          ref.read(mainNavTabProvider.notifier).state = MainNavTab.timeline;
           ref.read(currentDateProvider.notifier).state =
               TimeUtils.dayStartOf(picked);
           Navigator.of(context).maybePop();
         },
-        weekStripVisible: ref.read(weekStripVisibleProvider),
-        onToggleWeekStrip: (visible) => unawaited(
-          ref.read(weekStripVisibleProvider.notifier).setVisible(visible),
-        ),
         onOpenSettings: () {},
       );
       return;
     }
     if (index == BottomNavBar.timelineIndex) {
+      ref.read(mainNavTabProvider.notifier).state = MainNavTab.timeline;
+      Navigator.of(context).maybePop();
+      return;
+    }
+    if (index == BottomNavBar.filesIndex) {
+      ref.read(mainNavTabProvider.notifier).state = MainNavTab.files;
       Navigator.of(context).maybePop();
     }
   }
@@ -428,19 +435,48 @@ class SettingsPage extends ConsumerWidget {
           AppSurfaceCard(
             color: scheme.surfaceContainerLowest,
             padding: const EdgeInsets.all(AppConstants.md),
-            child: AppSegmentedControl<String>(
-              key: const Key('settingsThemeMode'),
-              options: const <AppSegmentOption<String>>[
-                AppSegmentOption('跟随系统', 'system'),
-                AppSegmentOption('亮色', 'light'),
-                AppSegmentOption('暗色', 'dark'),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                AppSegmentedControl<String>(
+                  key: const Key('settingsThemeMode'),
+                  options: const <AppSegmentOption<String>>[
+                    AppSegmentOption('跟随系统', 'system'),
+                    AppSegmentOption('亮色', 'light'),
+                    AppSegmentOption('暗色', 'dark'),
+                  ],
+                  selected: settings.themeMode,
+                  onChanged: (next) => unawaited(
+                    ref
+                        .read(settingsProvider.notifier)
+                        .update((s) => s.setThemeMode(next)),
+                  ),
+                ),
+                const SizedBox(height: AppConstants.md),
+                Text(
+                  '分类卡配色',
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: context.timelineTokens.axisLabel,
+                  ),
+                ),
+                const SizedBox(height: AppConstants.sm),
+                AppSegmentedControl<String>(
+                  key: const Key('settingsDeckColorStyle'),
+                  options: DeckColorStyle.values
+                      .map((s) => AppSegmentOption(s.label, s.storageKey))
+                      .toList(growable: false),
+                  selected: settings.deckColorStyle,
+                  onChanged: (next) => unawaited(
+                    ref
+                        .read(settingsProvider.notifier)
+                        .update((s) => s.setDeckColorStyle(next)),
+                  ),
+                ),
+                const SizedBox(height: AppConstants.sm),
+                _DeckStylePreviewRow(
+                  style: DeckColorStyle.fromStorageKey(settings.deckColorStyle),
+                ),
               ],
-              selected: settings.themeMode,
-              onChanged: (next) => unawaited(
-                ref
-                    .read(settingsProvider.notifier)
-                    .update((s) => s.setThemeMode(next)),
-              ),
             ),
           ),
           const SizedBox(height: AppConstants.lg),
@@ -627,6 +663,96 @@ class _DurationInputDialogState extends State<_DurationInputDialog> {
           child: const Text('确定'),
         ),
       ],
+    );
+  }
+}
+
+class _DeckStylePreviewRow extends StatelessWidget {
+  const _DeckStylePreviewRow({required this.style});
+
+  final DeckColorStyle style;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = context.isDark;
+    final scheme = Theme.of(context).colorScheme;
+    const samples = <({String name, int argb})>[
+      (name: '随记', argb: 0xFFE74C3C),
+      (name: '工作', argb: 0xFF4A90D9),
+      (name: '节点', argb: 0xFF9B59B6),
+    ];
+
+    return Row(
+      children: <Widget>[
+        for (int i = 0; i < samples.length; i++) ...<Widget>[
+          if (i > 0) const SizedBox(width: 6),
+          Expanded(
+            child: _buildSample(
+              sample: samples[i],
+              selected: i == 2,
+              dark: dark,
+              scheme: scheme,
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildSample({
+    required ({String name, int argb}) sample,
+    required bool selected,
+    required bool dark,
+    required ColorScheme scheme,
+  }) {
+    final visual = AppColors.resolveDeckVisual(
+      style: style,
+      accent: Color(sample.argb),
+      dark: dark,
+      selected: selected,
+      scheme: scheme,
+    );
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: visual.fill,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: visual.border,
+          width: selected ? 1.5 : 0.8,
+        ),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: <Widget>[
+          Container(
+            width: 16,
+            height: 16,
+            decoration: BoxDecoration(
+              color: visual.iconBg,
+              shape: visual.iconShape,
+              borderRadius: visual.iconShape == BoxShape.circle
+                  ? null
+                  : BorderRadius.circular(4),
+            ),
+            child: Icon(Icons.bolt_rounded, size: 11, color: visual.iconColor),
+          ),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              sample.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: visual.textColor,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

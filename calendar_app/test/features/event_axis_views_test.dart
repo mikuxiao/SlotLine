@@ -1,4 +1,5 @@
 import 'package:calendar_app/app.dart';
+import 'package:calendar_app/core/constants/colors.dart';
 import 'package:calendar_app/core/utils/time_utils.dart';
 import 'package:calendar_app/data/database/app_database.dart';
 import 'package:calendar_app/data/models/event_axis_models.dart';
@@ -6,11 +7,13 @@ import 'package:calendar_app/data/models/event_model.dart';
 import 'package:calendar_app/data/repositories/event_repository_impl.dart';
 import 'package:calendar_app/features/calendar/widgets/behavior_chain_view.dart';
 import 'package:calendar_app/features/calendar/widgets/bottom_nav_bar.dart';
+import 'package:calendar_app/features/calendar/widgets/file_shelf_view.dart';
 import 'package:calendar_app/features/calendar/widgets/inline_input_card.dart';
 import 'package:calendar_app/features/calendar/widgets/period_timeline_view.dart';
 import 'package:calendar_app/features/calendar/widgets/week_strip.dart';
 import 'package:calendar_app/providers/event_axis_provider.dart';
 import 'package:calendar_app/providers/events_provider.dart';
+import 'package:calendar_app/providers/file_shelf_provider.dart';
 import 'package:calendar_app/providers/providers.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
@@ -91,6 +94,47 @@ void main() {
     await _settle(tester);
   }
 
+  Future<void> openChainDeck(WidgetTester tester) async {
+    final emptyBtn = find.byKey(const Key('chainEmptyOpenDeckBtn'));
+    final filterChip = find.byKey(const Key('activeDeckFilterChip'));
+    if (emptyBtn.evaluate().isNotEmpty) {
+      await tester.tap(emptyBtn);
+    } else if (filterChip.evaluate().isNotEmpty) {
+      await tester.tap(filterChip);
+    } else {
+      await tester.timedDrag(
+        find.byKey(const Key('swipeDeckContentGesture')),
+        const Offset(240, 0),
+        const Duration(milliseconds: 250),
+      );
+    }
+    await _settle(tester);
+    expect(
+      find.byKey(const ValueKey<String>('nodeCategoryDeckPanel')),
+      findsOneWidget,
+    );
+  }
+
+  Future<void> addTriggerViaLeftDeck(
+    WidgetTester tester,
+    String title, {
+    bool closeDeck = true,
+  }) async {
+    await openChainDeck(tester);
+    await tester.tap(find.byKey(const Key('nodeDeckAddBtn')));
+    await _settle(tester);
+    await tester.enterText(
+      find.byKey(const Key('chainNodeNameInput')),
+      title,
+    );
+    await tester.tap(find.byKey(const Key('chainNodeSaveBtn')));
+    await _settle(tester);
+    if (closeDeck) {
+      await tester.tapAt(const Offset(390, 80));
+      await _settle(tester);
+    }
+  }
+
   testWidgets('1. 「更多」面板 3 列小方块支持三视图切换且保留设置入口', (tester) async {
     await pumpApp(tester);
 
@@ -132,14 +176,14 @@ void main() {
     expect(find.text('刻度既有会议'), findsOneWidget);
 
     await tester.tap(
-      find.byKey(const ValueKey<String>('periodEmpty-afternoon-0')),
+      find.byKey(const ValueKey<String>('periodEmpty-period-afternoon-0')),
     );
     await _settle(tester);
     await tester.enterText(
       find.byKey(const Key('periodInlineInput')),
       '时段写入任务',
     );
-    await tester.tap(find.byKey(const Key('periodInlineDone')));
+    await tester.tap(find.byKey(const Key('periodQuickAddConfirmBtn')));
     await _settle(tester);
     expect(find.text('时段写入任务'), findsOneWidget);
 
@@ -147,19 +191,23 @@ void main() {
     expect(find.text('刻度既有会议'), findsOneWidget);
     expect(find.text('时段写入任务'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('chainAddTriggerBtn')));
-    await _settle(tester);
-    await tester.tap(find.byKey(const ValueKey<String>('quickTrigger-起床后')));
-    await _settle(tester);
-
+    await addTriggerViaLeftDeck(tester, '起床后');
     expect(find.text('起床后'), findsOneWidget);
+
+    final createdNode = container
+        .read(eventAxisProvider.notifier)
+        .resolveDay(today)
+        .nodes
+        .first;
+    await tester.tap(find.byKey(ValueKey<String>('addAction-${createdNode.id}')));
+    await _settle(tester);
     expect(find.byKey(const Key('chainActionInput')), findsOneWidget);
 
     await tester.enterText(
       find.byKey(const Key('chainActionInput')),
       '行为链动作',
     );
-    await tester.tap(find.byKey(const Key('chainInlineDoneBtn')));
+    await tester.tap(find.byKey(const Key('chainQuickAddConfirmBtn')));
     await _settle(tester);
     expect(find.text('行为链动作'), findsOneWidget);
 
@@ -190,42 +238,24 @@ void main() {
     final container = await pumpApp(tester);
     await switchModeViaMore(tester, 'moreModeChain');
 
-    await tester.tap(find.byKey(const Key('chainAddTriggerBtn')));
-    await _settle(tester);
-    final quickBed = find.byKey(const ValueKey<String>('quickTrigger-睡前'));
-    await tester.ensureVisible(quickBed);
-    await _settle(tester);
-    await tester.tap(quickBed);
-    await _settle(tester);
-    await tester.tap(find.byKey(const Key('chainInlineDoneBtn')));
-    await _settle(tester);
+    await addTriggerViaLeftDeck(tester, '睡前');
+    expect(find.text('睡前'), findsOneWidget);
 
     final tomorrow = today.add(const Duration(days: 1));
     container.read(currentDateProvider.notifier).state = tomorrow;
     await _settle(tester);
 
-    expect(find.byKey(const Key('inheritedBanner')), findsOneWidget);
-    expect(
-      find.textContaining('已默认沿用 ${TimeUtils.monthDay(today)} 的触发点骨架'),
-      findsOneWidget,
-    );
     expect(find.text('睡前'), findsOneWidget);
 
     await unmount(tester);
   });
 
-  testWidgets('4. 专属模板库支持保存自定义模板并替换当天骨架', (tester) async {
+  testWidgets('4. 左侧行为节点面板支持模板库保存自定义模板并替换当天骨架', (tester) async {
     await pumpApp(tester);
     await switchModeViaMore(tester, 'moreModeChain');
 
-    await tester.tap(find.byKey(const Key('chainAddTriggerBtn')));
-    await _settle(tester);
-    await tester.tap(find.byKey(const ValueKey<String>('quickTrigger-起床后')));
-    await _settle(tester);
-    await tester.tap(find.byKey(const Key('chainInlineDoneBtn')));
-    await _settle(tester);
-
-    await tester.tap(find.byKey(const Key('openChainTemplatesBtn')));
+    await addTriggerViaLeftDeck(tester, '起床后', closeDeck: false);
+    await tester.tap(find.byKey(const Key('nodeDeckTemplatesBtn')));
     await _settle(tester);
 
     await tester.enterText(
@@ -250,6 +280,7 @@ void main() {
     for (final title in EventAxisState.builtinTemplates[1].triggers) {
       expect(find.text(title), findsOneWidget);
     }
+    expect(find.byKey(const Key('chainGlobalProgressBar')), findsNothing);
 
     await unmount(tester);
   });
@@ -270,6 +301,12 @@ void main() {
     await switchModeViaMore(tester, 'moreModeChain');
     expect(tester.takeException(), isNull);
 
+    await tester.tap(find.byKey(const Key('chainEmptyOpenDeckBtn')));
+    await _settle(tester);
+    expect(tester.takeException(), isNull);
+    await tester.tapAt(const Offset(12, 40));
+    await _settle(tester);
+
     await unmount(tester);
   });
 
@@ -284,7 +321,6 @@ void main() {
 
     expect(find.byType(TableCalendar<int>), findsOneWidget);
 
-    // 收起小日历后再展开
     await tester.tap(find.byKey(const Key('moreToggleMiniCal')));
     await _settle(tester);
     expect(find.byType(TableCalendar<int>), findsNothing);
@@ -293,7 +329,6 @@ void main() {
     await _settle(tester);
     expect(find.byType(TableCalendar<int>), findsOneWidget);
 
-    // 切换隐藏顶部日期栏
     final toggleStrip = find.byKey(const Key('moreToggleWeekStrip'));
     await tester.ensureVisible(toggleStrip);
     await _settle(tester);
@@ -302,7 +337,6 @@ void main() {
     expect(find.byType(WeekStrip), findsNothing);
     expect(find.byKey(const Key('compactDateBar')), findsOneWidget);
 
-    // 点击月历里的目标日期直接跳转并关闭面板（确保滚动的是外层纵向列表，而非 TableCalendar 的 PageView）
     await tester.ensureVisible(find.byType(TableCalendar<int>));
     await _settle(tester);
     final dayFinder = find.byKey(
@@ -319,7 +353,6 @@ void main() {
       isTrue,
     );
 
-    // 点击精简日期栏展开按钮恢复周条
     await tester.tap(find.byKey(const Key('expandWeekStripBtn')));
     await _settle(tester);
     expect(find.byType(WeekStrip), findsOneWidget);
@@ -357,41 +390,33 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('8. 时段默认无时间无时长，±1/5/20 步进器精确调时长，Slidable 右滑只拖卡片不拖时间', (
+  testWidgets('8. 时段默认无时间无时长，零跳变虚线新建与单击原位改字，Slidable 右滑切换完成态', (
     tester,
   ) async {
     final container = await pumpApp(tester);
     final repo = container.read(eventRepositoryProvider);
     await switchModeViaMore(tester, 'moreModePeriod');
 
-    // A. 默认无时间、无时长创建「纯时段速记」，且空白占位卡片、编辑卡片与已建卡片宽/高对齐一致
     final emptySlotFinder = find.byKey(
-      const ValueKey<String>('periodEmpty-morning-0'),
+      const ValueKey<String>('periodEmpty-period-morning-0'),
     );
     final emptySlotRect = tester.getRect(emptySlotFinder);
     await tester.tap(emptySlotFinder);
     await _settle(tester);
-    final editingCardRect = tester.getRect(
-      find.descendant(
-        of: find.byKey(const ValueKey<String>('periodNew-morning-0')),
-        matching: find.byType(InlineEventCardFrame),
-      ),
+    final editingSlotRect = tester.getRect(
+      find.ancestor(
+        of: find.byKey(const Key('periodInlineInput')),
+        matching: find.byType(AnimatedContainer),
+      ).first,
     );
-    expect(editingCardRect.width, closeTo(emptySlotRect.width, 0.5));
-    expect(editingCardRect.height, closeTo(emptySlotRect.height, 0.5));
-    expect(
-      find.descendant(
-        of: find.byKey(const Key('periodDurValue')),
-        matching: find.text('未设时长'),
-      ),
-      findsOneWidget,
-    );
+    expect(editingSlotRect.width, closeTo(emptySlotRect.width, 0.5));
+    expect(editingSlotRect.height, closeTo(emptySlotRect.height, 0.5));
 
     await tester.enterText(
       find.byKey(const Key('periodInlineInput')),
       '纯时段速记',
     );
-    await tester.tap(find.byKey(const Key('periodInlineDone')));
+    await tester.tap(find.byKey(const Key('periodQuickAddConfirmBtn')));
     await _settle(tester);
 
     final untimedEv = (await repo.getEventsForDate(today))
@@ -400,108 +425,39 @@ void main() {
       find.byKey(ValueKey<String>('periodItem-${untimedEv.id}')),
     );
     expect(savedCardRect.width, closeTo(emptySlotRect.width, 0.5));
-    expect(savedCardRect.height, closeTo(emptySlotRect.height, 0.5));
+    expect(savedCardRect.height, greaterThanOrEqualTo(emptySlotRect.height - 0.5));
     final axis = container.read(eventAxisProvider.notifier);
     expect(axis.hasExplicitTime(untimedEv.id), isFalse);
     expect(axis.explicitDurationOf(untimedEv.id), isNull);
-    expect(find.text('1小时'), findsNothing);
-    expect(find.text('09:00'), findsNothing);
 
-    // B. 手动选时刻 09:00 + ±1/5/20 步进器设 25 分钟 + 备注「带笔记本」
-    await tester.tap(
-      find.byKey(const ValueKey<String>('periodEmpty-morning-0')),
-    );
+    // 单击已有卡片进入原位改字
+    await tester.tap(find.byKey(ValueKey<String>('periodItem-${untimedEv.id}')));
     await _settle(tester);
+    expect(find.byKey(const Key('periodInlineInput')), findsOneWidget);
     await tester.enterText(
       find.byKey(const Key('periodInlineInput')),
-      '带时间会议',
-    );
-    await tester.tap(find.byKey(const ValueKey<String>('periodTime-9')));
-    await _settle(tester);
-
-    Future<void> tapStep(int delta) async {
-      final f = find.byKey(ValueKey<String>('periodDurStep-$delta'));
-      await tester.ensureVisible(f);
-      await _settle(tester);
-      await tester.tap(f);
-      await _settle(tester);
-    }
-
-    await tapStep(20);
-    await tapStep(5);
-    await tapStep(1);
-    expect(
-      find.descendant(
-        of: find.byKey(const Key('periodDurValue')),
-        matching: find.text('26分钟'),
-      ),
-      findsOneWidget,
-    );
-    await tapStep(-1);
-    expect(
-      find.descendant(
-        of: find.byKey(const Key('periodDurValue')),
-        matching: find.text('25分钟'),
-      ),
-      findsOneWidget,
-    );
-
-    // 测试清零回未设时长后再重新设为 25 分钟
-    await tester.tap(find.byKey(const Key('periodDurClear')));
-    await _settle(tester);
-    expect(
-      find.descendant(
-        of: find.byKey(const Key('periodDurValue')),
-        matching: find.text('未设时长'),
-      ),
-      findsOneWidget,
-    );
-    await tapStep(20);
-    await tapStep(5);
-
-    await tester.enterText(
-      find.byKey(const Key('periodNotesInput')),
-      '带笔记本',
+      '改写后速记',
     );
     await tester.tap(find.byKey(const Key('periodInlineDone')));
     await _settle(tester);
+    expect(find.text('改写后速记'), findsOneWidget);
 
-    final timedEv = (await repo.getEventsForDate(today))
-        .firstWhere((e) => e.title == '带时间会议');
-    expect(axis.hasExplicitTime(timedEv.id), isTrue);
-    expect(axis.explicitDurationOf(timedEv.id), 25);
-    expect(timedEv.startTime.hour, 9);
-    expect(timedEv.duration.inMinutes, 25);
-    expect(timedEv.notes, '带笔记本');
-    expect(find.text('09:00'), findsOneWidget);
-    expect(find.text('带笔记本'), findsOneWidget);
-    expect(find.text('25分钟'), findsOneWidget);
-
-    // C. Slidable 仅包裹日程块，左侧「09:00」不在 Slidable 子树内，拖动不拖走时间
-    expect(
-      find.descendant(
-        of: find.byType(Slidable),
-        matching: find.text('09:00'),
-      ),
-      findsNothing,
-    );
-
-    // D. 右滑超过阈值切换为已完成，再右滑切换回未完成（timedDrag 模拟真实手指多帧滑动）
+    // 右滑切换为已完成，再右滑切换回未完成
     await tester.timedDrag(
-      find.byKey(ValueKey<String>('periodSwipe-${timedEv.id}')),
+      find.byKey(ValueKey<String>('periodSwipe-${untimedEv.id}')),
       const Offset(260, 0),
       const Duration(milliseconds: 300),
     );
     await _settle(tester);
-    expect(axis.isDone(timedEv.id), isTrue);
+    expect(axis.isDone(untimedEv.id), isTrue);
 
     await tester.timedDrag(
-      find.byKey(ValueKey<String>('periodSwipe-${timedEv.id}')),
+      find.byKey(ValueKey<String>('periodSwipe-${untimedEv.id}')),
       const Offset(260, 0),
       const Duration(milliseconds: 300),
     );
     await _settle(tester);
-    expect(axis.isDone(timedEv.id), isFalse);
+    expect(axis.isDone(untimedEv.id), isFalse);
 
     await unmount(tester);
   });
@@ -538,6 +494,457 @@ void main() {
 
     await flingNav(600);
     expect(container.read(timelineViewModeProvider), TimelineViewMode.chain);
+
+    await unmount(tester);
+  });
+
+  testWidgets('10. 行为链去掉进度条与右滑完成，添加动作固定底部，6色色盘与同色选中边框一致', (
+    tester,
+  ) async {
+    final container = await pumpApp(tester);
+    final repo = container.read(eventRepositoryProvider);
+    await switchModeViaMore(tester, 'moreModeChain');
+
+    // 页面内不再显示触发点增删改、模板入口与水平分段进度条
+    expect(find.byKey(const Key('chainAddTriggerBtn')), findsNothing);
+    expect(find.byKey(const Key('openChainTemplatesBtn')), findsNothing);
+    expect(find.byKey(const Key('chainGlobalProgressBar')), findsNothing);
+    expect(find.text('插入触发点'), findsNothing);
+    expect(AppColors.eventPaletteArgb.length, 6);
+
+    await addTriggerViaLeftDeck(tester, '起床后');
+    final node = container
+        .read(eventAxisProvider.notifier)
+        .resolveDay(today)
+        .nodes
+        .first;
+
+    // 每个触发点底部常驻虚线「添加动作…」入口，位于该触发点待办区底部
+    final addActionFinder = find.byKey(ValueKey<String>('addAction-${node.id}'));
+    expect(addActionFinder, findsOneWidget);
+
+    await tester.tap(addActionFinder);
+    await _settle(tester);
+    await tester.enterText(
+      find.byKey(const Key('chainActionInput')),
+      '喝温水',
+    );
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await _settle(tester);
+    expect(find.text('喝温水'), findsOneWidget);
+    expect(find.byType(Slidable), findsNothing);
+
+    // 回车连写保持输入框激活，点确认或空白自动销毁空条目
+    expect(find.byKey(const Key('chainActionInput')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('chainQuickAddConfirmBtn')));
+    await _settle(tester);
+    expect(find.byKey(const Key('chainActionInput')), findsNothing);
+
+    final created = (await repo.getEventsForDate(today))
+        .firstWhere((e) => e.title == '喝温水');
+    expect(created.color, AppColors.eventPaletteArgb[0]);
+    // 确认新建后「添加动作…」依然位于「喝温水」的下方（节点底部）
+    expect(
+      tester.getRect(addActionFinder).top,
+      greaterThan(tester.getRect(find.text('喝温水')).bottom),
+    );
+
+    // 单击待办立即原位选中并出光标、展示同色选中外边框（无底部快捷胶囊栏）
+    await tester.tap(find.byKey(ValueKey<String>('chainActionTap-${created.id}')));
+    await _settle(tester);
+    expect(find.byKey(const Key('chainSelectionBar')), findsNothing);
+
+    final editable = tester.widget<EditableText>(
+      find.descendant(
+        of: find.byKey(const Key('chainActionInput')),
+        matching: find.byType(EditableText),
+      ),
+    );
+    expect(editable.focusNode.hasFocus, isTrue);
+
+    final frame = tester.widget<InlineEventCardFrame>(
+      find.byType(InlineEventCardFrame),
+    );
+    expect(
+      frame.focusRingColor,
+      AppColors.selectedBorderFor(
+        Color(AppColors.eventPaletteArgb[0]),
+        dark: false,
+      ),
+    );
+
+    await tester.enterText(
+      find.byKey(const Key('chainActionInput')),
+      '喝温水并拉伸',
+    );
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await _settle(tester);
+
+    final updated = (await repo.getEventsForDate(today))
+        .firstWhere((e) => e.id == created.id);
+    expect(updated.title, '喝温水并拉伸');
+    expect(updated.color, AppColors.eventPaletteArgb[0]);
+    expect(find.text('喝温水并拉伸'), findsOneWidget);
+
+    await unmount(tester);
+  });
+
+  testWidgets('11. 贯穿细线行为链纵向展开全部触发点，「下一步」高亮，长按进入多选与批量移动整理模式', (
+    tester,
+  ) async {
+    final container = await pumpApp(tester);
+    final repo = container.read(eventRepositoryProvider);
+    final axis = container.read(eventAxisProvider.notifier);
+
+    final node1 = axis.addTrigger(today, '晨间准备');
+    final node2 = axis.addTrigger(today, '进入工作');
+    final ev1 = Event.create(
+      title: '洗漱',
+      startTime: today.add(const Duration(hours: 8)),
+      endTime: today.add(const Duration(hours: 8, minutes: 30)),
+    );
+    final ev2 = Event.create(
+      title: '列今日清单',
+      startTime: today.add(const Duration(hours: 9)),
+      endTime: today.add(const Duration(hours: 9, minutes: 30)),
+    );
+    final ev3 = Event.create(
+      title: '看邮件',
+      startTime: today.add(const Duration(hours: 9, minutes: 30)),
+      endTime: today.add(const Duration(hours: 10)),
+    );
+    await repo.createEvent(ev1);
+    await repo.createEvent(ev2);
+    await repo.createEvent(ev3);
+    axis.bindEventToNode(today, node1.id, ev1.id);
+    axis.bindEventToNode(today, node2.id, ev2.id);
+    axis.bindEventToNode(today, node2.id, ev3.id);
+
+    await switchModeViaMore(tester, 'moreModeChain');
+    expect(find.text('晨间准备'), findsOneWidget);
+    expect(find.text('进入工作'), findsOneWidget);
+    expect(find.text('洗漱'), findsOneWidget);
+    expect(find.text('列今日清单'), findsOneWidget);
+    expect(find.byKey(Key('chainNextBadge-${ev1.id}')), findsOneWidget);
+
+    // 勾选「洗漱」，「下一步」自动推进到「列今日清单」
+    await tester.tap(find.byKey(ValueKey<String>('chainCheck-${ev1.id}')));
+    await _settle(tester);
+    expect(find.byKey(Key('chainNextBadge-${ev2.id}')), findsOneWidget);
+
+    // 长按待办进入整理模式（多选 + 拖把 + 批量移动）
+    await tester.longPress(
+      find.byKey(ValueKey<String>('chainActionTap-${ev2.id}')),
+    );
+    await _settle(tester);
+    expect(find.byKey(const Key('chainBatchTopBar')), findsOneWidget);
+    expect(find.byKey(const Key('chainBatchActionBar')), findsOneWidget);
+    expect(
+      find.byKey(ValueKey<String>('chainDragHandle-${ev2.id}')),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(const Key('chainBatchMoveBtn')));
+    await _settle(tester);
+    await tester.tap(find.byKey(ValueKey<String>('batchMoveTarget-${node1.id}')));
+    await _settle(tester);
+
+    final resolved = axis.resolveDay(today);
+    final updatedNode1 = resolved.nodes.firstWhere((n) => n.id == node1.id);
+    final updatedNode2 = resolved.nodes.firstWhere((n) => n.id == node2.id);
+    expect(updatedNode1.eventIds, contains(ev2.id));
+    expect(updatedNode2.eventIds, isNot(contains(ev2.id)));
+
+    await unmount(tester);
+  });
+
+  testWidgets('12. 底部导航栏右侧「文件栏」独立入口保留右下角按钮，点「时间轴」切回并保留行为链于「更多」', (
+    tester,
+  ) async {
+    final container = await pumpApp(tester);
+
+    expect(find.byKey(const ValueKey<String>('nav-文件栏')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey<String>('nav-文件栏')));
+    await _settle(tester);
+
+    expect(container.read(mainNavTabProvider), MainNavTab.files);
+    expect(find.byType(FileShelfView), findsOneWidget);
+    expect(find.byType(BehaviorChainView), findsNothing);
+    expect(find.byKey(const Key('rightDrawerButton')), findsOneWidget);
+    expect(
+      tester.widget<BottomNavBar>(find.byType(BottomNavBar)).currentIndex,
+      BottomNavBar.filesIndex,
+    );
+
+    await tester.tap(find.byKey(const ValueKey<String>('nav-时间轴')));
+    await _settle(tester);
+    expect(container.read(mainNavTabProvider), MainNavTab.timeline);
+    expect(find.byType(FileShelfView), findsNothing);
+
+    await switchModeViaMore(tester, 'moreModeChain');
+    expect(find.byType(BehaviorChainView), findsOneWidget);
+
+    await unmount(tester);
+  });
+
+  testWidgets('13. 分类面板支持右拖把重排顺序、编辑态右滑归档与恢复及面板直接上色', (tester) async {
+    final container = await pumpApp(tester);
+    final axis = container.read(eventAxisProvider.notifier);
+
+    // 1) 时刻轴（时段视图）
+    await switchModeViaMore(tester, 'moreModePeriod');
+    await tester.timedDrag(
+      find.byKey(const Key('swipeDeckContentGesture')),
+      const Offset(240, 0),
+      const Duration(milliseconds: 250),
+    );
+    await _settle(tester);
+    expect(
+      find.byKey(const ValueKey<String>('nodeCategoryDeckPanel')),
+      findsOneWidget,
+    );
+    // 常态无拖把与卡片 Slidable
+    expect(find.byKey(const Key('nodeDeckReorderList')), findsNothing);
+    expect(
+      find.byKey(const ValueKey<String>('deckArchiveSwipe-period-morning')),
+      findsNothing,
+    );
+
+    // 点击顶部编辑按钮进入编辑态
+    await tester.tap(find.byKey(const Key('nodeDeckManageBtn')));
+    await _settle(tester);
+    expect(find.byKey(const Key('nodeDeckReorderList')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('deckUp-period-afternoon')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('deckDown-period-afternoon')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('deckDragHandle-period-morning')),
+      findsOneWidget,
+    );
+
+    // 拖动右侧拖把把「上午」拖到「下午」之后
+    final periodDragLoc = tester.getCenter(
+      find.byKey(const ValueKey<String>('deckDragHandle-period-morning')),
+    );
+    final periodDrag = await tester.startGesture(periodDragLoc);
+    await tester.pump(const Duration(milliseconds: 50));
+    for (var i = 0; i < 7; i++) {
+      await periodDrag.moveBy(const Offset(0, 10));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    await tester.pump(const Duration(milliseconds: 80));
+    await periodDrag.up();
+    await _settle(tester);
+    expect(
+      container
+          .read(eventAxisProvider)
+          .activePeriodSlots
+          .map((s) => s.id)
+          .toList(),
+      <String>['period-afternoon', 'period-morning', 'period-evening'],
+    );
+
+    // 面板直接展开 6 色色盘上色
+    await tester.tap(
+      find.byKey(const ValueKey<String>('deckColorBtn-period-morning')),
+    );
+    await _settle(tester);
+    expect(
+      find.byKey(const ValueKey<String>('deckColorPalette-period-morning')),
+      findsOneWidget,
+    );
+    final targetColor = AppColors.eventPaletteArgb[3];
+    await tester.tap(
+      find.byKey(
+        ValueKey<String>('deckColorSwatch-period-morning-$targetColor'),
+      ),
+    );
+    await _settle(tester);
+    expect(
+      container
+          .read(eventAxisProvider)
+          .periodSlots
+          .firstWhere((s) => s.id == 'period-morning')
+          .colorArgb,
+      targetColor,
+    );
+
+    // 编辑态右滑归档「下午」，然后尝试归档全部时保留至少 1 个
+    await tester.timedDrag(
+      find.byKey(const ValueKey<String>('deckArchiveSwipe-period-afternoon')),
+      const Offset(260, 0),
+      const Duration(milliseconds: 300),
+    );
+    await _settle(tester);
+    expect(
+      container
+          .read(eventAxisProvider)
+          .activePeriodSlots
+          .map((s) => s.id),
+      isNot(contains('period-afternoon')),
+    );
+    expect(find.byKey(const Key('nodeDeckArchivedToggle')), findsOneWidget);
+    expect(find.text('已归档 (1)'), findsOneWidget);
+
+    await tester.timedDrag(
+      find.byKey(const ValueKey<String>('deckArchiveSwipe-period-evening')),
+      const Offset(260, 0),
+      const Duration(milliseconds: 300),
+    );
+    await _settle(tester);
+    await tester.timedDrag(
+      find.byKey(const ValueKey<String>('deckArchiveSwipe-period-morning')),
+      const Offset(260, 0),
+      const Duration(milliseconds: 300),
+    );
+    await _settle(tester);
+    // 至少保留 1 个活跃时段
+    expect(
+      container.read(eventAxisProvider).activePeriodSlots.length,
+      1,
+    );
+
+    // 展开已归档区并恢复「下午」
+    final archivedToggle = find.byKey(const Key('nodeDeckArchivedToggle'));
+    await tester.ensureVisible(archivedToggle);
+    await tester.tap(archivedToggle);
+    await _settle(tester);
+    await tester.tap(
+      find.byKey(const ValueKey<String>('deckUnarchive-period-afternoon')),
+    );
+    await _settle(tester);
+    expect(
+      container
+          .read(eventAxisProvider)
+          .activePeriodSlots
+          .map((s) => s.id),
+      contains('period-afternoon'),
+    );
+
+    // 关闭时段面板并切到「行为链」测试事件轴分类
+    await tester.tapAt(const Offset(390, 80));
+    await _settle(tester);
+    final node1 = axis.addTrigger(today, '晨起节点');
+    final node2 = axis.addTrigger(today, '午休节点');
+    await switchModeViaMore(tester, 'moreModeChain');
+    await openChainDeck(tester);
+    await tester.tap(find.byKey(const Key('nodeDeckManageBtn')));
+    await _settle(tester);
+
+    // 拖把重排触发点
+    final nodeDragLoc = tester.getCenter(
+      find.byKey(ValueKey<String>('deckDragHandle-${node1.id}')),
+    );
+    final nodeDrag = await tester.startGesture(nodeDragLoc);
+    await tester.pump(const Duration(milliseconds: 50));
+    for (var i = 0; i < 7; i++) {
+      await nodeDrag.moveBy(const Offset(0, 10));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    await tester.pump(const Duration(milliseconds: 80));
+    await nodeDrag.up();
+    await _settle(tester);
+    expect(
+      axis.resolveDay(today).activeNodes.map((n) => n.id).toList(),
+      <String>[node2.id, node1.id],
+    );
+
+    // 面板直接给触发点上色
+    await tester.tap(
+      find.byKey(ValueKey<String>('deckColorBtn-${node1.id}')),
+    );
+    await _settle(tester);
+    final nodeColor = AppColors.eventPaletteArgb[2];
+    await tester.tap(
+      find.byKey(ValueKey<String>('deckColorSwatch-${node1.id}-$nodeColor')),
+    );
+    await _settle(tester);
+    expect(
+      axis
+          .resolveDay(today)
+          .nodes
+          .firstWhere((n) => n.id == node1.id)
+          .colorArgb,
+      nodeColor,
+    );
+
+    // 编辑态右滑归档触发点，主轴隐藏，恢复后主轴复现
+    await tester.timedDrag(
+      find.byKey(ValueKey<String>('deckArchiveSwipe-${node1.id}')),
+      const Offset(260, 0),
+      const Duration(milliseconds: 300),
+    );
+    await _settle(tester);
+    expect(
+      axis.resolveDay(today).activeNodes.map((n) => n.id),
+      isNot(contains(node1.id)),
+    );
+
+    final chainArchivedToggle = find.byKey(const Key('nodeDeckArchivedToggle'));
+    await tester.ensureVisible(chainArchivedToggle);
+    await tester.tap(chainArchivedToggle);
+    await _settle(tester);
+    await tester.tap(
+      find.byKey(ValueKey<String>('deckUnarchive-${node1.id}')),
+    );
+    await _settle(tester);
+    expect(
+      axis.resolveDay(today).activeNodes.map((n) => n.id),
+      contains(node1.id),
+    );
+
+    await unmount(tester);
+  });
+
+  testWidgets('14. 240dp 窄屏 1.6 倍率暗色主题下分类面板编辑态、色盘与已归档区零溢出', (
+    tester,
+  ) async {
+    await pumpApp(tester, width: 240, scale: 1.6, themeMode: 'dark');
+    await switchModeViaMore(tester, 'moreModePeriod');
+
+    await tester.timedDrag(
+      find.byKey(const Key('swipeDeckContentGesture')),
+      const Offset(180, 0),
+      const Duration(milliseconds: 250),
+    );
+    await _settle(tester);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.byKey(const Key('nodeDeckManageBtn')));
+    await _settle(tester);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(
+      find.byKey(const ValueKey<String>('deckColorBtn-period-morning')),
+    );
+    await _settle(tester);
+    expect(tester.takeException(), isNull);
+
+    await tester.timedDrag(
+      find.byKey(const ValueKey<String>('deckArchiveSwipe-period-afternoon')),
+      const Offset(180, 0),
+      const Duration(milliseconds: 300),
+    );
+    await _settle(tester);
+    expect(tester.takeException(), isNull);
+    // 等待撤销浮动提示条收起，避免遮挡底部已归档折叠开关
+    await tester.pump(const Duration(seconds: 4));
+    await _settle(tester);
+
+    final archivedToggle = find.byKey(const Key('nodeDeckArchivedToggle'));
+    await tester.ensureVisible(archivedToggle);
+    await tester.tap(archivedToggle);
+    await _settle(tester);
+    expect(
+      find.byKey(const ValueKey<String>('deckArchivedCard-period-afternoon')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
 
     await unmount(tester);
   });

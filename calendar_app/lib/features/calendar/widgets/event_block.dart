@@ -277,17 +277,19 @@ class _Stripe extends StatelessWidget {
 class EventBlockStyle {
   const EventBlockStyle._();
 
-  static Color fill(Color base, {required bool dark, bool sliver = false}) =>
-      dark
-      ? AppColors.darkFillFor(base)
-      : Color.lerp(
-          Colors.white,
-          base,
-          sliver ? AppConstants.blockSliverFill : AppConstants.blockLightFill,
-        )!;
+  static Color fill(Color base, {required bool dark, bool sliver = false}) {
+    if (dark) return AppColors.darkFillFor(base);
+    if (sliver) {
+      return Color.lerp(Colors.white, base, AppConstants.blockSliverFill)!;
+    }
+    return AppColors.lightFillFor(base);
+  }
 
   static Color? ring(Color base, {required bool dark}) =>
-      dark ? null : Color.lerp(Colors.white, base, AppConstants.blockLightRing);
+      dark ? null : AppColors.lightRingFor(base);
+
+  static Color selectedBorder(Color base, {required bool dark}) =>
+      AppColors.selectedBorderFor(base, dark: dark);
 
   static Color stripe(Color base, {required bool dark}) => dark
       ? Colors.white.withValues(alpha: AppConstants.blockDarkStripeAlpha)

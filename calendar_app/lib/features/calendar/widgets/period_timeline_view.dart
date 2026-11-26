@@ -8,7 +8,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_slidable/flutter_slidable.dart';
 
 import '../../../core/constants/app_constants.dart';
-import '../../../core/constants/colors.dart';
 import '../../../core/theme/app_motion.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/time_utils.dart';
@@ -43,7 +42,7 @@ class PeriodTimelineView extends ConsumerStatefulWidget {
 
 class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
   static const int _emptyRowCount = 1;
-  static const double _cardRadius = 12.0;
+  static const double _cardRadius = AppConstants.blockRadius;
 
   final _textController = TextEditingController();
   final _focusNode = FocusNode();
@@ -100,7 +99,7 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
   }
 
   void _startEditExisting(Event event) {
-    final slots = ref.read(eventAxisProvider).periodSlots;
+    final slots = ref.read(eventAxisProvider).activePeriodSlots;
     final matched = EventAxisNotifier.matchPeriodSlot(event.startTime, slots);
     setState(() {
       _editingSlotId = matched.id;
@@ -146,7 +145,7 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
     final repo = ref.read(eventRepositoryProvider);
     final settings = ref.read(settingsProvider);
     final axisState = ref.read(eventAxisProvider);
-    final slots = axisState.periodSlots;
+    final slots = axisState.activePeriodSlots;
     final slot =
         slots.where((s) => s.id == slotId).firstOrNull ??
         EventAxisState.defaultPeriodSlots.first;
@@ -238,7 +237,7 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
     final dark = context.isDark;
     final minTarget = UiScale.minTouchTargetOf(context);
     final isToday = TimeUtils.isSameDay(widget.day, widget.now);
-    final allSlots = axisState.periodSlots;
+    final allSlots = axisState.activePeriodSlots;
     final currentSlot = EventAxisNotifier.matchPeriodSlot(widget.now, allSlots);
 
     final focusedSlot = activeSlotId == null
@@ -246,6 +245,8 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
         : allSlots.where((s) => s.id == activeSlotId).firstOrNull;
     final visibleSlots =
         focusedSlot != null ? <PeriodSlot>[focusedSlot] : allSlots;
+    final isSingleCategory = visibleSlots.length == 1;
+    final singleSlot = isSingleCategory ? visibleSlots.first : null;
 
     final grouped = <String, List<Event>>{
       for (final slot in allSlots) slot.id: <Event>[],
@@ -281,30 +282,58 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
         if (_isEditing) unawaited(_commitEditor(continueNext: false));
       },
       child: SlidableAutoCloseBehavior(
-        child: ListView(
+        child: CustomScrollView(
           key: const Key('periodTimelineList'),
-          padding: const EdgeInsets.fromLTRB(
-            0,
-            AppConstants.xs,
-            0,
-            AppConstants.xl * 3,
-          ),
-          children: <Widget>[
-            for (int i = 0; i < visibleSlots.length; i++)
-              _buildPeriodSection(
-                context: context,
-                slot: visibleSlots[i],
-                isFirst: i == 0,
-                isLast: i == visibleSlots.length - 1,
-                items: grouped[visibleSlots[i].id] ?? const <Event>[],
-                firstActiveEventId: firstActiveEventId,
-                isCurrentPeriod: isToday && currentSlot.id == visibleSlots[i].id,
-                axisState: axisState,
-                minTarget: minTarget,
-                tokens: tokens,
-                scheme: scheme,
-                guideLineColor: guideLineColor,
-                scaffoldBg: scaffoldBg,
+          slivers: <Widget>[
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(
+                0,
+                AppConstants.xs,
+                0,
+                isSingleCategory ? 0 : AppConstants.xl * 3,
+              ),
+              sliver: SliverList.list(
+                children: <Widget>[
+                  for (int i = 0; i < visibleSlots.length; i++)
+                    _buildPeriodSection(
+                      context: context,
+                      slot: visibleSlots[i],
+                      isFirst: i == 0,
+                      isLast: i == visibleSlots.length - 1,
+                      borderlessQuickAdd: isSingleCategory,
+                      items: grouped[visibleSlots[i].id] ?? const <Event>[],
+                      firstActiveEventId: firstActiveEventId,
+                      isCurrentPeriod:
+                          isToday && currentSlot.id == visibleSlots[i].id,
+                      axisState: axisState,
+                      minTarget: minTarget,
+                      tokens: tokens,
+                      scheme: scheme,
+                      guideLineColor: guideLineColor,
+                      scaffoldBg: scaffoldBg,
+                    ),
+                ],
+              ),
+            ),
+            if (singleSlot != null)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                fillOverscroll: true,
+                child: GestureDetector(
+                  key: const Key('periodSingleBlankHotzone'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    if (_isEditing) {
+                      unawaited(_commitEditor(continueNext: false));
+                    } else {
+                      _startEditNew(singleSlot, 0);
+                    }
+                  },
+                  child: const SizedBox(
+                    width: double.infinity,
+                    height: AppConstants.xl * 3,
+                  ),
+                ),
               ),
           ],
         ),
@@ -317,6 +346,7 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
     required PeriodSlot slot,
     required bool isFirst,
     required bool isLast,
+    required bool borderlessQuickAdd,
     required List<Event> items,
     required String? firstActiveEventId,
     required bool isCurrentPeriod,
@@ -333,7 +363,7 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
         .where((e) => axisState.doneEventIds.contains(e.id))
         .length;
     final allSlotDone = items.isNotEmpty && doneInSlot == items.length;
-    final dotColor = allSlotDone ? const Color(0xFF10B981) : scheme.primary;
+    final dotColor = allSlotDone ? const Color(0xFF10B981) : Color(slot.colorArgb);
     const axisCenterX = AppConstants.timeAxisWidth / 2;
     final headerTopPad = isFirst ? 8.0 : 20.0;
     const headerHeight = 28.0;
@@ -386,45 +416,88 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
                         ),
                       ),
                     ),
-                    Flexible(
-                      flex: 0,
-                      child: Text(
-                        slot.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTextStyles.blockTitle.copyWith(
-                          fontWeight: FontWeight.w700,
-                          color: scheme.onSurface,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      slot.rangeLabel,
-                      style: AppTextStyles.axisTick.copyWith(
-                        color: tokens.axisLabel,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
                     Expanded(
-                      child: Container(height: 1, color: guideLineColor),
-                    ),
-                    if (items.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(
-                          left: 8,
-                          right: AppConstants.lg,
-                        ),
-                        child: Text(
-                          '$doneInSlot/${items.length}',
-                          style: AppTextStyles.axisTick.copyWith(
-                            color: allSlotDone
-                                ? const Color(0xFF10B981)
-                                : tokens.axisLabel,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
+                      child: LayoutBuilder(
+                        builder: (BuildContext context, BoxConstraints constraints) {
+                          final bool hasCounter = items.isNotEmpty;
+                          final double textScale = MediaQuery.textScalerOf(
+                            context,
+                          ).scale(1.0).clamp(1.0, 2.0);
+                          final double reservedRight = hasCounter
+                              ? (36.0 + 34.0 * textScale)
+                              : AppConstants.lg;
+                          final double maxTitleWidth = math.max(
+                            0.0,
+                            constraints.maxWidth - reservedRight,
+                          );
+                          return Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: <Widget>[
+                              ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth: maxTitleWidth,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.center,
+                                  children: <Widget>[
+                                    Flexible(
+                                      child: Text(
+                                        slot.label,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: AppTextStyles.blockTitle
+                                            .copyWith(
+                                              fontWeight: FontWeight.w700,
+                                              color: scheme.onSurface,
+                                            ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      flex: 2,
+                                      child: Text(
+                                        slot.rangeLabel,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: AppTextStyles.axisTick.copyWith(
+                                          color: tokens.axisLabel,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (hasCounter) ...<Widget>[
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Container(
+                                    height: 1,
+                                    color: guideLineColor,
+                                  ),
+                                ),
+                                Padding(
+                                  padding: const EdgeInsets.only(
+                                    left: 10,
+                                    right: AppConstants.lg,
+                                  ),
+                                  child: Text(
+                                    '$doneInSlot/${items.length}',
+                                    maxLines: 1,
+                                    style: AppTextStyles.axisTick.copyWith(
+                                      color: allSlotDone
+                                          ? const Color(0xFF10B981)
+                                          : tokens.axisLabel,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          );
+                        },
                       ),
+                    ),
                   ],
                 ),
               ),
@@ -470,6 +543,7 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
                 _editingEventId == null &&
                 _editingSlotId == slot.id &&
                 _editingEmptyIndex == k,
+            borderlessIdle: borderlessQuickAdd,
             rowHeight: cardHeight,
             tokens: tokens,
             scheme: scheme,
@@ -570,6 +644,10 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
     final Color titleColor;
     final Color metaColor;
     final List<BoxShadow>? cardShadow;
+    final Color selectedAccent = EventBlockStyle.selectedBorder(
+      base,
+      dark: dark,
+    );
 
     if (done) {
       fill = dark ? scheme.surfaceContainerLow : const Color(0xFFF1F5F9);
@@ -583,28 +661,11 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
           : const Color(0xFF94A3B8);
       metaColor = titleColor;
       cardShadow = null;
-    } else if (isNextActive) {
-      final baseFill = EventBlockStyle.fill(base, dark: dark);
-      fill = dark
-          ? Color.lerp(baseFill, scheme.primary, 0.16)!
-          : Color.lerp(baseFill, scheme.primary, 0.08)!;
-      ring = scheme.primary.withValues(alpha: dark ? 0.55 : 0.38);
-      stripe = scheme.primary;
-      stripeWidth = 4.0;
-      titleColor = dark ? AppColors.onPrimary : const Color(0xFF0F172A);
-      metaColor = EventBlockStyle.metaColor(base, dark: dark);
-      cardShadow = <BoxShadow>[
-        BoxShadow(
-          color: scheme.primary.withValues(alpha: dark ? 0.16 : 0.07),
-          blurRadius: 6,
-          offset: const Offset(0, 2),
-        ),
-      ];
     } else {
       fill = EventBlockStyle.fill(base, dark: dark);
       ring = EventBlockStyle.ring(base, dark: dark);
       stripe = EventBlockStyle.stripe(base, dark: dark);
-      stripeWidth = AppConstants.blockStripeWidth;
+      stripeWidth = isNextActive ? 4.0 : AppConstants.blockStripeWidth;
       titleColor = EventBlockStyle.titleColor(base, dark: dark);
       metaColor = EventBlockStyle.metaColor(base, dark: dark);
       cardShadow = null;
@@ -723,7 +784,7 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
                                       vertical: 2,
                                     ),
                                     decoration: BoxDecoration(
-                                      color: scheme.primary,
+                                      color: selectedAccent,
                                       borderRadius: BorderRadius.circular(5),
                                     ),
                                     child: Text(
@@ -735,7 +796,9 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
                                             fontSize: 10,
                                             height: 1.1,
                                             fontWeight: FontWeight.w600,
-                                            color: scheme.onPrimary,
+                                            color: dark
+                                                ? const Color(0xFF111827)
+                                                : Colors.white,
                                           ),
                                     ),
                                   ),
@@ -869,6 +932,7 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
     required PeriodSlot slot,
     required int emptyIndex,
     required bool isActive,
+    bool borderlessIdle = false,
     required double rowHeight,
     required TimelineTokens tokens,
     required ColorScheme scheme,
@@ -878,6 +942,10 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
   }) {
     final dark = context.isDark;
     final animDuration = AppMotion.resolve(context, AppMotion.fast);
+    final isBorderlessIdle = borderlessIdle && !isActive;
+    final subtleHintColor = tokens.axisLabel.withValues(
+      alpha: dark ? 0.68 : 0.65,
+    );
     final dashColor = dark
         ? scheme.outlineVariant.withValues(alpha: 0.55)
         : const Color(0xFFCBD5E1);
@@ -892,12 +960,14 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
     final innerContent = SizedBox(
       height: rowHeight,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 0, 10, 0),
+        padding: isBorderlessIdle
+            ? const EdgeInsets.fromLTRB(0, 0, 10, 0)
+            : const EdgeInsets.fromLTRB(12, 0, 10, 0),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: <Widget>[
             SizedBox(
-              width: 24,
+              width: isBorderlessIdle ? 18 : 24,
               height: 24,
               child: Center(
                 child: AnimatedSwitcher(
@@ -921,12 +991,14 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
                           Icons.add_rounded,
                           key: const ValueKey<String>('quickAddPlus'),
                           size: 18,
-                          color: tokens.axisLabel,
+                          color: isBorderlessIdle
+                              ? subtleHintColor
+                              : tokens.axisLabel,
                         ),
                 ),
               ),
             ),
-            const SizedBox(width: 8),
+            SizedBox(width: isBorderlessIdle ? 6 : 8),
             Expanded(
               child: isActive
                   ? TextField(
@@ -956,12 +1028,17 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
                           unawaited(_commitEditor(continueNext: false)),
                     )
                   : Text(
-                      '点击写下${slot.label}安排…',
+                      isBorderlessIdle ? '添加动作…' : '点击写下${slot.label}安排…',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: Theme.of(
-                        context,
-                      ).textTheme.labelMedium?.copyWith(color: tokens.axisLabel),
+                      style: isBorderlessIdle
+                          ? textStyle.copyWith(
+                              fontWeight: FontWeight.w400,
+                              color: subtleHintColor,
+                            )
+                          : Theme.of(context).textTheme.labelMedium?.copyWith(
+                              color: tokens.axisLabel,
+                            ),
                     ),
             ),
             if (isActive) ...<Widget>[
@@ -1005,7 +1082,7 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
       ),
     );
 
-    return _buildTrackSlot(
+    final trackSlot = _buildTrackSlot(
       key: isActive
           ? _activeQuickAddKey
           : ValueKey<String>('periodQuickAdd-${slot.id}-$emptyIndex'),
@@ -1019,7 +1096,9 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
         curve: AppMotion.emphasized,
         height: rowHeight,
         decoration: BoxDecoration(
-          color: isActive ? activeFill : idleFill,
+          color: isActive
+              ? activeFill
+              : (isBorderlessIdle ? Colors.transparent : idleFill),
           borderRadius: BorderRadius.circular(_cardRadius),
           border: isActive
               ? Border.all(color: scheme.primary, width: 2.0)
@@ -1035,7 +1114,7 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
               : null,
         ),
         child: CustomPaint(
-          painter: isActive
+          painter: (isActive || isBorderlessIdle)
               ? null
               : _DashedRRectPainter(
                   color: dashColor,
@@ -1058,6 +1137,15 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
         ),
       ),
     );
+
+    if (isBorderlessIdle) {
+      return GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTap: () => _startEditNew(slot, emptyIndex),
+        child: trackSlot,
+      );
+    }
+    return trackSlot;
   }
 
   Widget _buildEditingRow({
@@ -1111,7 +1199,10 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 border: Border.all(
-                  color: scheme.primary.withValues(alpha: 0.65),
+                  color: EventBlockStyle.selectedBorder(
+                    baseColor,
+                    dark: context.isDark,
+                  ).withValues(alpha: 0.72),
                   width: 1.5,
                 ),
               ),

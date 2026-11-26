@@ -174,16 +174,16 @@ class DriftEventRepository implements EventRepository {
     );
     return <Event>[
       at(9, 0, 60, '晨会', AppColors.eventPaletteArgb[0]),
-      at(10, 30, 45, '产品评审', AppColors.eventPaletteArgb[1]),
-      at(11, 15, 20, '回消息', AppColors.eventPaletteArgb[2]),
-      at(11, 40, 15, '交周报', AppColors.eventPaletteArgb[3]),
-      at(12, 0, 60, '午饭', AppColors.eventPaletteArgb[4]),
+      at(10, 30, 45, '产品评审', AppColors.eventPaletteArgb[0]),
+      at(11, 15, 20, '回消息', AppColors.eventPaletteArgb[0]),
+      at(11, 40, 15, '交周报', AppColors.eventPaletteArgb[0]),
+      at(12, 0, 60, '午饭', AppColors.eventPaletteArgb[0]),
       at(14, 0, 90, '写代码', AppColors.eventPaletteArgb[0]),
-      at(14, 30, 30, '与设计对齐', AppColors.eventPaletteArgb[5]),
-      at(16, 0, 30, '运动', AppColors.eventPaletteArgb[6]),
-      at(17, 0, 60, '晚饭', AppColors.eventPaletteArgb[7]),
-      at(20, 30, 12, '泡茶', AppColors.eventPaletteArgb[2]),
-      at(20, 45, 10, '浇水', AppColors.eventPaletteArgb[1]),
+      at(14, 30, 30, '与设计对齐', AppColors.eventPaletteArgb[0]),
+      at(16, 0, 30, '运动', AppColors.eventPaletteArgb[0]),
+      at(17, 0, 60, '晚饭', AppColors.eventPaletteArgb[0]),
+      at(20, 30, 12, '泡茶', AppColors.eventPaletteArgb[0]),
+      at(20, 45, 10, '浇水', AppColors.eventPaletteArgb[0]),
     ];
   }
 

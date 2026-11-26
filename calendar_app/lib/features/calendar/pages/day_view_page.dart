@@ -16,6 +16,7 @@ import '../../../data/models/event_model.dart';
 import '../../../providers/drag_provider.dart';
 import '../../../providers/event_axis_provider.dart';
 import '../../../providers/events_provider.dart';
+import '../../../providers/file_shelf_provider.dart';
 import '../../../providers/inline_input_provider.dart';
 import '../../../providers/providers.dart';
 import '../../../providers/settings_provider.dart';
@@ -28,6 +29,7 @@ import '../widgets/cross_day_zones.dart';
 import '../widgets/drag_overlay.dart';
 import '../widgets/event_action_bar.dart';
 import '../widgets/event_edit_sheet.dart';
+import '../widgets/file_shelf_view.dart';
 import '../widgets/inline_input_bar.dart';
 import '../widgets/more_menu_panel.dart';
 import '../widgets/node_category_deck.dart';
@@ -220,27 +222,53 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
     await _commitSelectedTitle(clearSelection: true);
     if (!mounted) return;
     ref.read(axisInlineEditingProvider.notifier).state = false;
+    ref.read(mainNavTabProvider.notifier).state = MainNavTab.timeline;
     await ref.read(timelineViewModeProvider.notifier).setMode(mode);
   }
 
-  void _cycleViewMode(int step) {
-    const modes = TimelineViewMode.values;
-    final current = ref.read(timelineViewModeProvider);
-    final next = modes[(current.index + step) % modes.length];
+  void _toggleMainNavTab() {
+    if (_moreMenuOpen) return;
+    final isFiles = ref.read(mainNavTabProvider) == MainNavTab.files;
     unawaited(HapticFeedback.selectionClick());
-    unawaited(_switchViewMode(next));
+    unawaited(
+      _onNavTap(
+        isFiles ? BottomNavBar.timelineIndex : BottomNavBar.filesIndex,
+      ),
+    );
   }
 
   Future<void> _onNavTap(int index) async {
-    if (index == BottomNavBar.timelineIndex) return;
+    if (index == BottomNavBar.timelineIndex) {
+      if (ref.read(mainNavTabProvider) != MainNavTab.timeline) {
+        await submitInlineInput(ref);
+        await _commitSelectedTitle(clearSelection: true);
+        if (!mounted) return;
+        ref.read(axisInlineEditingProvider.notifier).state = false;
+        ref.read(mainNavTabProvider.notifier).state = MainNavTab.timeline;
+      }
+      return;
+    }
+    if (index == BottomNavBar.filesIndex) {
+      if (ref.read(mainNavTabProvider) != MainNavTab.files) {
+        _deckController.close();
+        await submitInlineInput(ref);
+        await _commitSelectedTitle(clearSelection: true);
+        if (!mounted) return;
+        ref.read(axisInlineEditingProvider.notifier).state = false;
+        ref.read(mainNavTabProvider.notifier).state = MainNavTab.files;
+      }
+      return;
+    }
     if (index == BottomNavBar.moreIndex) {
       await submitInlineInput(ref);
       await _commitSelectedTitle();
       if (!mounted) return;
+      final isTimelineTab = ref.read(mainNavTabProvider) == MainNavTab.timeline;
       setState(() => _moreMenuOpen = true);
       try {
         await showMoreMenuPanel(
           context,
+          showTimelineControls: isTimelineTab,
           currentMode: ref.read(timelineViewModeProvider),
           onSelectMode: (mode) => unawaited(_switchViewMode(mode)),
           selectedDate: ref.read(currentDateProvider),
@@ -248,13 +276,10 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
             if (!mounted) return;
             unawaited(submitInlineInput(ref));
             unawaited(_commitSelectedTitle(clearSelection: true));
+            ref.read(mainNavTabProvider.notifier).state = MainNavTab.timeline;
             ref.read(currentDateProvider.notifier).state =
                 TimeUtils.dayStartOf(picked);
           },
-          weekStripVisible: ref.read(weekStripVisibleProvider),
-          onToggleWeekStrip: (visible) => unawaited(
-            ref.read(weekStripVisibleProvider.notifier).setVisible(visible),
-          ),
           onOpenSettings: () {
             if (!mounted) return;
             Navigator.of(context).pushNamed(SettingsPage.routeName);
@@ -272,6 +297,8 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
   Widget build(BuildContext context) {
     final day = ref.watch(currentDateProvider);
     final events = ref.watch(eventsProvider(day)).value ?? const <Event>[];
+    final mainTab = ref.watch(mainNavTabProvider);
+    final isFilesTab = mainTab == MainNavTab.files;
     final viewMode = ref.watch(timelineViewModeProvider);
     final weekStripVisible = ref.watch(weekStripVisibleProvider);
     final axisEditing = ref.watch(axisInlineEditingProvider);
@@ -308,11 +335,13 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
       drawer: SideDrawer(onSelectEvent: _selectEvent, onEditEvent: _editEvent),
       endDrawer: const RightDrawer(),
       bottomNavigationBar: BottomNavBar(
-        currentIndex: BottomNavBar.timelineIndex,
+        currentIndex: isFilesTab
+            ? BottomNavBar.filesIndex
+            : BottomNavBar.timelineIndex,
         moreActive: _moreMenuOpen,
         onTapItem: _onNavTap,
-        onSwipeLeft: () => _cycleViewMode(1),
-        onSwipeRight: () => _cycleViewMode(TimelineViewMode.values.length - 1),
+        onSwipeLeft: _moreMenuOpen ? null : _toggleMainNavTab,
+        onSwipeRight: _moreMenuOpen ? null : _toggleMainNavTab,
       ),
       // 左边缘 52dp 是刻度列，横滑换日优先于拉抽屉；左右抽屉均只由按钮入口打开（D52）
       drawerEnableOpenDragGesture: false,
@@ -337,96 +366,119 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
                 viewMode: viewMode,
                 day: day,
                 dayEvents: events,
-                enabled: !inputOpen && !axisEditing && !drag.isActive && selected == null,
+                enabled:
+                    !isFilesTab &&
+                    !inputOpen &&
+                    !axisEditing &&
+                    !drag.isActive &&
+                    selected == null,
                 child: Stack(
                   fit: StackFit.expand,
                   children: <Widget>[
                     Column(
                       children: <Widget>[
-                        if (weekStripVisible)
-                          const WeekStrip()
-                        else
-                          _CompactDateBar(
+                        if (!isFilesTab) ...<Widget>[
+                          if (weekStripVisible)
+                            const WeekStrip()
+                          else
+                            _CompactDateBar(
+                              day: day,
+                              onExpand: () => unawaited(
+                                ref
+                                    .read(weekStripVisibleProvider.notifier)
+                                    .setVisible(true),
+                              ),
+                            ),
+                          ActiveDeckFilterBar(
+                            viewMode: viewMode,
                             day: day,
-                            onExpand: () => unawaited(
-                              ref
-                                  .read(weekStripVisibleProvider.notifier)
-                                  .setVisible(true),
-                            ),
+                            onOpenDeck: _deckController.open,
                           ),
-                        ActiveDeckFilterBar(
-                          viewMode: viewMode,
-                          day: day,
-                          onOpenDeck: _deckController.open,
-                        ),
+                        ],
                         Expanded(
-                          child: switch (viewMode) {
-                            TimelineViewMode.timeline => Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                CalendarBody(
-                                  key: _bodyKey,
-                                  controller: _controller,
-                                  day: day,
-                                  events: events,
-                                  heightPerMinute: heightPerMinute,
-                                  snapMinutes: snapMinutes,
-                                  defaultDurationMinutes:
-                                      settings.defaultDurationMinutes,
-                                  startHour: startHour,
-                                  endHour: endHour,
-                                  now: now,
-                                  selectedEvent: (!drag.isActive && !inputOpen)
-                                      ? selected
-                                      : null,
-                                  onTapEvent: _onTapEvent,
-                                  onSelectedTitleChanged: (value) =>
-                                      _selectedTitleDraft = value,
-                                  onCommitSelectedTitle: () => unawaited(
-                                    _commitSelectedTitle(clearSelection: true),
+                          child: isFilesTab
+                              ? const FileShelfView()
+                              : switch (viewMode) {
+                                  TimelineViewMode.timeline => Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      CalendarBody(
+                                        key: _bodyKey,
+                                        controller: _controller,
+                                        day: day,
+                                        events: events,
+                                        heightPerMinute: heightPerMinute,
+                                        snapMinutes: snapMinutes,
+                                        defaultDurationMinutes:
+                                            settings.defaultDurationMinutes,
+                                        startHour: startHour,
+                                        endHour: endHour,
+                                        now: now,
+                                        selectedEvent:
+                                            (!drag.isActive && !inputOpen)
+                                            ? selected
+                                            : null,
+                                        onTapEvent: _onTapEvent,
+                                        onSelectedTitleChanged: (value) =>
+                                            _selectedTitleDraft = value,
+                                        onCommitSelectedTitle: () => unawaited(
+                                          _commitSelectedTitle(
+                                            clearSelection: true,
+                                          ),
+                                        ),
+                                        onResizeEventStart: _startAction,
+                                        onClearSelection: () => unawaited(
+                                          _commitSelectedTitle(
+                                            clearSelection: true,
+                                          ),
+                                        ),
+                                        onZoomChanged: _onZoomChanged,
+                                        onScrollIdle: () =>
+                                            _scrollSettled.value++,
+                                        // 拖拽期间锁滚动（§十），松手恢复
+                                        scrollEnabled: !drag.isDragging,
+                                        // 拖拽跨日只翻横向，纵向不动，手指下的时刻不跳（§8.4）
+                                        keepScrollOnDayChange: drag.isDragging,
+                                        // 时间轴横滑换日（D51）：库吸附到整日，写回同一个 currentDateProvider，周条随之居中
+                                        onDayChange: (day) =>
+                                            ref
+                                                    .read(
+                                                      currentDateProvider
+                                                          .notifier,
+                                                    )
+                                                    .state =
+                                                day,
+                                        // T8 内联创建桥（§8.1）：开＝写入选区，被点掉＝提交或取消
+                                        onSlotSelection: (selection) {
+                                          if (selection == null) {
+                                            submitInlineInput(ref);
+                                          } else {
+                                            ref
+                                                .read(
+                                                  inlineInputProvider.notifier,
+                                                )
+                                                .syncSelection(selection);
+                                          }
+                                        },
+                                      ),
+                                      CrossDayZones(state: drag),
+                                      EdgeScrollZones(state: drag),
+                                    ],
                                   ),
-                                  onResizeEventStart: _startAction,
-                                  onClearSelection: () => unawaited(
-                                    _commitSelectedTitle(clearSelection: true),
+                                  TimelineViewMode.period => PeriodTimelineView(
+                                    day: day,
+                                    events: events,
+                                    now: now,
                                   ),
-                                  onZoomChanged: _onZoomChanged,
-                                  onScrollIdle: () => _scrollSettled.value++,
-                                  // 拖拽期间锁滚动（§十），松手恢复
-                                  scrollEnabled: !drag.isDragging,
-                                  // 拖拽跨日只翻横向，纵向不动，手指下的时刻不跳（§8.4）
-                                  keepScrollOnDayChange: drag.isDragging,
-                                  // 时间轴横滑换日（D51）：库吸附到整日，写回同一个 currentDateProvider，周条随之居中
-                                  onDayChange: (day) =>
-                                      ref
-                                          .read(currentDateProvider.notifier)
-                                          .state = day,
-                                  // T8 内联创建桥（§8.1）：开＝写入选区，被点掉＝提交或取消
-                                  onSlotSelection: (selection) {
-                                    if (selection == null) {
-                                      submitInlineInput(ref);
-                                    } else {
-                                      ref
-                                          .read(inlineInputProvider.notifier)
-                                          .syncSelection(selection);
-                                    }
-                                  },
-                                ),
-                                CrossDayZones(state: drag),
-                                EdgeScrollZones(state: drag),
-                              ],
-                            ),
-                            TimelineViewMode.period => PeriodTimelineView(
-                              day: day,
-                              events: events,
-                              now: now,
-                            ),
-                            TimelineViewMode.chain => BehaviorChainView(
-                              day: day,
-                              events: events,
-                            ),
-                          },
+                                  TimelineViewMode.chain => BehaviorChainView(
+                                    day: day,
+                                    events: events,
+                                    onOpenDeck: _deckController.open,
+                                  ),
+                                },
                         ),
-                        if (viewMode == TimelineViewMode.timeline &&
+                        if (!isFilesTab &&
+                            viewMode == TimelineViewMode.timeline &&
                             selected != null &&
                             !inputOpen)
                           EventActionBar(
@@ -440,14 +492,21 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
                           ),
                       ],
                     ),
-                    // 输入态与选中操作条态自动收起右下角入口，避免遮挡（§6.3 层级）
+                    // 输入态与选中操作条态自动收起右下角入口，避免遮挡（§6.3 层级）；文件栏保留右下角悬浮按钮。
                     if (!inputOpen && !axisEditing && selected == null)
-                      BackToNow(
-                        bodyKey: _bodyKey,
-                        scrollSettled: _scrollSettled,
-                        topAction: const RightDrawerButton(),
-                      ),
-                    if (viewMode == TimelineViewMode.timeline)
+                      if (isFilesTab)
+                        const Positioned(
+                          right: AppConstants.backToNowRight,
+                          bottom: AppConstants.inlineBarGap,
+                          child: RightDrawerButton(),
+                        )
+                      else
+                        BackToNow(
+                          bodyKey: _bodyKey,
+                          scrollSettled: _scrollSettled,
+                          topAction: const RightDrawerButton(),
+                        ),
+                    if (!isFilesTab && viewMode == TimelineViewMode.timeline)
                       const InlineInputBar(),
                     // Builder 提供 Scaffold 之下的 context，菜单不占用日期格。
                     Positioned(
@@ -472,7 +531,7 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
                         ),
                       ),
                     ),
-                    if (weekStripVisible)
+                    if (!isFilesTab && weekStripVisible)
                       Positioned(
                         right: 0,
                         top: AppConstants.weekMonthTopPad,
@@ -501,7 +560,7 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
                 ),
               ),
             ),
-            if (viewMode == TimelineViewMode.timeline)
+            if (!isFilesTab && viewMode == TimelineViewMode.timeline)
               DragOverlay(
                 state: drag,
                 viewportBounds: drag.isActive

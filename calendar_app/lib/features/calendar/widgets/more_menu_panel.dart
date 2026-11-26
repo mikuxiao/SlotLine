@@ -14,19 +14,18 @@ import '../../../providers/event_axis_provider.dart';
 import '../../../providers/providers.dart';
 
 /// 在底部导航栏上方弹出居中的“更多”浮动面板：
-/// - 3 个视图切换小方块（刻度轴 / 时段 / 行为链）
+/// - 3 个视图切换小方块（刻度轴 / 时段 / 行为链，仅在时间轴视图显示）
 /// - 设置入口
-/// - 可收起 `TableCalendar` 迷你月历（点哪跳哪）+ 显示顶部日期栏开关
+/// - 可收起 `TableCalendar` 迷你月历（点哪跳哪，仅在时间轴视图显示）
 Future<void> showMoreMenuPanel(
   BuildContext context, {
   required VoidCallback onOpenSettings,
   bool onSettingsPage = false,
+  bool showTimelineControls = true,
   TimelineViewMode currentMode = TimelineViewMode.timeline,
   ValueChanged<TimelineViewMode>? onSelectMode,
   DateTime? selectedDate,
   ValueChanged<DateTime>? onSelectDate,
-  bool weekStripVisible = true,
-  ValueChanged<bool>? onToggleWeekStrip,
 }) {
   final duration = AppMotion.resolve(context, AppMotion.medium);
   return showGeneralDialog<void>(
@@ -57,13 +56,12 @@ Future<void> showMoreMenuPanel(
               ),
               child: _MoreMenuPanelCard(
                 onSettingsPage: onSettingsPage,
+                showTimelineControls: showTimelineControls,
                 onOpenSettings: onOpenSettings,
                 currentMode: currentMode,
                 onSelectMode: onSelectMode,
                 selectedDate: selectedDate ?? DateTime.now(),
                 onSelectDate: onSelectDate,
-                weekStripVisible: weekStripVisible,
-                onToggleWeekStrip: onToggleWeekStrip,
               ),
             ),
           ),
@@ -100,23 +98,21 @@ Future<void> showMoreMenuPanel(
 class _MoreMenuPanelCard extends ConsumerStatefulWidget {
   const _MoreMenuPanelCard({
     required this.onSettingsPage,
+    required this.showTimelineControls,
     required this.onOpenSettings,
     required this.currentMode,
     required this.onSelectMode,
     required this.selectedDate,
     required this.onSelectDate,
-    required this.weekStripVisible,
-    required this.onToggleWeekStrip,
   });
 
   final bool onSettingsPage;
+  final bool showTimelineControls;
   final VoidCallback onOpenSettings;
   final TimelineViewMode currentMode;
   final ValueChanged<TimelineViewMode>? onSelectMode;
   final DateTime selectedDate;
   final ValueChanged<DateTime>? onSelectDate;
-  final bool weekStripVisible;
-  final ValueChanged<bool>? onToggleWeekStrip;
 
   @override
   ConsumerState<_MoreMenuPanelCard> createState() => _MoreMenuPanelCardState();
@@ -124,7 +120,6 @@ class _MoreMenuPanelCard extends ConsumerStatefulWidget {
 
 class _MoreMenuPanelCardState extends ConsumerState<_MoreMenuPanelCard> {
   late DateTime _focusedDay = TimeUtils.dayStartOf(widget.selectedDate);
-  late bool _weekVisible = widget.weekStripVisible;
 
   static const _weekdays = <String>['一', '二', '三', '四', '五', '六', '日'];
 
@@ -164,14 +159,19 @@ class _MoreMenuPanelCardState extends ConsumerState<_MoreMenuPanelCard> {
     final scheme = theme.colorScheme;
     final tokens = context.timelineTokens;
     final minTarget = UiScale.minTouchTargetOf(context);
-    final calendarExpanded = ref.watch(moreCalendarExpandedProvider);
+    final showTimeline = widget.showTimelineControls && !widget.onSettingsPage;
+    final calendarExpanded = showTimeline
+        ? ref.watch(moreCalendarExpandedProvider)
+        : false;
     final animDuration = AppMotion.resolve(context, AppMotion.medium);
 
     final monthStart = DateTime(_focusedDay.year, _focusedDay.month, 1);
     final monthEnd = DateTime(_focusedDay.year, _focusedDay.month + 1, 1);
-    final countsStream = ref
-        .watch(eventRepositoryProvider)
-        .watchEventCountByDay(monthStart, monthEnd);
+    final countsStream = showTimeline
+        ? ref
+              .watch(eventRepositoryProvider)
+              .watchEventCountByDay(monthStart, monthEnd)
+        : null;
 
     return Material(
       key: const ValueKey<String>('moreMenuPanel'),
@@ -225,37 +225,39 @@ class _MoreMenuPanelCardState extends ConsumerState<_MoreMenuPanelCard> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
-                  // 1. 3 个视图切换小方块
-                  Row(
-                    children: <Widget>[
-                      for (int i = 0;
-                          i < TimelineViewMode.values.length;
-                          i++) ...<Widget>[
-                        if (i > 0) const SizedBox(width: 8),
-                        Expanded(
-                          child: _ModeTile(
-                            tileKey: _keyForMode(TimelineViewMode.values[i]),
-                            icon: _iconForMode(TimelineViewMode.values[i]),
-                            label: _shortLabelForMode(
-                              TimelineViewMode.values[i],
-                            ),
-                            active:
-                                !widget.onSettingsPage &&
-                                widget.currentMode ==
-                                    TimelineViewMode.values[i],
-                            minTarget: minTarget,
-                            onTap: () {
-                              Navigator.of(context).pop();
-                              widget.onSelectMode?.call(
+                  if (showTimeline) ...<Widget>[
+                    // 1. 3 个视图切换小方块
+                    Row(
+                      children: <Widget>[
+                        for (int i = 0;
+                            i < TimelineViewMode.values.length;
+                            i++) ...<Widget>[
+                          if (i > 0) const SizedBox(width: 8),
+                          Expanded(
+                            child: _ModeTile(
+                              tileKey: _keyForMode(TimelineViewMode.values[i]),
+                              icon: _iconForMode(TimelineViewMode.values[i]),
+                              label: _shortLabelForMode(
                                 TimelineViewMode.values[i],
-                              );
-                            },
+                              ),
+                              active:
+                                  !widget.onSettingsPage &&
+                                  widget.currentMode ==
+                                      TimelineViewMode.values[i],
+                              minTarget: minTarget,
+                              onTap: () {
+                                Navigator.of(context).pop();
+                                widget.onSelectMode?.call(
+                                  TimelineViewMode.values[i],
+                                );
+                              },
+                            ),
                           ),
-                        ),
+                        ],
                       ],
-                    ],
-                  ),
-                  const SizedBox(height: 10),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
 
                   // 2. 设置入口（置于月历上方，确保大字体倍率下无需滚动即可直达）
                   _SettingsEntryCard(
@@ -269,9 +271,10 @@ class _MoreMenuPanelCardState extends ConsumerState<_MoreMenuPanelCard> {
                       }
                     },
                   ),
+                  if (showTimeline) ...<Widget>[
                   const SizedBox(height: 10),
 
-                  // 3. 可收起 TableCalendar 迷你月历（点哪跳哪）+ 显示顶部日期栏开关
+                  // 3. 可收起 TableCalendar 迷你月历（点哪跳哪）
                   Material(
                     color: scheme.surface,
                     shape: RoundedRectangleBorder(
@@ -602,70 +605,11 @@ class _MoreMenuPanelCardState extends ConsumerState<_MoreMenuPanelCard> {
                                   )
                                 : const SizedBox.shrink(),
                           ),
-                          Divider(
-                            height: 10,
-                            thickness: 1,
-                            color: scheme.outlineVariant,
-                          ),
-                          InkWell(
-                            key: const Key('moreToggleWeekStrip'),
-                            borderRadius: BorderRadius.circular(10),
-                            onTap: () {
-                              final next = !_weekVisible;
-                              setState(() => _weekVisible = next);
-                              widget.onToggleWeekStrip?.call(next);
-                            },
-                            child: ConstrainedBox(
-                              constraints: BoxConstraints(minHeight: minTarget),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                ),
-                                child: LayoutBuilder(
-                                  builder: (context, constraints) {
-                                    final compact = constraints.maxWidth < 140;
-                                    return Row(
-                                      children: <Widget>[
-                                        if (!compact) ...<Widget>[
-                                          Icon(
-                                            Icons.calendar_view_week_rounded,
-                                            size: 18,
-                                            color: scheme.primary,
-                                          ),
-                                          const SizedBox(width: 8),
-                                        ],
-                                        Expanded(
-                                          child: Text(
-                                            '显示顶部日期栏',
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: theme.textTheme.labelMedium
-                                                ?.copyWith(
-                                                  fontWeight: FontWeight.w500,
-                                                  color: scheme.onSurface,
-                                                ),
-                                          ),
-                                        ),
-                                        Switch.adaptive(
-                                          value: _weekVisible,
-                                          onChanged: (next) {
-                                            setState(() => _weekVisible = next);
-                                            widget.onToggleWeekStrip?.call(
-                                              next,
-                                            );
-                                          },
-                                        ),
-                                      ],
-                                    );
-                                  },
-                                ),
-                              ),
-                            ),
-                          ),
                         ],
                       ),
                     ),
                   ),
+                  ],
                 ],
               ),
             ),

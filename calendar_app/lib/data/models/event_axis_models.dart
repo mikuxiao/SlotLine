@@ -47,7 +47,7 @@ enum DayPeriod {
   }
 }
 
-/// 动态可编辑的时段节点模型（默认包含 上午 / 下午 / 晚上，支持右滑面板增删改与排序）。
+/// 动态可编辑的时段节点模型（默认包含 上午 / 下午 / 晚上，支持右滑面板增删改、排序、归档与上色）。
 class PeriodSlot {
   const PeriodSlot({
     required this.id,
@@ -56,6 +56,7 @@ class PeriodSlot {
     required this.endMinutes,
     required this.colorArgb,
     this.iconIndex = 0,
+    this.archived = false,
   });
 
   final String id;
@@ -64,6 +65,7 @@ class PeriodSlot {
   final int endMinutes;
   final int colorArgb;
   final int iconIndex;
+  final bool archived;
 
   static String formatMinutes(int minutes) {
     final safe = minutes.clamp(0, AppConstants.minutesPerDay);
@@ -86,6 +88,7 @@ class PeriodSlot {
     int? endMinutes,
     int? colorArgb,
     int? iconIndex,
+    bool? archived,
   }) => PeriodSlot(
     id: id ?? this.id,
     label: label ?? this.label,
@@ -93,6 +96,7 @@ class PeriodSlot {
     endMinutes: endMinutes ?? this.endMinutes,
     colorArgb: colorArgb ?? this.colorArgb,
     iconIndex: iconIndex ?? this.iconIndex,
+    archived: archived ?? this.archived,
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -102,6 +106,7 @@ class PeriodSlot {
     'endMinutes': endMinutes,
     'colorArgb': colorArgb,
     'iconIndex': iconIndex,
+    'archived': archived,
   };
 
   factory PeriodSlot.fromJson(Map<String, Object?> json) {
@@ -116,6 +121,7 @@ class PeriodSlot {
       endMinutes: rawEnd,
       colorArgb: (json['colorArgb'] as num?)?.toInt() ?? 0xFF4A90D9,
       iconIndex: (json['iconIndex'] as num?)?.toInt() ?? 0,
+      archived: (json['archived'] as bool?) ?? false,
     );
   }
 }
@@ -170,6 +176,7 @@ class TriggerNode {
     required this.title,
     this.collapsed = false,
     this.colorArgb,
+    this.archived = false,
     this.eventIds = const <String>[],
   });
 
@@ -177,6 +184,7 @@ class TriggerNode {
   final String title;
   final bool collapsed;
   final int? colorArgb;
+  final bool archived;
   final List<String> eventIds;
 
   TriggerNode copyWith({
@@ -184,12 +192,14 @@ class TriggerNode {
     String? title,
     bool? collapsed,
     int? colorArgb,
+    bool? archived,
     List<String>? eventIds,
   }) => TriggerNode(
     id: id ?? this.id,
     title: title ?? this.title,
     collapsed: collapsed ?? this.collapsed,
     colorArgb: colorArgb ?? this.colorArgb,
+    archived: archived ?? this.archived,
     eventIds: eventIds ?? this.eventIds,
   );
 
@@ -198,6 +208,7 @@ class TriggerNode {
     'title': title,
     'collapsed': collapsed,
     if (colorArgb != null) 'colorArgb': colorArgb,
+    'archived': archived,
     'eventIds': eventIds,
   };
 
@@ -208,6 +219,7 @@ class TriggerNode {
       title: (json['title'] as String?) ?? '',
       collapsed: (json['collapsed'] as bool?) ?? false,
       colorArgb: (json['colorArgb'] as num?)?.toInt(),
+      archived: (json['archived'] as bool?) ?? false,
       eventIds: rawIds is List
           ? rawIds.whereType<String>().toList(growable: false)
           : const <String>[],
@@ -226,6 +238,12 @@ class ChainDayData {
   final String dateKey;
   final String? inheritedFromDateKey;
   final List<TriggerNode> nodes;
+
+  List<TriggerNode> get activeNodes =>
+      nodes.where((n) => !n.archived).toList(growable: false);
+
+  List<TriggerNode> get archivedNodes =>
+      nodes.where((n) => n.archived).toList(growable: false);
 
   ChainDayData copyWith({
     String? dateKey,
@@ -337,7 +355,7 @@ class EventAxisState {
       label: '下午',
       startMinutes: 720,
       endMinutes: 1080,
-      colorArgb: 0xFFF39C12,
+      colorArgb: 0xFF4A90D9,
       iconIndex: 1,
     ),
     PeriodSlot(
@@ -345,7 +363,7 @@ class EventAxisState {
       label: '晚上',
       startMinutes: 1080,
       endMinutes: 1440,
-      colorArgb: 0xFF9B59B6,
+      colorArgb: 0xFF4A90D9,
       iconIndex: 3,
     ),
   ];
@@ -360,7 +378,7 @@ class EventAxisState {
     NodeCategory(
       id: 'cat-work',
       name: '工作',
-      colorArgb: 0xFF1ABC9C,
+      colorArgb: 0xFF50C878,
       iconIndex: 2,
     ),
     NodeCategory(
@@ -416,6 +434,14 @@ class EventAxisState {
   final Map<String, String> eventCategoryIds;
   final Map<String, ChainDayData> chainDays;
   final List<ChainTemplate> templates;
+
+  List<PeriodSlot> get activePeriodSlots {
+    final active = periodSlots.where((p) => !p.archived).toList(growable: false);
+    return active.isEmpty ? defaultPeriodSlots : active;
+  }
+
+  List<PeriodSlot> get archivedPeriodSlots =>
+      periodSlots.where((p) => p.archived).toList(growable: false);
 
   EventAxisState copyWith({
     Set<String>? doneEventIds,
@@ -484,13 +510,19 @@ class EventAxisState {
       }
 
       final rawPeriods = map['periodSlots'];
-      final periods = rawPeriods is List
+      var periods = rawPeriods is List
           ? rawPeriods
                 .whereType<Map>()
                 .map((m) => PeriodSlot.fromJson(m.cast<String, Object?>()))
                 .where((p) => p.id.isNotEmpty && p.label.trim().isNotEmpty)
                 .toList(growable: false)
           : defaultPeriodSlots;
+      if (periods.isNotEmpty && periods.every((p) => p.archived)) {
+        periods = <PeriodSlot>[
+          periods.first.copyWith(archived: false),
+          ...periods.skip(1),
+        ];
+      }
 
       final rawCategories = map['nodeCategories'];
       final categories = rawCategories is List

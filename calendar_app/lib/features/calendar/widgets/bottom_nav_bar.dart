@@ -5,9 +5,9 @@ import 'package:flutter/material.dart';
 import '../../../core/theme/app_motion.dart';
 import '../../../core/widgets/ui_scale.dart';
 
-/// 底部导航栏：左侧为“时间轴”，正中间为“更多”（弹出浮动菜单面板），右侧等宽留白对称。
-/// 支持在导航栏区域横向滑动切换主视图模式。
-class BottomNavBar extends StatelessWidget {
+/// 底部导航栏：左侧为“时间轴”，正中间为“更多”（弹出浮动菜单面板），右侧为“文件栏”。
+/// 支持在导航栏区域横向左滑/右滑直接切换“时间轴”与“文件栏”（忽略中间“更多”）。
+class BottomNavBar extends StatefulWidget {
   const BottomNavBar({
     super.key,
     required this.currentIndex,
@@ -19,12 +19,20 @@ class BottomNavBar extends StatelessWidget {
 
   static const int timelineIndex = 0;
   static const int moreIndex = 1;
+  static const int filesIndex = 2;
 
   final int currentIndex;
   final ValueChanged<int> onTapItem;
   final bool moreActive;
   final VoidCallback? onSwipeLeft;
   final VoidCallback? onSwipeRight;
+
+  @override
+  State<BottomNavBar> createState() => _BottomNavBarState();
+}
+
+class _BottomNavBarState extends State<BottomNavBar> {
+  double _dragDx = 0;
 
   @override
   Widget build(BuildContext context) {
@@ -36,15 +44,19 @@ class BottomNavBar extends StatelessWidget {
     return GestureDetector(
       key: const ValueKey<String>('bottomNavSwipeArea'),
       behavior: HitTestBehavior.translucent,
+      onHorizontalDragStart: (_) => _dragDx = 0,
+      onHorizontalDragUpdate: (details) => _dragDx += details.delta.dx,
       onHorizontalDragEnd: (details) {
-        final velocity = details.primaryVelocity;
-        if (velocity == null) return;
-        if (velocity < -150) {
-          onSwipeLeft?.call();
-        } else if (velocity > 150) {
-          onSwipeRight?.call();
+        final velocity = details.primaryVelocity ?? 0;
+        final dx = _dragDx;
+        _dragDx = 0;
+        if (velocity < -150 || dx <= -36) {
+          widget.onSwipeLeft?.call();
+        } else if (velocity > 150 || dx >= 36) {
+          widget.onSwipeRight?.call();
         }
       },
+      onHorizontalDragCancel: () => _dragDx = 0,
       child: DecoratedBox(
         decoration: BoxDecoration(
           color: scheme.surfaceContainerLowest,
@@ -67,10 +79,13 @@ class BottomNavBar extends StatelessWidget {
                         label: '时间轴',
                         icon: Icons.calendar_today_outlined,
                         selectedIcon: Icons.calendar_today_rounded,
-                        selected: currentIndex == timelineIndex && !moreActive,
+                        selected:
+                            widget.currentIndex == BottomNavBar.timelineIndex &&
+                            !widget.moreActive,
                         cellWidth: cellWidth,
                         duration: duration,
-                        onTap: () => onTapItem(timelineIndex),
+                        onTap: () =>
+                            widget.onTapItem(BottomNavBar.timelineIndex),
                       ),
                     ),
                     Expanded(
@@ -79,13 +94,28 @@ class BottomNavBar extends StatelessWidget {
                         label: '更多',
                         icon: Icons.more_horiz_rounded,
                         selectedIcon: Icons.apps_rounded,
-                        selected: moreActive || currentIndex == moreIndex,
+                        selected:
+                            widget.moreActive ||
+                            widget.currentIndex == BottomNavBar.moreIndex,
                         cellWidth: cellWidth,
                         duration: duration,
-                        onTap: () => onTapItem(moreIndex),
+                        onTap: () => widget.onTapItem(BottomNavBar.moreIndex),
                       ),
                     ),
-                    const Expanded(child: SizedBox.shrink()),
+                    Expanded(
+                      child: _NavItemCell(
+                        cellKey: const ValueKey<String>('nav-文件栏'),
+                        label: '文件栏',
+                        icon: Icons.folder_outlined,
+                        selectedIcon: Icons.folder_rounded,
+                        selected:
+                            widget.currentIndex == BottomNavBar.filesIndex &&
+                            !widget.moreActive,
+                        cellWidth: cellWidth,
+                        duration: duration,
+                        onTap: () => widget.onTapItem(BottomNavBar.filesIndex),
+                      ),
+                    ),
                   ],
                 );
               },

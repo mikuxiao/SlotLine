@@ -44,11 +44,10 @@ class InlineEventCardFrame extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = context.timelineTokens;
-    final scheme = Theme.of(context).colorScheme;
     final dark = context.isDark;
     final radius = borderRadius ?? AppConstants.blockRadius;
     final ringColor =
-        focusRingColor ?? (dark ? tokens.selectedCellText : scheme.primary);
+        focusRingColor ?? EventBlockStyle.selectedBorder(baseColor, dark: dark);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -73,7 +72,7 @@ class InlineEventCardFrame extends StatelessWidget {
                 textAlignVertical: TextAlignVertical.center,
                 textInputAction: TextInputAction.done,
                 onSubmitted: onSubmitted,
-                cursorColor: dark ? tokens.selectedCellText : scheme.primary,
+                cursorColor: ringColor,
                 style: textStyle,
                 decoration: InputDecoration(
                   hintText: hintText,
@@ -122,7 +121,10 @@ class InlineEventCardFrame extends StatelessWidget {
           ),
           foregroundDecoration: BoxDecoration(
             borderRadius: BorderRadius.circular(radius),
-            border: Border.all(color: ringColor, width: 1.5),
+            border: Border.all(
+              color: ringColor,
+              width: AppConstants.selectedBorderWidth,
+            ),
           ),
           clipBehavior: Clip.antiAlias,
           child: Stack(

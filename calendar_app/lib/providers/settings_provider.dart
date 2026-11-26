@@ -54,6 +54,7 @@ class AppSettingsBuilder {
     defaultEventColor: _next.defaultEventColor,
     zoomLevel: _next.zoomLevel,
     blockIconMode: _next.blockIconMode,
+    deckColorStyle: _next.deckColorStyle,
   );
 
   void setCustomEndHour(int? v) => _next = AppSettings(
@@ -68,6 +69,7 @@ class AppSettingsBuilder {
     defaultEventColor: _next.defaultEventColor,
     zoomLevel: _next.zoomLevel,
     blockIconMode: _next.blockIconMode,
+    deckColorStyle: _next.deckColorStyle,
   );
 
   void setThemeMode(String v) => _next = _next.copyWith(themeMode: v);
@@ -76,4 +78,7 @@ class AppSettingsBuilder {
       _next = _next.copyWith(defaultEventColor: v);
 
   void setZoomLevel(double v) => _next = _next.copyWith(zoomLevel: v);
+
+  void setDeckColorStyle(String v) =>
+      _next = _next.copyWith(deckColorStyle: v);
 }

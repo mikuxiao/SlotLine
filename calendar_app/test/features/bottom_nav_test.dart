@@ -36,7 +36,7 @@ void main() {
     );
   }
 
-  testWidgets('时间轴靠左、更多居正中、右侧等宽对称留白，无多余项', (tester) async {
+  testWidgets('时间轴靠左、更多居正中、文件栏靠右，3等分对称布局，无多余项', (tester) async {
     await tester.pumpWidget(wrapNav(width: 390, scale: 1.0));
     await tester.pumpAndSettle();
 
@@ -47,18 +47,23 @@ void main() {
     final moreRect = tester.getRect(
       find.byKey(const ValueKey<String>('nav-更多')),
     );
+    final filesRect = tester.getRect(
+      find.byKey(const ValueKey<String>('nav-文件栏')),
+    );
 
     expect(timelineRect.left, closeTo(navRect.left, 0.5));
     expect(timelineRect.width, closeTo(navRect.width / 3, 0.5));
     expect(moreRect.center.dx, closeTo(navRect.center.dx, 0.5));
     expect(moreRect.width, closeTo(navRect.width / 3, 0.5));
+    expect(filesRect.right, closeTo(navRect.right, 0.5));
+    expect(filesRect.width, closeTo(navRect.width / 3, 0.5));
 
-    for (final removed in <String>['计时', '已完成', '统计', '设置']) {
+    for (final removed in <String>['计时', '已完成', '统计', '设置', '待办']) {
       expect(find.text(removed), findsNothing);
     }
   });
 
-  testWidgets('点击 nav-时间轴 与 nav-更多 分别回调索引 0 与 1，moreActive 更新语义选中态', (
+  testWidgets('点击 nav-时间轴 / nav-更多 / nav-文件栏 分别回调 0/1/2，选中态同步更新', (
     tester,
   ) async {
     final tapped = <int>[];
@@ -87,13 +92,48 @@ void main() {
           .isSelected,
       ui.Tristate.isFalse,
     );
+    expect(
+      tester
+          .getSemantics(find.byKey(const ValueKey<String>('nav-文件栏')))
+          .flagsCollection
+          .isSelected,
+      ui.Tristate.isFalse,
+    );
 
     await tester.tap(find.byKey(const ValueKey<String>('nav-时间轴')));
     await tester.tap(find.byKey(const ValueKey<String>('nav-更多')));
+    await tester.tap(find.byKey(const ValueKey<String>('nav-文件栏')));
     expect(tapped, <int>[
       BottomNavBar.timelineIndex,
       BottomNavBar.moreIndex,
+      BottomNavBar.filesIndex,
     ]);
+
+    await tester.pumpWidget(
+      wrapNav(
+        width: 390,
+        scale: 1.0,
+        currentIndex: BottomNavBar.filesIndex,
+        moreActive: false,
+        onTap: tapped.add,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      tester
+          .getSemantics(find.byKey(const ValueKey<String>('nav-时间轴')))
+          .flagsCollection
+          .isSelected,
+      ui.Tristate.isFalse,
+    );
+    expect(
+      tester
+          .getSemantics(find.byKey(const ValueKey<String>('nav-文件栏')))
+          .flagsCollection
+          .isSelected,
+      ui.Tristate.isTrue,
+    );
 
     await tester.pumpWidget(
       wrapNav(
@@ -128,14 +168,20 @@ void main() {
 
     final timelineText = tester.widget<Text>(find.text('时间轴'));
     final moreText = tester.widget<Text>(find.text('更多'));
+    final filesText = tester.widget<Text>(find.text('文件栏'));
     expect(timelineText.style?.fontSize, 12.0);
     expect(moreText.style?.fontSize, 12.0);
+    expect(filesText.style?.fontSize, 12.0);
     expect(
       tester.getRect(find.byKey(const ValueKey<String>('nav-时间轴'))).height,
       greaterThanOrEqualTo(48.0),
     );
     expect(
       tester.getRect(find.byKey(const ValueKey<String>('nav-更多'))).height,
+      greaterThanOrEqualTo(48.0),
+    );
+    expect(
+      tester.getRect(find.byKey(const ValueKey<String>('nav-文件栏'))).height,
       greaterThanOrEqualTo(48.0),
     );
   });
@@ -158,7 +204,7 @@ void main() {
         expect(tester.takeException(), isNull);
         expect(find.byType(ScrollView), findsNothing);
 
-        for (final label in <String>['时间轴', '更多']) {
+        for (final label in <String>['时间轴', '更多', '文件栏']) {
           final cellFinder = find.byKey(ValueKey<String>('nav-$label'));
           expect(
             tester.getRect(cellFinder).height,

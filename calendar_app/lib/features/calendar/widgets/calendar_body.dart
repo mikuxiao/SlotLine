@@ -18,6 +18,7 @@ import '../../../data/models/event_model.dart';
 import '../../../providers/drag_provider.dart';
 import '../../../providers/events_provider.dart';
 import '../../../providers/inline_input_provider.dart';
+import 'event_block.dart';
 import 'event_layer.dart';
 import 'fragment_band.dart';
 import 'inline_input_card.dart';
@@ -1206,7 +1207,10 @@ class _SelectedEventOverlayState extends State<_SelectedEventOverlay> {
       child: InlineEventCardFrame(
         fieldKey: const Key('selectedEventTitleField'),
         baseColor: accent,
-        focusRingColor: accent,
+        focusRingColor: EventBlockStyle.selectedBorder(
+          accent,
+          dark: context.isDark,
+        ),
         borderRadius: radius,
         controller: _titleController,
         focusNode: _titleFocusNode,

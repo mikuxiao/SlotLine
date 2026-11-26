@@ -163,12 +163,19 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
           ..sort((a, b) => b.compareTo(a));
     for (final k in earlierKeys) {
       final candidate = state.chainDays[k];
-      if (candidate != null && candidate.nodes.isNotEmpty) {
+      final activeNodes = candidate?.activeNodes ?? const <TriggerNode>[];
+      if (activeNodes.isNotEmpty) {
         return ChainDayData(
           dateKey: targetKey,
           inheritedFromDateKey: k,
-          nodes: candidate.nodes
-              .map((n) => TriggerNode(id: _uuid.v4(), title: n.title))
+          nodes: activeNodes
+              .map(
+                (n) => TriggerNode(
+                  id: _uuid.v4(),
+                  title: n.title,
+                  colorArgb: n.colorArgb,
+                ),
+              )
               .toList(growable: false),
         );
       }
@@ -288,13 +295,15 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     _save(state.copyWith(periodSlots: next));
   }
 
-  /// 删除指定时段（至少保留 1 个时段以免空屏）。
+  /// 删除指定时段（至少保留 1 个活跃时段以免空屏；允许直接删除已归档时段）。
   bool deletePeriodSlot(String slotId) {
-    if (state.periodSlots.length <= 1) return false;
+    final target = state.periodSlots.where((p) => p.id == slotId).firstOrNull;
+    if (target == null) return false;
+    final activeCount = state.periodSlots.where((p) => !p.archived).length;
+    if (!target.archived && activeCount <= 1) return false;
     final next = state.periodSlots
         .where((p) => p.id != slotId)
         .toList(growable: false);
-    if (next.length == state.periodSlots.length) return false;
     _save(state.copyWith(periodSlots: next));
     return true;
   }
@@ -308,6 +317,44 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     final next = List<PeriodSlot>.from(state.periodSlots);
     final item = next.removeAt(oldIdx);
     next.insert(newIdx, item);
+    _save(state.copyWith(periodSlots: next));
+  }
+
+  /// 支持 `ReorderableListView`（`onReorderItem` 已修正索引）重排活跃时段顺序。
+  void reorderPeriodSlots(int oldIndex, int newIndex) {
+    final active = state.periodSlots.where((p) => !p.archived).toList();
+    final archived = state.periodSlots
+        .where((p) => p.archived)
+        .toList(growable: false);
+    if (oldIndex < 0 || oldIndex >= active.length) return;
+    final targetIndex = newIndex.clamp(0, active.length - 1);
+    if (targetIndex == oldIndex) return;
+    final moved = active.removeAt(oldIndex);
+    active.insert(targetIndex, moved);
+    _save(state.copyWith(periodSlots: <PeriodSlot>[...active, ...archived]));
+  }
+
+  /// 归档或恢复指定时段（至少保留 1 个活跃时段，归档失败返回 false）。
+  bool setPeriodSlotArchived(String slotId, bool archived) {
+    final target = state.periodSlots.where((p) => p.id == slotId).firstOrNull;
+    if (target == null) return false;
+    if (archived && !target.archived) {
+      final activeCount = state.periodSlots.where((p) => !p.archived).length;
+      if (activeCount <= 1) return false;
+    }
+    if (target.archived == archived) return true;
+    final next = state.periodSlots
+        .map((p) => p.id == slotId ? p.copyWith(archived: archived) : p)
+        .toList(growable: false);
+    _save(state.copyWith(periodSlots: next));
+    return true;
+  }
+
+  /// 快捷更新指定时段卡片颜色。
+  void updatePeriodSlotColor(String slotId, int colorArgb) {
+    final next = state.periodSlots
+        .map((p) => p.id == slotId ? p.copyWith(colorArgb: colorArgb) : p)
+        .toList(growable: false);
     _save(state.copyWith(periodSlots: next));
   }
 
@@ -396,6 +443,42 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     final nextNodes = List<TriggerNode>.from(current.nodes);
     final item = nextNodes.removeAt(oldIdx);
     nextNodes.insert(newIdx, item);
+    _updateDay(day, current.copyWith(nodes: nextNodes));
+  }
+
+  /// 支持 `ReorderableListView`（`onReorderItem` 已修正索引）重排当日活跃触发点顺序。
+  void reorderTriggers(DateTime day, int oldIndex, int newIndex) {
+    final current = _ensureDayData(day);
+    final active = current.nodes.where((n) => !n.archived).toList();
+    final archived = current.nodes
+        .where((n) => n.archived)
+        .toList(growable: false);
+    if (oldIndex < 0 || oldIndex >= active.length) return;
+    final targetIndex = newIndex.clamp(0, active.length - 1);
+    if (targetIndex == oldIndex) return;
+    final moved = active.removeAt(oldIndex);
+    active.insert(targetIndex, moved);
+    _updateDay(day, current.copyWith(nodes: <TriggerNode>[...active, ...archived]));
+  }
+
+  /// 归档或恢复当日指定触发点节点。
+  bool setTriggerArchived(DateTime day, String nodeId, bool archived) {
+    final current = _ensureDayData(day);
+    final idx = current.nodes.indexWhere((n) => n.id == nodeId);
+    if (idx < 0) return false;
+    final nextNodes = current.nodes
+        .map((n) => n.id == nodeId ? n.copyWith(archived: archived) : n)
+        .toList(growable: false);
+    _updateDay(day, current.copyWith(nodes: nextNodes));
+    return true;
+  }
+
+  /// 快捷更新当日指定触发点卡片颜色。
+  void updateTriggerColor(DateTime day, String nodeId, int colorArgb) {
+    final current = _ensureDayData(day);
+    final nextNodes = current.nodes
+        .map((n) => n.id == nodeId ? n.copyWith(colorArgb: colorArgb) : n)
+        .toList(growable: false);
     _updateDay(day, current.copyWith(nodes: nextNodes));
   }
 
@@ -575,6 +658,69 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     bindEventToNode(day, toNodeId, eventId);
   }
 
+  /// 支持多选后批量将一组动作移入目标触发点，并自动展开目标触发点。
+  void moveEventsToNode(
+    DateTime day,
+    String toNodeId,
+    Iterable<String> eventIds,
+  ) {
+    final moveList = eventIds.toSet();
+    if (moveList.isEmpty) return;
+    final current = _ensureDayData(day);
+    final orderedToAdd = <String>[];
+    for (final n in current.nodes) {
+      for (final id in n.eventIds) {
+        if (moveList.contains(id) && !orderedToAdd.contains(id)) {
+          orderedToAdd.add(id);
+        }
+      }
+    }
+    for (final id in eventIds) {
+      if (moveList.contains(id) && !orderedToAdd.contains(id)) {
+        orderedToAdd.add(id);
+      }
+    }
+
+    final nextNodes = current.nodes
+        .map((n) {
+          final remaining = n.eventIds
+              .where((id) => !moveList.contains(id))
+              .toList(growable: true);
+          if (n.id == toNodeId) {
+            remaining.addAll(orderedToAdd);
+            return n.copyWith(collapsed: false, eventIds: remaining);
+          }
+          return remaining.length == n.eventIds.length
+              ? n
+              : n.copyWith(eventIds: remaining);
+        })
+        .toList(growable: false);
+    _updateDay(day, current.copyWith(nodes: nextNodes));
+  }
+
+  /// 支持 `ReorderableListView`（`onReorderItem` 已修正索引）在当前触发点内同级拖拽排序。
+  void reorderEventInNodeToIndex(
+    DateTime day,
+    String nodeId,
+    int oldIndex,
+    int newIndex,
+  ) {
+    final current = _ensureDayData(day);
+    final nextNodes = current.nodes
+        .map((n) {
+          if (n.id != nodeId) return n;
+          if (oldIndex < 0 || oldIndex >= n.eventIds.length) return n;
+          final targetIndex = newIndex.clamp(0, n.eventIds.length - 1);
+          if (targetIndex == oldIndex) return n;
+          final nextIds = List<String>.from(n.eventIds);
+          final moved = nextIds.removeAt(oldIndex);
+          nextIds.insert(targetIndex, moved);
+          return n.copyWith(eventIds: nextIds);
+        })
+        .toList(growable: false);
+    _updateDay(day, current.copyWith(nodes: nextNodes));
+  }
+
   void reorderEventInNode(
     DateTime day,
     String nodeId,
@@ -601,7 +747,7 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
   ChainTemplate? saveCurrentAsTemplate(DateTime day, String name) {
     final trimmed = name.trim();
     if (trimmed.isEmpty) return null;
-    final nodes = resolveDay(day).nodes;
+    final nodes = resolveDay(day).activeNodes;
     if (nodes.isEmpty) return null;
     final tpl = ChainTemplate(
       id: _uuid.v4(),
