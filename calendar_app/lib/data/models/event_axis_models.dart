@@ -47,29 +47,149 @@ enum DayPeriod {
   }
 }
 
+/// 动态可编辑的时段节点模型（默认包含 上午 / 下午 / 晚上，支持右滑面板增删改与排序）。
+class PeriodSlot {
+  const PeriodSlot({
+    required this.id,
+    required this.label,
+    required this.startMinutes,
+    required this.endMinutes,
+    required this.colorArgb,
+    this.iconIndex = 0,
+  });
+
+  final String id;
+  final String label;
+  final int startMinutes;
+  final int endMinutes;
+  final int colorArgb;
+  final int iconIndex;
+
+  static String formatMinutes(int minutes) {
+    final safe = minutes.clamp(0, AppConstants.minutesPerDay);
+    if (safe == AppConstants.minutesPerDay) return '24:00';
+    final h = (safe ~/ 60).toString().padLeft(2, '0');
+    final m = (safe % 60).toString().padLeft(2, '0');
+    return '$h:$m';
+  }
+
+  String get rangeLabel =>
+      '${formatMinutes(startMinutes)} – ${formatMinutes(endMinutes)}';
+
+  int get defaultHour =>
+      ((startMinutes + endMinutes) ~/ 120).clamp(0, 23);
+
+  PeriodSlot copyWith({
+    String? id,
+    String? label,
+    int? startMinutes,
+    int? endMinutes,
+    int? colorArgb,
+    int? iconIndex,
+  }) => PeriodSlot(
+    id: id ?? this.id,
+    label: label ?? this.label,
+    startMinutes: startMinutes ?? this.startMinutes,
+    endMinutes: endMinutes ?? this.endMinutes,
+    colorArgb: colorArgb ?? this.colorArgb,
+    iconIndex: iconIndex ?? this.iconIndex,
+  );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'label': label,
+    'startMinutes': startMinutes,
+    'endMinutes': endMinutes,
+    'colorArgb': colorArgb,
+    'iconIndex': iconIndex,
+  };
+
+  factory PeriodSlot.fromJson(Map<String, Object?> json) {
+    final rawStart = ((json['startMinutes'] as num?)?.toInt() ?? 360)
+        .clamp(0, AppConstants.minutesPerDay - 30);
+    final rawEnd = ((json['endMinutes'] as num?)?.toInt() ?? 720)
+        .clamp(rawStart + 30, AppConstants.minutesPerDay);
+    return PeriodSlot(
+      id: (json['id'] as String?) ?? '',
+      label: (json['label'] as String?) ?? '',
+      startMinutes: rawStart,
+      endMinutes: rawEnd,
+      colorArgb: (json['colorArgb'] as num?)?.toInt() ?? 0xFF4A90D9,
+      iconIndex: (json['iconIndex'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+/// 节点分类模型（保留兼容旧数据字段）。
+class NodeCategory {
+  const NodeCategory({
+    required this.id,
+    required this.name,
+    required this.colorArgb,
+    this.iconIndex = 0,
+  });
+
+  static const uncategorizedId = '__uncategorized__';
+
+  final String id;
+  final String name;
+  final int colorArgb;
+  final int iconIndex;
+
+  NodeCategory copyWith({
+    String? id,
+    String? name,
+    int? colorArgb,
+    int? iconIndex,
+  }) => NodeCategory(
+    id: id ?? this.id,
+    name: name ?? this.name,
+    colorArgb: colorArgb ?? this.colorArgb,
+    iconIndex: iconIndex ?? this.iconIndex,
+  );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'name': name,
+    'colorArgb': colorArgb,
+    'iconIndex': iconIndex,
+  };
+
+  factory NodeCategory.fromJson(Map<String, Object?> json) => NodeCategory(
+    id: (json['id'] as String?) ?? '',
+    name: (json['name'] as String?) ?? '',
+    colorArgb: (json['colorArgb'] as num?)?.toInt() ?? 0xFF4A90D9,
+    iconIndex: (json['iconIndex'] as num?)?.toInt() ?? 0,
+  );
+}
+
 /// 行为链触发点节点：骨架按日存储，事件实体仍由 Drift `Events` 表管理。
 class TriggerNode {
   const TriggerNode({
     required this.id,
     required this.title,
     this.collapsed = false,
+    this.colorArgb,
     this.eventIds = const <String>[],
   });
 
   final String id;
   final String title;
   final bool collapsed;
+  final int? colorArgb;
   final List<String> eventIds;
 
   TriggerNode copyWith({
     String? id,
     String? title,
     bool? collapsed,
+    int? colorArgb,
     List<String>? eventIds,
   }) => TriggerNode(
     id: id ?? this.id,
     title: title ?? this.title,
     collapsed: collapsed ?? this.collapsed,
+    colorArgb: colorArgb ?? this.colorArgb,
     eventIds: eventIds ?? this.eventIds,
   );
 
@@ -77,6 +197,7 @@ class TriggerNode {
     'id': id,
     'title': title,
     'collapsed': collapsed,
+    if (colorArgb != null) 'colorArgb': colorArgb,
     'eventIds': eventIds,
   };
 
@@ -86,6 +207,7 @@ class TriggerNode {
       id: (json['id'] as String?) ?? '',
       title: (json['title'] as String?) ?? '',
       collapsed: (json['collapsed'] as bool?) ?? false,
+      colorArgb: (json['colorArgb'] as num?)?.toInt(),
       eventIds: rawIds is List
           ? rawIds.whereType<String>().toList(growable: false)
           : const <String>[],
@@ -185,16 +307,69 @@ class ChainTemplate {
   }
 }
 
-/// 事件轴扩展状态（完成态 + 无具体时刻标记 + 触发点骨架 + 模板库），存 SharedPreferences，零破坏既有 Drift 表结构。
+/// 事件轴扩展状态（完成态 + 显式时刻/时长白名单 + 动态时段 + 节点分类 + 触发点骨架 + 模板库），
+/// 存 SharedPreferences，零破坏既有 Drift 表结构。
 class EventAxisState {
   const EventAxisState({
     this.doneEventIds = const <String>{},
-    this.untimedEventIds = const <String>{},
+    this.explicitTimedEventIds = const <String>{},
+    this.explicitDurationMinutes = const <String, int>{},
+    this.periodSlots = defaultPeriodSlots,
+    this.nodeCategories = const <NodeCategory>[],
+    this.eventCategoryIds = const <String, String>{},
     this.chainDays = const <String, ChainDayData>{},
     this.templates = const <ChainTemplate>[],
   });
 
-  static const periodDurationOptions = <int>[15, 30, 45, 60, 90, 120];
+  static const durationStepDeltas = <int>[-20, -5, -1, 1, 5, 20];
+
+  static const defaultPeriodSlots = <PeriodSlot>[
+    PeriodSlot(
+      id: 'period-morning',
+      label: '上午',
+      startMinutes: 360,
+      endMinutes: 720,
+      colorArgb: 0xFF4A90D9,
+      iconIndex: 0,
+    ),
+    PeriodSlot(
+      id: 'period-afternoon',
+      label: '下午',
+      startMinutes: 720,
+      endMinutes: 1080,
+      colorArgb: 0xFFF39C12,
+      iconIndex: 1,
+    ),
+    PeriodSlot(
+      id: 'period-evening',
+      label: '晚上',
+      startMinutes: 1080,
+      endMinutes: 1440,
+      colorArgb: 0xFF9B59B6,
+      iconIndex: 3,
+    ),
+  ];
+
+  static const defaultNodeCategories = <NodeCategory>[
+    NodeCategory(
+      id: 'cat-note',
+      name: '随记',
+      colorArgb: 0xFFE74C3C,
+      iconIndex: 1,
+    ),
+    NodeCategory(
+      id: 'cat-work',
+      name: '工作',
+      colorArgb: 0xFF1ABC9C,
+      iconIndex: 2,
+    ),
+    NodeCategory(
+      id: 'cat-study',
+      name: '学习',
+      colorArgb: 0xFF9B59B6,
+      iconIndex: 3,
+    ),
+  ];
 
   static const quickTriggers = <String>[
     '起床后',
@@ -227,29 +402,54 @@ class EventAxisState {
     ),
   ];
 
-  factory EventAxisState.initial() =>
-      const EventAxisState(templates: builtinTemplates);
+  factory EventAxisState.initial() => const EventAxisState(
+    periodSlots: defaultPeriodSlots,
+    nodeCategories: defaultNodeCategories,
+    templates: builtinTemplates,
+  );
 
   final Set<String> doneEventIds;
-  final Set<String> untimedEventIds;
+  final Set<String> explicitTimedEventIds;
+  final Map<String, int> explicitDurationMinutes;
+  final List<PeriodSlot> periodSlots;
+  final List<NodeCategory> nodeCategories;
+  final Map<String, String> eventCategoryIds;
   final Map<String, ChainDayData> chainDays;
   final List<ChainTemplate> templates;
 
   EventAxisState copyWith({
     Set<String>? doneEventIds,
-    Set<String>? untimedEventIds,
+    Set<String>? explicitTimedEventIds,
+    Map<String, int>? explicitDurationMinutes,
+    List<PeriodSlot>? periodSlots,
+    List<NodeCategory>? nodeCategories,
+    Map<String, String>? eventCategoryIds,
     Map<String, ChainDayData>? chainDays,
     List<ChainTemplate>? templates,
   }) => EventAxisState(
     doneEventIds: doneEventIds ?? this.doneEventIds,
-    untimedEventIds: untimedEventIds ?? this.untimedEventIds,
+    explicitTimedEventIds:
+        explicitTimedEventIds ?? this.explicitTimedEventIds,
+    explicitDurationMinutes:
+        explicitDurationMinutes ?? this.explicitDurationMinutes,
+    periodSlots: periodSlots ?? this.periodSlots,
+    nodeCategories: nodeCategories ?? this.nodeCategories,
+    eventCategoryIds: eventCategoryIds ?? this.eventCategoryIds,
     chainDays: chainDays ?? this.chainDays,
     templates: templates ?? this.templates,
   );
 
   String toJsonString() => jsonEncode(<String, Object?>{
     'doneEventIds': doneEventIds.toList(growable: false),
-    'untimedEventIds': untimedEventIds.toList(growable: false),
+    'explicitTimedEventIds': explicitTimedEventIds.toList(growable: false),
+    'explicitDurationMinutes': explicitDurationMinutes,
+    'periodSlots': periodSlots
+        .map((p) => p.toJson())
+        .toList(growable: false),
+    'nodeCategories': nodeCategories
+        .map((c) => c.toJson())
+        .toList(growable: false),
+    'eventCategoryIds': eventCategoryIds,
     'chainDays': chainDays.map((k, v) => MapEntry(k, v.toJson())),
     'templates': templates.map((t) => t.toJson()).toList(growable: false),
   });
@@ -266,10 +466,50 @@ class EventAxisState {
           ? rawDone.whereType<String>().toSet()
           : const <String>{};
 
-      final rawUntimed = map['untimedEventIds'];
-      final untimed = rawUntimed is List
-          ? rawUntimed.whereType<String>().toSet()
+      final rawTimed = map['explicitTimedEventIds'];
+      final timed = rawTimed is List
+          ? rawTimed.whereType<String>().toSet()
           : const <String>{};
+
+      final rawDurations = map['explicitDurationMinutes'];
+      final durations = <String, int>{};
+      if (rawDurations is Map) {
+        for (final entry in rawDurations.entries) {
+          final k = entry.key;
+          final v = entry.value;
+          if (k is String && v is num && v.toInt() > 0) {
+            durations[k] = v.toInt();
+          }
+        }
+      }
+
+      final rawPeriods = map['periodSlots'];
+      final periods = rawPeriods is List
+          ? rawPeriods
+                .whereType<Map>()
+                .map((m) => PeriodSlot.fromJson(m.cast<String, Object?>()))
+                .where((p) => p.id.isNotEmpty && p.label.trim().isNotEmpty)
+                .toList(growable: false)
+          : defaultPeriodSlots;
+
+      final rawCategories = map['nodeCategories'];
+      final categories = rawCategories is List
+          ? rawCategories
+                .whereType<Map>()
+                .map((m) => NodeCategory.fromJson(m.cast<String, Object?>()))
+                .where((c) => c.id.isNotEmpty && c.name.trim().isNotEmpty)
+                .toList(growable: false)
+          : defaultNodeCategories;
+
+      final rawEventCats = map['eventCategoryIds'];
+      final eventCats = <String, String>{};
+      if (rawEventCats is Map) {
+        for (final entry in rawEventCats.entries) {
+          if (entry.key is String && entry.value is String) {
+            eventCats[entry.key as String] = entry.value as String;
+          }
+        }
+      }
 
       final rawDays = map['chainDays'];
       final days = <String, ChainDayData>{};
@@ -293,7 +533,11 @@ class EventAxisState {
 
       return EventAxisState(
         doneEventIds: done,
-        untimedEventIds: untimed,
+        explicitTimedEventIds: timed,
+        explicitDurationMinutes: durations,
+        periodSlots: periods.isEmpty ? defaultPeriodSlots : periods,
+        nodeCategories: categories,
+        eventCategoryIds: eventCats,
         chainDays: days,
         templates: templates.isEmpty ? builtinTemplates : templates,
       );

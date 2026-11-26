@@ -57,7 +57,7 @@ class EventBlock extends ConsumerWidget {
       container: true,
       button: true,
       label: '${event.title}，$rangeLabel',
-      hint: '点按选中，再点编辑，长按拖动',
+      hint: '点按编辑，长按拖动',
       onTap: onTap,
       child: RawGestureDetector(
         behavior: HitTestBehavior.opaque,

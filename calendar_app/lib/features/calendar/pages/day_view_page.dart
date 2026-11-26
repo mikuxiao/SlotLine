@@ -30,6 +30,7 @@ import '../widgets/event_action_bar.dart';
 import '../widgets/event_edit_sheet.dart';
 import '../widgets/inline_input_bar.dart';
 import '../widgets/more_menu_panel.dart';
+import '../widgets/node_category_deck.dart';
 import '../widgets/period_timeline_view.dart';
 import '../widgets/right_drawer.dart';
 import '../widgets/side_drawer.dart';
@@ -48,36 +49,85 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
   final _controller = cv.EventController<Event>();
   final _bodyKey = GlobalKey<CalendarBodyState>();
   final _actionBarKey = GlobalKey();
+  final _deckController = SwipeNodeDeckController();
   late final Ticker _autoScrollTicker = createTicker(_onAutoScrollTick);
   Duration _lastAutoScrollElapsed = Duration.zero;
   double _autoScrollVelocity = 0;
   EdgeScrollSide? _autoScrollSide;
   Event? _selectedEvent;
+  String? _selectedTitleDraft;
   bool _editorOpen = false;
   bool _moreMenuOpen = false;
+
+  Future<Event?> _commitSelectedTitle({bool clearSelection = false}) async {
+    final current = _selectedEvent == null
+        ? null
+        : (ref
+                  .read(eventsProvider(ref.read(currentDateProvider)))
+                  .value
+                  ?.where((e) => e.id == _selectedEvent!.id)
+                  .firstOrNull ??
+              _selectedEvent);
+    final draft = _selectedTitleDraft;
+    if (clearSelection && mounted) {
+      setState(() {
+        _selectedEvent = null;
+        _selectedTitleDraft = null;
+      });
+    }
+    if (current == null || draft == null) return current;
+    final nextTitle = draft.trim();
+    if (nextTitle.isEmpty || nextTitle == current.title) {
+      return current;
+    }
+    final repository = ref.read(eventRepositoryProvider);
+    final undo = ref.read(undoStackProvider.notifier);
+    final bus = ref.read(uiEventBusProvider);
+    final updated = current.copyWith(
+      title: nextTitle,
+      updatedAt: DateTime.now(),
+    );
+    await repository.updateEvent(updated);
+    undo.push(UndoAction(before: current, after: updated));
+    bus.emit(const ShowSnackEvent(message: '已更新记录', canUndo: true));
+    if (mounted && !clearSelection && _selectedEvent?.id == updated.id) {
+      setState(() {
+        _selectedEvent = updated;
+        _selectedTitleDraft = updated.title;
+      });
+    }
+    return updated;
+  }
 
   Future<void> _editEvent(Event event) async {
     if (_editorOpen || ref.read(dragStateProvider).isActive) return;
     _editorOpen = true;
     await submitInlineInput(ref);
+    final latest = (_selectedEvent?.id == event.id)
+        ? (await _commitSelectedTitle() ?? event)
+        : event;
     if (!mounted) return;
-    await showEventEditSheet(context, event);
+    await showEventEditSheet(context, latest);
     if (mounted) _editorOpen = false;
   }
 
   Future<void> _onTapEvent(Event event) async {
     await submitInlineInput(ref);
     if (!mounted) return;
-    if (_selectedEvent?.id == event.id) {
-      await _editEvent(event);
-      return;
+    if (_selectedEvent?.id == event.id) return;
+    if (_selectedEvent != null) {
+      await _commitSelectedTitle();
+      if (!mounted) return;
     }
     await _selectEvent(event);
   }
 
   Future<void> _deleteEvent(Event event) async {
     if (ref.read(dragStateProvider).isActive) return;
-    setState(() => _selectedEvent = null);
+    setState(() {
+      _selectedEvent = null;
+      _selectedTitleDraft = null;
+    });
     final repository = ref.read(eventRepositoryProvider);
     final undo = ref.read(undoStackProvider.notifier);
     final bus = ref.read(uiEventBusProvider);
@@ -89,6 +139,10 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
   Future<void> _selectEvent(Event event) async {
     await submitInlineInput(ref);
     if (!mounted) return;
+    if (_selectedEvent != null && _selectedEvent!.id != event.id) {
+      await _commitSelectedTitle();
+      if (!mounted) return;
+    }
     final day = ref.read(currentDateProvider);
     final events = ref.read(eventsProvider(day)).value ?? const <Event>[];
     for (final band in buildFragmentBands(events)) {
@@ -97,17 +151,28 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
         ref.read(provider.notifier).state = {...ref.read(provider), band.id};
       }
     }
-    setState(() => _selectedEvent = event);
+    setState(() {
+      _selectedEvent = event;
+      _selectedTitleDraft = event.title;
+    });
   }
 
   void _startAction(Event event, DragMode mode, Offset position) {
+    var activeEvent = event;
+    if (_selectedEvent?.id == event.id && _selectedTitleDraft != null) {
+      final nextTitle = _selectedTitleDraft!.trim();
+      if (nextTitle.isNotEmpty && nextTitle != event.title) {
+        activeEvent = event.copyWith(title: nextTitle);
+        _selectedTitleDraft = nextTitle;
+      }
+    }
     final rect = _bodyKey.currentState?.rectForEvent(event);
     if (rect == null || ref.read(dragStateProvider).isDragging) return;
     final notifier = ref.read(dragStateProvider.notifier);
     final pointer = UiScale.screenToLocal(context, position);
     if (mode == DragMode.moving) {
       notifier.start(
-        event: event,
+        event: activeEvent,
         blockRect: rect,
         pointerY: pointer.dy,
         hourHeight: ref.read(hourHeightProvider),
@@ -118,7 +183,7 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
       );
     } else {
       notifier.startResize(
-        event: event,
+        event: activeEvent,
         blockRect: rect,
         pointerY: pointer.dy,
         hourHeight: ref.read(hourHeightProvider),
@@ -150,10 +215,11 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
   }
 
   Future<void> _switchViewMode(TimelineViewMode mode) async {
+    _deckController.close();
     await submitInlineInput(ref);
+    await _commitSelectedTitle(clearSelection: true);
     if (!mounted) return;
     ref.read(axisInlineEditingProvider.notifier).state = false;
-    setState(() => _selectedEvent = null);
     await ref.read(timelineViewModeProvider.notifier).setMode(mode);
   }
 
@@ -169,6 +235,7 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
     if (index == BottomNavBar.timelineIndex) return;
     if (index == BottomNavBar.moreIndex) {
       await submitInlineInput(ref);
+      await _commitSelectedTitle();
       if (!mounted) return;
       setState(() => _moreMenuOpen = true);
       try {
@@ -180,7 +247,7 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
           onSelectDate: (picked) {
             if (!mounted) return;
             unawaited(submitInlineInput(ref));
-            setState(() => _selectedEvent = null);
+            unawaited(_commitSelectedTitle(clearSelection: true));
             ref.read(currentDateProvider.notifier).state =
                 TimeUtils.dayStartOf(picked);
           },
@@ -221,7 +288,7 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
         (drag.isActive ? _selectedEvent : null);
     ref.listen(currentDateProvider, (_, next) {
       if (!ref.read(dragStateProvider).isActive && _selectedEvent != null) {
-        setState(() => _selectedEvent = null);
+        unawaited(_commitSelectedTitle(clearSelection: true));
       }
     });
 
@@ -265,128 +332,173 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
           children: <Widget>[
             SafeArea(
               bottom: false,
-              child: Stack(
-                fit: StackFit.expand,
-                children: <Widget>[
-                  Column(
-                    children: <Widget>[
-                      if (weekStripVisible)
-                        const WeekStrip()
-                      else
-                        _CompactDateBar(
+              child: InteractiveSwipeNodeDeck(
+                controller: _deckController,
+                viewMode: viewMode,
+                day: day,
+                dayEvents: events,
+                enabled: !inputOpen && !axisEditing && !drag.isActive && selected == null,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: <Widget>[
+                    Column(
+                      children: <Widget>[
+                        if (weekStripVisible)
+                          const WeekStrip()
+                        else
+                          _CompactDateBar(
+                            day: day,
+                            onExpand: () => unawaited(
+                              ref
+                                  .read(weekStripVisibleProvider.notifier)
+                                  .setVisible(true),
+                            ),
+                          ),
+                        ActiveDeckFilterBar(
+                          viewMode: viewMode,
                           day: day,
-                          onExpand: () => unawaited(
+                          onOpenDeck: _deckController.open,
+                        ),
+                        Expanded(
+                          child: switch (viewMode) {
+                            TimelineViewMode.timeline => Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                CalendarBody(
+                                  key: _bodyKey,
+                                  controller: _controller,
+                                  day: day,
+                                  events: events,
+                                  heightPerMinute: heightPerMinute,
+                                  snapMinutes: snapMinutes,
+                                  defaultDurationMinutes:
+                                      settings.defaultDurationMinutes,
+                                  startHour: startHour,
+                                  endHour: endHour,
+                                  now: now,
+                                  selectedEvent: (!drag.isActive && !inputOpen)
+                                      ? selected
+                                      : null,
+                                  onTapEvent: _onTapEvent,
+                                  onSelectedTitleChanged: (value) =>
+                                      _selectedTitleDraft = value,
+                                  onCommitSelectedTitle: () => unawaited(
+                                    _commitSelectedTitle(clearSelection: true),
+                                  ),
+                                  onResizeEventStart: _startAction,
+                                  onClearSelection: () => unawaited(
+                                    _commitSelectedTitle(clearSelection: true),
+                                  ),
+                                  onZoomChanged: _onZoomChanged,
+                                  onScrollIdle: () => _scrollSettled.value++,
+                                  // 拖拽期间锁滚动（§十），松手恢复
+                                  scrollEnabled: !drag.isDragging,
+                                  // 拖拽跨日只翻横向，纵向不动，手指下的时刻不跳（§8.4）
+                                  keepScrollOnDayChange: drag.isDragging,
+                                  // 时间轴横滑换日（D51）：库吸附到整日，写回同一个 currentDateProvider，周条随之居中
+                                  onDayChange: (day) =>
+                                      ref
+                                          .read(currentDateProvider.notifier)
+                                          .state = day,
+                                  // T8 内联创建桥（§8.1）：开＝写入选区，被点掉＝提交或取消
+                                  onSlotSelection: (selection) {
+                                    if (selection == null) {
+                                      submitInlineInput(ref);
+                                    } else {
+                                      ref
+                                          .read(inlineInputProvider.notifier)
+                                          .syncSelection(selection);
+                                    }
+                                  },
+                                ),
+                                CrossDayZones(state: drag),
+                                EdgeScrollZones(state: drag),
+                              ],
+                            ),
+                            TimelineViewMode.period => PeriodTimelineView(
+                              day: day,
+                              events: events,
+                              now: now,
+                            ),
+                            TimelineViewMode.chain => BehaviorChainView(
+                              day: day,
+                              events: events,
+                            ),
+                          },
+                        ),
+                        if (viewMode == TimelineViewMode.timeline &&
+                            selected != null &&
+                            !inputOpen)
+                          EventActionBar(
+                            key: _actionBarKey,
+                            event: selected,
+                            onEdit: () => _editEvent(selected),
+                            onDelete: () => _deleteEvent(selected),
+                            onClose: () => unawaited(
+                              _commitSelectedTitle(clearSelection: true),
+                            ),
+                          ),
+                      ],
+                    ),
+                    // 输入态与选中操作条态自动收起右下角入口，避免遮挡（§6.3 层级）
+                    if (!inputOpen && !axisEditing && selected == null)
+                      BackToNow(
+                        bodyKey: _bodyKey,
+                        scrollSettled: _scrollSettled,
+                        topAction: const RightDrawerButton(),
+                      ),
+                    if (viewMode == TimelineViewMode.timeline)
+                      const InlineInputBar(),
+                    // Builder 提供 Scaffold 之下的 context，菜单不占用日期格。
+                    Positioned(
+                      left: 0,
+                      top: AppConstants.weekMonthTopPad,
+                      child: Builder(
+                        builder: (context) => IconButton(
+                          key: const Key('drawerMenu'),
+                          tooltip: '打开菜单',
+                          icon: const Icon(Icons.menu),
+                          iconSize: AppConstants.drawerMenuIconSize,
+                          style: IconButton.styleFrom(
+                            minimumSize: Size(
+                              UiScale.minTouchTargetOf(context),
+                              WeekStrip.monthRowHeightOf(context),
+                            ),
+                            padding: const EdgeInsets.all(AppConstants.sm),
+                            visualDensity: VisualDensity.standard,
+                            tapTargetSize: MaterialTapTargetSize.padded,
+                          ),
+                          onPressed: () => Scaffold.of(context).openDrawer(),
+                        ),
+                      ),
+                    ),
+                    if (weekStripVisible)
+                      Positioned(
+                        right: 0,
+                        top: AppConstants.weekMonthTopPad,
+                        child: IconButton(
+                          key: const Key('collapseWeekStripBtn'),
+                          tooltip: '收起顶部日期栏',
+                          icon: const Icon(Icons.keyboard_arrow_up_rounded),
+                          iconSize: AppConstants.drawerMenuIconSize,
+                          style: IconButton.styleFrom(
+                            minimumSize: Size(
+                              UiScale.minTouchTargetOf(context),
+                              WeekStrip.monthRowHeightOf(context),
+                            ),
+                            padding: const EdgeInsets.all(AppConstants.sm),
+                            visualDensity: VisualDensity.standard,
+                            tapTargetSize: MaterialTapTargetSize.padded,
+                          ),
+                          onPressed: () => unawaited(
                             ref
                                 .read(weekStripVisibleProvider.notifier)
-                                .setVisible(true),
+                                .setVisible(false),
                           ),
                         ),
-                      Expanded(
-                        child: switch (viewMode) {
-                          TimelineViewMode.timeline => Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              CalendarBody(
-                                key: _bodyKey,
-                                controller: _controller,
-                                day: day,
-                                events: events,
-                                heightPerMinute: heightPerMinute,
-                                snapMinutes: snapMinutes,
-                                defaultDurationMinutes:
-                                    settings.defaultDurationMinutes,
-                                startHour: startHour,
-                                endHour: endHour,
-                                now: now,
-                                selectedEvent: (!drag.isActive && !inputOpen)
-                                    ? selected
-                                    : null,
-                                onTapEvent: _onTapEvent,
-                                onResizeEventStart: _startAction,
-                                onClearSelection: () =>
-                                    setState(() => _selectedEvent = null),
-                                onZoomChanged: _onZoomChanged,
-                                onScrollIdle: () => _scrollSettled.value++,
-                                // 拖拽期间锁滚动（§十），松手恢复
-                                scrollEnabled: !drag.isDragging,
-                                // 拖拽跨日只翻横向，纵向不动，手指下的时刻不跳（§8.4）
-                                keepScrollOnDayChange: drag.isDragging,
-                                // 时间轴横滑换日（D51）：库吸附到整日，写回同一个 currentDateProvider，周条随之居中
-                                onDayChange: (day) =>
-                                    ref
-                                        .read(currentDateProvider.notifier)
-                                        .state = day,
-                                // T8 内联创建桥（§8.1）：开＝写入选区，被点掉＝提交或取消
-                                onSlotSelection: (selection) {
-                                  if (selection == null) {
-                                    submitInlineInput(ref);
-                                  } else {
-                                    ref
-                                        .read(inlineInputProvider.notifier)
-                                        .syncSelection(selection);
-                                  }
-                                },
-                              ),
-                              CrossDayZones(state: drag),
-                              EdgeScrollZones(state: drag),
-                            ],
-                          ),
-                          TimelineViewMode.period => PeriodTimelineView(
-                            day: day,
-                            events: events,
-                            now: now,
-                          ),
-                          TimelineViewMode.chain => BehaviorChainView(
-                            day: day,
-                            events: events,
-                          ),
-                        },
                       ),
-                      if (viewMode == TimelineViewMode.timeline &&
-                          selected != null &&
-                          !inputOpen)
-                        EventActionBar(
-                          key: _actionBarKey,
-                          event: selected,
-                          onEdit: () => _editEvent(selected),
-                          onDelete: () => _deleteEvent(selected),
-                          onClose: () => setState(() => _selectedEvent = null),
-                        ),
-                    ],
-                  ),
-                  // 输入态与选中操作条态自动收起右下角入口，避免遮挡（§6.3 层级）
-                  if (!inputOpen && !axisEditing && selected == null)
-                    BackToNow(
-                      bodyKey: _bodyKey,
-                      scrollSettled: _scrollSettled,
-                      topAction: const RightDrawerButton(),
-                    ),
-                  if (viewMode == TimelineViewMode.timeline)
-                    const InlineInputBar(),
-                  // Builder 提供 Scaffold 之下的 context，菜单不占用日期格。
-                  Positioned(
-                    left: 0,
-                    top: AppConstants.weekMonthTopPad,
-                    child: Builder(
-                      builder: (context) => IconButton(
-                        key: const Key('drawerMenu'),
-                        tooltip: '打开菜单',
-                        icon: const Icon(Icons.menu),
-                        iconSize: AppConstants.drawerMenuIconSize,
-                        style: IconButton.styleFrom(
-                          minimumSize: Size(
-                            UiScale.minTouchTargetOf(context),
-                            WeekStrip.monthRowHeightOf(context),
-                          ),
-                          padding: const EdgeInsets.all(AppConstants.sm),
-                          visualDensity: VisualDensity.standard,
-                          tapTargetSize: MaterialTapTargetSize.padded,
-                        ),
-                        onPressed: () => Scaffold.of(context).openDrawer(),
-                      ),
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
             if (viewMode == TimelineViewMode.timeline)
@@ -598,8 +710,12 @@ class _CompactDateBar extends StatelessWidget {
                 IconButton(
                   key: const Key('expandWeekStripBtn'),
                   tooltip: '显示顶部日期栏',
+                  iconSize: AppConstants.drawerMenuIconSize,
                   style: IconButton.styleFrom(
                     minimumSize: Size(target, rowHeight),
+                    padding: const EdgeInsets.all(AppConstants.sm),
+                    visualDensity: VisualDensity.standard,
+                    tapTargetSize: MaterialTapTargetSize.padded,
                   ),
                   icon: const Icon(Icons.keyboard_arrow_down_rounded),
                   onPressed: onExpand,

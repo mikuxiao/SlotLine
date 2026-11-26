@@ -7,6 +7,144 @@ import '../../../data/models/event_model.dart';
 import '../../../providers/inline_input_provider.dart';
 import 'event_block.dart';
 
+/// 统一复用的原位编辑卡片壳：用于刻度时间轴新建选区、刻度时间轴选中事件编辑，以及时段视图内联输入。
+/// 保留左侧 3dp 色条与焦点外环高亮，确保全应用编辑体验一致。
+class InlineEventCardFrame extends StatelessWidget {
+  const InlineEventCardFrame({
+    super.key,
+    required this.baseColor,
+    required this.controller,
+    required this.focusNode,
+    this.fieldKey,
+    this.hintText = '添加标题',
+    this.onSubmitted,
+    this.borderRadius,
+    this.focusRingColor,
+    this.leading,
+    this.trailing,
+    this.contentPadding,
+    this.expand = true,
+    this.minHeight,
+  });
+
+  final Color baseColor;
+  final TextEditingController controller;
+  final FocusNode focusNode;
+  final Key? fieldKey;
+  final String hintText;
+  final ValueChanged<String>? onSubmitted;
+  final double? borderRadius;
+  final Color? focusRingColor;
+  final Widget? leading;
+  final Widget? trailing;
+  final EdgeInsetsGeometry? contentPadding;
+  final bool expand;
+  final double? minHeight;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.timelineTokens;
+    final scheme = Theme.of(context).colorScheme;
+    final dark = context.isDark;
+    final radius = borderRadius ?? AppConstants.blockRadius;
+    final ringColor =
+        focusRingColor ?? (dark ? tokens.selectedCellText : scheme.primary);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final boundedHeight = constraints.hasBoundedHeight
+            ? constraints.maxHeight
+            : (minHeight ?? double.infinity);
+        final compact = boundedHeight < AppConstants.blockRangeHeight;
+        final textStyle =
+            (compact ? AppTextStyles.blockTitleSmall : AppTextStyles.blockTitle)
+                .copyWith(color: tokens.blockTitle);
+
+        Widget fieldRow = Row(
+          children: <Widget>[
+            ?leading,
+            Expanded(
+              child: TextField(
+                key: fieldKey,
+                controller: controller,
+                focusNode: focusNode,
+                maxLines: 1,
+                minLines: 1,
+                textAlignVertical: TextAlignVertical.center,
+                textInputAction: TextInputAction.done,
+                onSubmitted: onSubmitted,
+                cursorColor: dark ? tokens.selectedCellText : scheme.primary,
+                style: textStyle,
+                decoration: InputDecoration(
+                  hintText: hintText,
+                  hintStyle: textStyle.copyWith(
+                    fontWeight: FontWeight.w400,
+                    color: dark
+                        ? tokens.selectedCellText.withValues(alpha: 0.72)
+                        : tokens.axisLabel,
+                  ),
+                  isDense: true,
+                  filled: false,
+                  contentPadding: EdgeInsets.zero,
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                ),
+              ),
+            ),
+            ?trailing,
+          ],
+        );
+
+        fieldRow = Padding(
+          padding:
+              contentPadding ??
+              EdgeInsets.symmetric(
+                horizontal: AppConstants.blockPaddingHorizontal,
+                vertical: compact ? 0 : AppConstants.blockPaddingVerticalTiny,
+              ),
+          child: Align(alignment: Alignment.centerLeft, child: fieldRow),
+        );
+
+        if (expand) {
+          fieldRow = SizedBox.expand(child: fieldRow);
+        } else if (minHeight != null) {
+          fieldRow = ConstrainedBox(
+            constraints: BoxConstraints(minHeight: minHeight!),
+            child: fieldRow,
+          );
+        }
+
+        return Container(
+          decoration: BoxDecoration(
+            color: EventBlockStyle.fill(baseColor, dark: dark),
+            borderRadius: BorderRadius.circular(radius),
+          ),
+          foregroundDecoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(radius),
+            border: Border.all(color: ringColor, width: 1.5),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Stack(
+            children: <Widget>[
+              Positioned(
+                left: 0,
+                top: 0,
+                bottom: 0,
+                width: AppConstants.blockStripeWidth,
+                child: ColoredBox(
+                  color: EventBlockStyle.stripe(baseColor, dark: dark),
+                ),
+              ),
+              fieldRow,
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
 /// 原位内联输入卡片（D77）：无论选区处于何种缩放密度，光标始终直接显示在
 /// 时间轴的选区块内；配合外层透明 ≥48dp 热区与 [InlineInputBar] 轻量完成条，
 /// 彻底避免底部弹出第二个输入框。
@@ -61,84 +199,13 @@ class _InlineInputCardState extends ConsumerState<InlineInputCard> {
 
   @override
   Widget build(BuildContext context) {
-    final tokens = context.timelineTokens;
-    final scheme = Theme.of(context).colorScheme;
-    final dark = context.isDark;
-    final base = const Color(Event.defaultColorArgb);
-
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final compact = constraints.maxHeight < AppConstants.blockRangeHeight;
-        final textStyle =
-            (compact ? AppTextStyles.blockTitleSmall : AppTextStyles.blockTitle)
-                .copyWith(color: tokens.blockTitle);
-
-        return Container(
-          decoration: BoxDecoration(
-            color: EventBlockStyle.fill(base, dark: dark),
-            borderRadius: BorderRadius.circular(AppConstants.blockRadius),
-            // 原位编辑态使用清晰主色焦点框，明确区分正在编辑的选区与普通记录块
-            boxShadow: <BoxShadow>[
-              BoxShadow(
-                color: dark ? tokens.selectedCellText : scheme.primary,
-                spreadRadius: 1.5,
-              ),
-            ],
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: Stack(
-            children: <Widget>[
-              Positioned(
-                left: 0,
-                top: 0,
-                bottom: 0,
-                width: AppConstants.blockStripeWidth,
-                child: ColoredBox(
-                  color: EventBlockStyle.stripe(base, dark: dark),
-                ),
-              ),
-              SizedBox.expand(
-                child: Padding(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: AppConstants.blockPaddingHorizontal,
-                    vertical: compact ? 0 : AppConstants.blockPaddingVerticalTiny,
-                  ),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextField(
-                      key: const Key('inlineTitleField'),
-                      controller: _text,
-                      focusNode: _focusNode,
-                      maxLines: 1,
-                      minLines: 1,
-                      textAlignVertical: TextAlignVertical.center,
-                      textInputAction: TextInputAction.done,
-                      onSubmitted: (_) => _submit(),
-                      cursorColor: dark ? tokens.selectedCellText : scheme.primary,
-                      style: textStyle,
-                      decoration: InputDecoration(
-                        hintText: '添加标题',
-                        hintStyle: textStyle.copyWith(
-                          fontWeight: FontWeight.w400,
-                          color: dark
-                              ? tokens.selectedCellText.withValues(alpha: 0.72)
-                              : tokens.axisLabel,
-                        ),
-                        isDense: true,
-                        filled: false,
-                        contentPadding: EdgeInsets.zero,
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
+    return InlineEventCardFrame(
+      fieldKey: const Key('inlineTitleField'),
+      baseColor: const Color(Event.defaultColorArgb),
+      controller: _text,
+      focusNode: _focusNode,
+      hintText: '添加标题',
+      onSubmitted: (_) => _submit(),
     );
   }
 }

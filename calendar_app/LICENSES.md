@@ -8,6 +8,10 @@
 |---|---|---|---|
 | `flutter` (SDK) | 3.x | BSD-3-Clause | 跨平台 UI 框架 |
 | `calendar_view` | 2.0.0 | MIT | 日视图分页、滚动与事件布局承载 |
+| `flutter_slidable` | 4.0.3 | MIT | 时段卡片右滑快捷完成交互 |
+| `table_calendar` | 3.1.3 | Apache-2.0 | 「更多」面板可收起迷你月历 |
+| `motor` | 1.1.0 | MIT | 基于物理弹簧与 Cupertino/Material Motion 的交互式 1:1 过渡动效引擎 |
+| `flutter_animate` | 4.5.2 | BSD-3-Clause | 悬浮叠层卡片入场与微交互动画编排 |
 | `flutter_riverpod` | 2.6.1 | MIT | 状态管理 |
 | `drift` | 2.35.4 | MIT | 本地 SQLite ORM |
 | `sqlite3` | 3.9.1 | MIT | SQLite 绑定与原生库构建钩子 |

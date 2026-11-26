@@ -573,12 +573,22 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
   @override
   Widget build(BuildContext context) {
     final axisState = ref.watch(eventAxisProvider);
+    final activeNodeId = ref.watch(activeChainNodeIdProvider);
     final dayData = ref.read(eventAxisProvider.notifier).resolveDay(widget.day);
     final nodes = dayData.nodes;
     final tokens = context.timelineTokens;
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final minTarget = UiScale.minTouchTargetOf(context);
+
+    final showOnlyUnassigned = activeNodeId == kChainUnassignedFilterId;
+    final focusedNode = (!showOnlyUnassigned && activeNodeId != null)
+        ? nodes.where((n) => n.id == activeNodeId).firstOrNull
+        : null;
+    final visibleNodes = showOnlyUnassigned
+        ? const <TriggerNode>[]
+        : (focusedNode != null ? <TriggerNode>[focusedNode] : nodes);
+    final isFocusedMode = showOnlyUnassigned || focusedNode != null;
 
     final eventsById = <String, Event>{
       for (final e in widget.events) e.id: e,
@@ -638,7 +648,6 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
                 children: <Widget>[
                   Expanded(
                     child: Text(
-                      '${TimeUtils.monthDay(widget.day)} · '
                       '${nodes.length} 个触发点 · $boundTotal 个动作'
                       '${boundTotal > 0 ? '（$boundDone/$boundTotal）' : ''}',
                       maxLines: 1,
@@ -710,19 +719,23 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
               ],
 
               // 触发点链条
-              for (int i = 0; i < nodes.length; i++) ...<Widget>[
-                _buildNodeSection(
-                  context: context,
-                  node: nodes[i],
-                  index: i,
-                  totalNodes: nodes.length,
-                  nodeEvents: nodeEventsMap[nodes[i].id] ?? const <Event>[],
-                  doneIds: axisState.doneEventIds,
-                  isActive: i == activeIdx,
-                  minTarget: minTarget,
-                  allNodes: nodes,
-                ),
-                if (i < nodes.length - 1)
+              for (int i = 0; i < visibleNodes.length; i++) ...<Widget>[
+                () {
+                  final node = visibleNodes[i];
+                  final origIndex = nodes.indexOf(node);
+                  return _buildNodeSection(
+                    context: context,
+                    node: node,
+                    index: origIndex < 0 ? i : origIndex,
+                    totalNodes: nodes.length,
+                    nodeEvents: nodeEventsMap[node.id] ?? const <Event>[],
+                    doneIds: axisState.doneEventIds,
+                    isActive: (origIndex < 0 ? i : origIndex) == activeIdx,
+                    minTarget: minTarget,
+                    allNodes: nodes,
+                  );
+                }(),
+                if (!isFocusedMode && i < visibleNodes.length - 1)
                   (_editKind == _ChainEditKind.addTrigger &&
                           _insertIndex == i + 1)
                       ? _buildTriggerInlineEditor(
@@ -735,79 +748,95 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
               ],
 
               // 链尾常驻主入口：添加触发点
-              const SizedBox(height: AppConstants.xs),
-              if (_editKind == _ChainEditKind.addTrigger &&
-                  _insertIndex == nodes.length)
-                _buildTriggerInlineEditor(
-                  key: const Key('tailTriggerEditor'),
-                  hint: '在什么行为之后…',
-                  minTarget: minTarget,
-                  onCancel: () => setState(_clearEdit),
-                )
-              else
-                Padding(
-                  padding: const EdgeInsets.only(left: 24),
-                  child: InkWell(
-                    key: const Key('chainAddTriggerBtn'),
-                    borderRadius: BorderRadius.circular(12),
-                    onTap: () => _openAddTrigger(nodes.length),
-                    child: Container(
-                      constraints: BoxConstraints(
-                        minHeight: math.max(48.0, minTarget),
-                      ),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: AppConstants.md,
-                      ),
-                      decoration: BoxDecoration(
-                        color: scheme.surfaceContainerLow,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: scheme.outlineVariant,
-                          width: 1,
+              if (!isFocusedMode) ...<Widget>[
+                const SizedBox(height: AppConstants.xs),
+                if (_editKind == _ChainEditKind.addTrigger &&
+                    _insertIndex == nodes.length)
+                  _buildTriggerInlineEditor(
+                    key: const Key('tailTriggerEditor'),
+                    hint: '在什么行为之后…',
+                    minTarget: minTarget,
+                    onCancel: () => setState(_clearEdit),
+                  )
+                else
+                  Padding(
+                    padding: const EdgeInsets.only(left: 24),
+                    child: InkWell(
+                      key: const Key('chainAddTriggerBtn'),
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () => _openAddTrigger(nodes.length),
+                      child: Container(
+                        constraints: BoxConstraints(
+                          minHeight: math.max(48.0, minTarget),
                         ),
-                      ),
-                      child: Row(
-                        children: <Widget>[
-                          Icon(
-                            Icons.add_circle_outline_rounded,
-                            size: 18,
-                            color: scheme.primary,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: AppConstants.md,
+                        ),
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerLow,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: scheme.outlineVariant,
+                            width: 1,
                           ),
-                          const SizedBox(width: AppConstants.sm),
-                          Flexible(
-                            child: Text(
-                              '添加触发点',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: textTheme.bodyMedium?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                                fontWeight: FontWeight.w500,
+                        ),
+                        child: Row(
+                          children: <Widget>[
+                            Icon(
+                              Icons.add_circle_outline_rounded,
+                              size: 18,
+                              color: scheme.primary,
+                            ),
+                            const SizedBox(width: AppConstants.sm),
+                            Flexible(
+                              child: Text(
+                                '添加触发点',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: textTheme.bodyMedium?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                  fontWeight: FontWeight.w500,
+                                ),
                               ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                ),
+              ],
 
               // 未归入触发点的日程（确保与刻度轴、时段完全互通）
-              if (unboundEvents.isNotEmpty) ...<Widget>[
+              if (focusedNode == null &&
+                  (unboundEvents.isNotEmpty || showOnlyUnassigned)) ...<Widget>[
                 const SizedBox(height: AppConstants.lg),
                 AppSectionHeader('未归入触发点的日程（${unboundEvents.length}）'),
-                for (final ev in unboundEvents) ...<Widget>[
-                  _buildActionCard(
-                    context: context,
-                    event: ev,
-                    node: null,
-                    evIndex: 0,
-                    evTotal: 1,
-                    allNodes: nodes,
-                    done: axisState.doneEventIds.contains(ev.id),
-                    minTarget: minTarget,
-                  ),
-                  const SizedBox(height: 6),
-                ],
+                if (unboundEvents.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      vertical: AppConstants.md,
+                    ),
+                    child: Text(
+                      '今日暂无未归入触发点的独立日程',
+                      style: textTheme.bodyMedium?.copyWith(
+                        color: tokens.axisLabel,
+                      ),
+                    ),
+                  )
+                else
+                  for (final ev in unboundEvents) ...<Widget>[
+                    _buildActionCard(
+                      context: context,
+                      event: ev,
+                      node: null,
+                      evIndex: 0,
+                      evTotal: 1,
+                      allNodes: nodes,
+                      done: axisState.doneEventIds.contains(ev.id),
+                      minTarget: minTarget,
+                    ),
+                    const SizedBox(height: 6),
+                  ],
               ],
             ],
           ),

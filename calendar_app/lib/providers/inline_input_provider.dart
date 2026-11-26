@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../data/models/event_axis_models.dart';
 import '../data/models/event_model.dart';
+import 'event_axis_provider.dart';
 import 'providers.dart';
 
 class SlotSelection {
@@ -71,11 +73,28 @@ Future<Event?> submitInlineInput(WidgetRef ref) async {
   if (title.isEmpty) return null;
   if (!isValidEventRange(taken.start, taken.end)) return null;
 
+  final repo = ref.read(eventRepositoryProvider);
+  final axis = ref.read(eventAxisProvider.notifier);
+  final activeCatId = ref.read(activeNodeCategoryProvider);
+  final activeCat = activeCatId == null ||
+          activeCatId == NodeCategory.uncategorizedId
+      ? null
+      : ref
+            .read(eventAxisProvider)
+            .nodeCategories
+            .where((c) => c.id == activeCatId)
+            .firstOrNull;
   final event = Event.create(
     title: title,
     startTime: taken.start,
     endTime: taken.end,
+    color: activeCat?.colorArgb ?? Event.defaultColorArgb,
   );
-  await ref.read(eventRepositoryProvider).createEvent(event);
+  await repo.createEvent(event);
+  axis.setExplicitTime(event.id, true);
+  axis.setExplicitDuration(event.id, taken.selection.durationInMinutes);
+  if (activeCat != null) {
+    axis.setEventCategory(event.id, activeCat.id);
+  }
   return event;
 }

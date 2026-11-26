@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:calendar_view/calendar_view.dart' as cv;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -41,6 +42,8 @@ class CalendarBody extends ConsumerStatefulWidget {
     this.keepScrollOnDayChange = false,
     this.selectedEvent,
     this.onTapEvent,
+    this.onSelectedTitleChanged,
+    this.onCommitSelectedTitle,
     this.onResizeEventStart,
     this.onClearSelection,
   });
@@ -62,6 +65,8 @@ class CalendarBody extends ConsumerStatefulWidget {
   final bool keepScrollOnDayChange;
   final Event? selectedEvent;
   final ValueChanged<Event>? onTapEvent;
+  final ValueChanged<String>? onSelectedTitleChanged;
+  final VoidCallback? onCommitSelectedTitle;
   final void Function(Event event, DragMode mode, Offset globalPosition)?
   onResizeEventStart;
   final VoidCallback? onClearSelection;
@@ -541,6 +546,8 @@ class CalendarBodyState extends ConsumerState<CalendarBody> {
                       offset: _paintOffset,
                       heightPerMinute: _heightPerMinute,
                       startHour: widget.startHour,
+                      onTitleChanged: widget.onSelectedTitleChanged,
+                      onCommitTitle: widget.onCommitSelectedTitle,
                       onResizeStart: widget.onResizeEventStart,
                     ),
                 ],
@@ -1008,9 +1015,9 @@ class _SelectionOverlayState extends State<_SelectionOverlay>
   }
 }
 
-/// 选中已有事件前景层：贴合事件真实坐标绘制边框与顶部/底部拉伸条（替代块内三点与隐形热区），
-/// 内部点击与长按穿透到底层 [EventBlock] 以支持「再点编辑」与「长按整块拖动」。
-class _SelectedEventOverlay extends StatelessWidget {
+/// 选中已有事件前景层：选中即复用 [InlineEventCardFrame] 展示原位光标编辑标题，
+/// 并通过 200ms [LongPressGestureRecognizer] 保留长按整块拖动与顶/底边缘拉伸调整时长。
+class _SelectedEventOverlay extends StatefulWidget {
   const _SelectedEventOverlay({
     required this.event,
     required this.day,
@@ -1021,6 +1028,8 @@ class _SelectedEventOverlay extends StatelessWidget {
     required this.offset,
     required this.heightPerMinute,
     required this.startHour,
+    required this.onTitleChanged,
+    required this.onCommitTitle,
     required this.onResizeStart,
   });
 
@@ -1033,24 +1042,83 @@ class _SelectedEventOverlay extends StatelessWidget {
   final ValueNotifier<double> offset;
   final double heightPerMinute;
   final int startHour;
+  final ValueChanged<String>? onTitleChanged;
+  final VoidCallback? onCommitTitle;
   final void Function(Event event, DragMode mode, Offset globalPosition)?
   onResizeStart;
 
   @override
+  State<_SelectedEventOverlay> createState() => _SelectedEventOverlayState();
+}
+
+class _SelectedEventOverlayState extends State<_SelectedEventOverlay> {
+  late final TextEditingController _titleController = TextEditingController(
+    text: widget.event.title,
+  );
+  final FocusNode _titleFocusNode = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    _titleController.selection = TextSelection.collapsed(
+      offset: _titleController.text.length,
+    );
+    _titleController.addListener(_onTextChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _titleFocusNode.requestFocus();
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _SelectedEventOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.event.id != widget.event.id ||
+        (oldWidget.event.title != widget.event.title &&
+            _titleController.text != widget.event.title)) {
+      _titleController.removeListener(_onTextChanged);
+      _titleController.text = widget.event.title;
+      _titleController.selection = TextSelection.collapsed(
+        offset: _titleController.text.length,
+      );
+      _titleController.addListener(_onTextChanged);
+      if (oldWidget.event.id != widget.event.id) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _titleFocusNode.requestFocus();
+        });
+      }
+    }
+  }
+
+  void _onTextChanged() {
+    widget.onTitleChanged?.call(_titleController.text);
+  }
+
+  @override
+  void dispose() {
+    _titleController.removeListener(_onTextChanged);
+    if (_titleFocusNode.hasFocus) _titleFocusNode.unfocus();
+    _titleFocusNode.dispose();
+    _titleController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final eventsWidth = width - AppConstants.timeAxisWidth;
+    final eventsWidth = widget.width - AppConstants.timeAxisWidth;
     if (eventsWidth <= 0) return const SizedBox.shrink();
     final arranged = const DayOverlapArranger().arrange(
-      events: toLibEvents(layoutDay(events, expanded: expandedBands).events),
-      height: dayHeight,
+      events: toLibEvents(
+        layoutDay(widget.events, expanded: widget.expandedBands).events,
+      ),
+      height: widget.dayHeight,
       width: eventsWidth,
-      heightPerMinute: heightPerMinute,
-      startHour: startHour,
-      calendarViewDate: day,
+      heightPerMinute: widget.heightPerMinute,
+      startHour: widget.startHour,
+      calendarViewDate: widget.day,
     );
     LibOrganizedEvent? item;
     for (final candidate in arranged) {
-      if (domainOf(candidate.events.single)?.id == event.id) {
+      if (domainOf(candidate.events.single)?.id == widget.event.id) {
         item = candidate;
         break;
       }
@@ -1061,10 +1129,11 @@ class _SelectedEventOverlay extends StatelessWidget {
     final blockWidth = math.max(1.0, eventsWidth - item.left - item.right);
     final contentTop = item.top;
     final blockHeight =
-        (dayHeight - item.top - item.bottom - AppConstants.blockGap).clamp(
-          1.0,
-          double.infinity,
-        );
+        (widget.dayHeight - item.top - item.bottom - AppConstants.blockGap)
+            .clamp(1.0, double.infinity);
+    // 极矮 5–10min 块选中态保 28dp 以便看清原位光标，同时拉伸柄 inward 仍按真实 blockHeight 约束，
+    // 确保顶部/底部手柄互不重叠且不盖住短块中心的长按移动区域。
+    final visualHeight = math.max(blockHeight, 28.0);
     final radius = blockHeight >= AppConstants.blockRangeHeight
         ? AppConstants.blockRadius
         : blockHeight >= AppConstants.blockTitleOnlyHeight
@@ -1077,12 +1146,15 @@ class _SelectedEventOverlay extends StatelessWidget {
       math.max(blockWidth, 44.0),
       AppConstants.resizeHandleHitWidth,
     );
-    final maxLeft = math.max(AppConstants.timeAxisWidth, width - handleWidth);
+    final maxLeft = math.max(
+      AppConstants.timeAxisWidth,
+      widget.width - handleWidth,
+    );
     final handleLeft = (blockLeft + (blockWidth - handleWidth) / 2).clamp(
       AppConstants.timeAxisWidth,
       maxLeft,
     );
-    final accent = Color(event.color);
+    final accent = Color(widget.event.color);
 
     Widget handle({required bool top, required double viewEdge}) {
       final mode = top ? DragMode.resizingTop : DragMode.resizingBottom;
@@ -1097,8 +1169,10 @@ class _SelectedEventOverlay extends StatelessWidget {
           child: Listener(
             key: Key(top ? 'blockResizeTop' : 'blockResizeBottom'),
             behavior: HitTestBehavior.opaque,
-            onPointerDown: (PointerDownEvent down) =>
-                onResizeStart?.call(event, mode, down.position),
+            onPointerDown: (PointerDownEvent down) {
+              if (_titleFocusNode.hasFocus) _titleFocusNode.unfocus();
+              widget.onResizeStart?.call(widget.event, mode, down.position);
+            },
             child: AppResizeHandleBar(
               color: accent,
               isTop: top,
@@ -1109,24 +1183,44 @@ class _SelectedEventOverlay extends StatelessWidget {
       );
     }
 
-    return AnimatedBuilder(
-      animation: offset,
-      child: ExcludeSemantics(
-        child: IgnorePointer(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(radius),
-              border: Border.all(
-                color: accent,
-                width: AppConstants.selectedBorderWidth,
+    final editorCard = RawGestureDetector(
+      key: ValueKey<String>('selectedEventDrag-${widget.event.id}'),
+      behavior: HitTestBehavior.translucent,
+      gestures: <Type, GestureRecognizerFactory>{
+        LongPressGestureRecognizer:
+            GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
+              () => LongPressGestureRecognizer(
+                duration: AppConstants.longPressDragDuration,
               ),
+              (LongPressGestureRecognizer instance) => instance
+                ..onLongPressStart = (LongPressStartDetails details) {
+                  if (_titleFocusNode.hasFocus) _titleFocusNode.unfocus();
+                  widget.onResizeStart?.call(
+                    widget.event,
+                    DragMode.moving,
+                    details.globalPosition,
+                  );
+                },
             ),
-          ),
-        ),
+      },
+      child: InlineEventCardFrame(
+        fieldKey: const Key('selectedEventTitleField'),
+        baseColor: accent,
+        focusRingColor: accent,
+        borderRadius: radius,
+        controller: _titleController,
+        focusNode: _titleFocusNode,
+        hintText: '输入标题',
+        onSubmitted: (_) => widget.onCommitTitle?.call(),
       ),
-      builder: (context, borderChild) {
-        final viewTop = contentTop - offset.value;
-        final viewBottom = viewTop + blockHeight;
+    );
+
+    return AnimatedBuilder(
+      animation: widget.offset,
+      child: editorCard,
+      builder: (context, cardChild) {
+        final viewTop = contentTop - widget.offset.value;
+        final viewBottom = viewTop + visualHeight;
         return Stack(
           clipBehavior: Clip.none,
           children: <Widget>[
@@ -1134,8 +1228,8 @@ class _SelectedEventOverlay extends StatelessWidget {
               left: blockLeft,
               top: viewTop,
               width: blockWidth,
-              height: blockHeight,
-              child: borderChild!,
+              height: visualHeight,
+              child: cardChild!,
             ),
             handle(top: true, viewEdge: viewTop),
             handle(top: false, viewEdge: viewBottom),

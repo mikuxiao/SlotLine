@@ -3,6 +3,7 @@ import 'package:uuid/uuid.dart';
 
 import '../core/constants/app_constants.dart';
 import '../data/models/event_axis_models.dart';
+import '../data/models/event_model.dart';
 import '../data/models/settings_model.dart';
 import 'providers.dart';
 
@@ -55,6 +56,40 @@ final weekStripVisibleProvider =
 /// 时段/行为链内联输入栏激活状态，避免与右下角悬浮入口重叠遮挡。
 final axisInlineEditingProvider = StateProvider<bool>((ref) => false);
 
+/// 当前激活的节点分类 ID：`null` 代表「全部日程」，[NodeCategory.uncategorizedId] 代表「未归类」。
+final activeNodeCategoryProvider = StateProvider<String?>((ref) => null);
+
+/// 行为链「未归入触发点日程」专属筛选标识。
+const kChainUnassignedFilterId = '__chain_unassigned__';
+
+/// 当前在「时段」视图聚焦的时段 ID：`null` 代表展示全部时段。
+final activePeriodSlotIdProvider = StateProvider<String?>((ref) => null);
+
+/// 当前在「行为链」视图聚焦的触发点节点 ID：`null` 代表全部，[kChainUnassignedFilterId] 代表未归入日程。
+final activeChainNodeIdProvider = StateProvider<String?>((ref) => null);
+
+/// 「更多」面板内迷你日历展开/收起态。
+class MoreCalendarExpandedNotifier extends Notifier<bool> {
+  static const _prefKey = '${AppSettings.keyPrefix}moreCalendarExpanded';
+
+  @override
+  bool build() {
+    final prefs = ref.watch(sharedPreferencesProvider);
+    return prefs.getBool(_prefKey) ?? true;
+  }
+
+  Future<void> setExpanded(bool expanded) async {
+    if (state == expanded) return;
+    state = expanded;
+    await ref.read(sharedPreferencesProvider).setBool(_prefKey, expanded);
+  }
+}
+
+final moreCalendarExpandedProvider =
+    NotifierProvider<MoreCalendarExpandedNotifier, bool>(
+      MoreCalendarExpandedNotifier.new,
+    );
+
 /// 事件轴扩展状态（完成态、跨日触发点骨架、模板库）唯一管理入口。
 class EventAxisNotifier extends Notifier<EventAxisState> {
   static const _prefKey = '${AppSettings.keyPrefix}event_axis_v1';
@@ -73,15 +108,28 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
 
   bool isDone(String eventId) => state.doneEventIds.contains(eventId);
 
-  bool isUntimed(String eventId) => state.untimedEventIds.contains(eventId);
+  bool hasExplicitTime(String eventId) =>
+      state.explicitTimedEventIds.contains(eventId);
 
-  void setEventUntimed(String eventId, bool untimed) {
-    final nextUntimed = Set<String>.from(state.untimedEventIds);
-    final changed = untimed
-        ? nextUntimed.add(eventId)
-        : nextUntimed.remove(eventId);
+  void setExplicitTime(String eventId, bool hasTime) {
+    final nextTimed = Set<String>.from(state.explicitTimedEventIds);
+    final changed = hasTime
+        ? nextTimed.add(eventId)
+        : nextTimed.remove(eventId);
     if (!changed) return;
-    _save(state.copyWith(untimedEventIds: nextUntimed));
+    _save(state.copyWith(explicitTimedEventIds: nextTimed));
+  }
+
+  int? explicitDurationOf(String eventId) =>
+      state.explicitDurationMinutes[eventId];
+
+  void setExplicitDuration(String eventId, int? minutes) {
+    final next = Map<String, int>.from(state.explicitDurationMinutes);
+    final changed = (minutes == null || minutes <= 0)
+        ? next.remove(eventId) != null
+        : (next[eventId] != minutes && (next[eventId] = minutes) == minutes);
+    if (!changed) return;
+    _save(state.copyWith(explicitDurationMinutes: next));
   }
 
   void toggleEventDone(String eventId) {
@@ -146,15 +194,171 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     _save(state.copyWith(chainDays: nextDays));
   }
 
-  /// 添加新触发点节点（可选指定插入索引），返回新建的节点实例。
-  TriggerNode addTrigger(DateTime day, String title, {int? index}) {
+  /// 添加新触发点节点（可选指定插入索引与卡片颜色），返回新建的节点实例。
+  TriggerNode addTrigger(
+    DateTime day,
+    String title, {
+    int? index,
+    int? colorArgb,
+  }) {
     final current = _ensureDayData(day);
-    final node = TriggerNode(id: _uuid.v4(), title: title.trim());
+    final node = TriggerNode(
+      id: _uuid.v4(),
+      title: title.trim(),
+      colorArgb: colorArgb,
+    );
     final nextNodes = List<TriggerNode>.from(current.nodes);
     final insertAt = (index ?? nextNodes.length).clamp(0, nextNodes.length);
     nextNodes.insert(insertAt, node);
     _updateDay(day, current.copyWith(nodes: nextNodes));
     return node;
+  }
+
+  /// 更新触发点名称及可选节点颜色。
+  void updateTrigger(
+    DateTime day,
+    String nodeId, {
+    required String title,
+    int? colorArgb,
+  }) {
+    final trimmed = title.trim();
+    if (trimmed.isEmpty) return;
+    final current = _ensureDayData(day);
+    final nextNodes = current.nodes
+        .map(
+          (n) => n.id == nodeId
+              ? n.copyWith(title: trimmed, colorArgb: colorArgb ?? n.colorArgb)
+              : n,
+        )
+        .toList(growable: false);
+    _updateDay(day, current.copyWith(nodes: nextNodes));
+  }
+
+  /// 新增自定义时段节点，并按开始时刻自动排序。
+  PeriodSlot addPeriodSlot({
+    required String label,
+    required int startMinutes,
+    required int endMinutes,
+    required int colorArgb,
+    int iconIndex = 0,
+  }) {
+    final trimmed = label.trim();
+    final safeStart = startMinutes.clamp(0, AppConstants.minutesPerDay - 30);
+    final safeEnd = endMinutes.clamp(safeStart + 30, AppConstants.minutesPerDay);
+    final slot = PeriodSlot(
+      id: _uuid.v4(),
+      label: trimmed.isEmpty ? '新时段' : trimmed,
+      startMinutes: safeStart,
+      endMinutes: safeEnd,
+      colorArgb: colorArgb,
+      iconIndex: iconIndex,
+    );
+    final next = <PeriodSlot>[...state.periodSlots, slot]
+      ..sort((a, b) => a.startMinutes.compareTo(b.startMinutes));
+    _save(state.copyWith(periodSlots: next));
+    return slot;
+  }
+
+  /// 更新指定时段节点属性。
+  void updatePeriodSlot(
+    String slotId, {
+    required String label,
+    required int startMinutes,
+    required int endMinutes,
+    required int colorArgb,
+    required int iconIndex,
+  }) {
+    final trimmed = label.trim();
+    if (trimmed.isEmpty) return;
+    final safeStart = startMinutes.clamp(0, AppConstants.minutesPerDay - 30);
+    final safeEnd = endMinutes.clamp(safeStart + 30, AppConstants.minutesPerDay);
+    final next = state.periodSlots
+        .map(
+          (p) => p.id == slotId
+              ? p.copyWith(
+                  label: trimmed,
+                  startMinutes: safeStart,
+                  endMinutes: safeEnd,
+                  colorArgb: colorArgb,
+                  iconIndex: iconIndex,
+                )
+              : p,
+        )
+        .toList(growable: false);
+    _save(state.copyWith(periodSlots: next));
+  }
+
+  /// 删除指定时段（至少保留 1 个时段以免空屏）。
+  bool deletePeriodSlot(String slotId) {
+    if (state.periodSlots.length <= 1) return false;
+    final next = state.periodSlots
+        .where((p) => p.id != slotId)
+        .toList(growable: false);
+    if (next.length == state.periodSlots.length) return false;
+    _save(state.copyWith(periodSlots: next));
+    return true;
+  }
+
+  /// 调整时段展示顺序（上移/下移一位）。
+  void movePeriodSlot(String slotId, int delta) {
+    final oldIdx = state.periodSlots.indexWhere((p) => p.id == slotId);
+    if (oldIdx < 0) return;
+    final newIdx = (oldIdx + delta).clamp(0, state.periodSlots.length - 1);
+    if (newIdx == oldIdx) return;
+    final next = List<PeriodSlot>.from(state.periodSlots);
+    final item = next.removeAt(oldIdx);
+    next.insert(newIdx, item);
+    _save(state.copyWith(periodSlots: next));
+  }
+
+  /// 根据事件开始时间匹配对应的动态时段（重叠时优先时间跨度更精准者）。
+  static PeriodSlot matchPeriodSlot(DateTime time, List<PeriodSlot> slots) {
+    final list = slots.isEmpty ? EventAxisState.defaultPeriodSlots : slots;
+    final mins = time.hour * 60 + time.minute;
+    PeriodSlot? matched;
+    var bestSpan = AppConstants.minutesPerDay + 1;
+    for (final slot in list) {
+      if (mins >= slot.startMinutes && mins < slot.endMinutes) {
+        final span = slot.endMinutes - slot.startMinutes;
+        if (span < bestSpan) {
+          bestSpan = span;
+          matched = slot;
+        }
+      }
+    }
+    if (matched != null) return matched;
+    final sorted = List<PeriodSlot>.from(list)
+      ..sort((a, b) => a.startMinutes.compareTo(b.startMinutes));
+    if (mins < sorted.first.startMinutes) return sorted.first;
+    return sorted.last;
+  }
+
+  /// 为指定动态时段计算新建事件的合理同日时间区间。
+  static ({DateTime start, DateTime end}) buildSlotEventRange(
+    DateTime day,
+    PeriodSlot slot,
+    int durationMinutes, {
+    int existingCountInSlot = 0,
+  }) {
+    final safeStart = slot.startMinutes.clamp(0, AppConstants.minutesPerDay - 30);
+    final safeEnd = slot.endMinutes.clamp(
+      safeStart + 15,
+      AppConstants.minutesPerDay - 1,
+    );
+    final maxAllowedStart = (safeEnd - AppConstants.minEventMinutes).clamp(
+      safeStart,
+      AppConstants.minutesPerDay - 1 - AppConstants.minEventMinutes,
+    );
+    final stepStart = (safeStart + existingCountInSlot * 30).clamp(
+      safeStart,
+      maxAllowedStart,
+    );
+    return clampSameDayRange(
+      day,
+      stepStart ~/ 60,
+      stepStart % 60,
+      durationMinutes.clamp(AppConstants.minEventMinutes, 120),
+    );
   }
 
   void renameTrigger(DateTime day, String nodeId, String title) {
@@ -236,9 +440,13 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
   void unbindEvent(DateTime day, String eventId) {
     final key = formatAxisDateKey(day);
     final current = state.chainDays[key];
-    final nextUntimed = Set<String>.from(state.untimedEventIds)
+    final nextTimed = Set<String>.from(state.explicitTimedEventIds)
+      ..remove(eventId);
+    final nextDurations = Map<String, int>.from(state.explicitDurationMinutes)
       ..remove(eventId);
     final nextDone = Set<String>.from(state.doneEventIds)..remove(eventId);
+    final nextEventCats = Map<String, String>.from(state.eventCategoryIds)
+      ..remove(eventId);
     final nextDays = Map<String, ChainDayData>.from(state.chainDays);
     if (current != null) {
       nextDays[key] = current.copyWith(
@@ -256,10 +464,106 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     _save(
       state.copyWith(
         chainDays: nextDays,
-        untimedEventIds: nextUntimed,
+        explicitTimedEventIds: nextTimed,
+        explicitDurationMinutes: nextDurations,
         doneEventIds: nextDone,
+        eventCategoryIds: nextEventCats,
       ),
     );
+  }
+
+  /// 创建自定义节点分类。
+  NodeCategory addNodeCategory({
+    required String name,
+    required int colorArgb,
+    int iconIndex = 0,
+  }) {
+    final trimmed = name.trim();
+    final category = NodeCategory(
+      id: _uuid.v4(),
+      name: trimmed.isEmpty ? '新分类' : trimmed,
+      colorArgb: colorArgb,
+      iconIndex: iconIndex,
+    );
+    _save(
+      state.copyWith(
+        nodeCategories: <NodeCategory>[...state.nodeCategories, category],
+      ),
+    );
+    return category;
+  }
+
+  /// 更新指定节点分类名称、颜色或图标。
+  void updateNodeCategory(
+    String categoryId, {
+    required String name,
+    required int colorArgb,
+    required int iconIndex,
+  }) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return;
+    final next = state.nodeCategories
+        .map(
+          (c) => c.id == categoryId
+              ? c.copyWith(
+                  name: trimmed,
+                  colorArgb: colorArgb,
+                  iconIndex: iconIndex,
+                )
+              : c,
+        )
+        .toList(growable: false);
+    _save(state.copyWith(nodeCategories: next));
+  }
+
+  /// 删除节点分类并同步清理事件归属映射。
+  void deleteNodeCategory(String categoryId) {
+    final nextCats = state.nodeCategories
+        .where((c) => c.id != categoryId)
+        .toList(growable: false);
+    final nextEventCats = <String, String>{
+      for (final entry in state.eventCategoryIds.entries)
+        if (entry.value != categoryId) entry.key: entry.value,
+    };
+    _save(
+      state.copyWith(
+        nodeCategories: nextCats,
+        eventCategoryIds: nextEventCats,
+      ),
+    );
+  }
+
+  /// 为指定事件绑定或清除节点分类。
+  void setEventCategory(String eventId, String? categoryId) {
+    final nextEventCats = Map<String, String>.from(state.eventCategoryIds);
+    if (categoryId == null || categoryId == NodeCategory.uncategorizedId) {
+      if (nextEventCats.remove(eventId) == null) return;
+    } else {
+      if (nextEventCats[eventId] == categoryId) return;
+      nextEventCats[eventId] = categoryId;
+    }
+    _save(state.copyWith(eventCategoryIds: nextEventCats));
+  }
+
+  /// 按当前节点分类筛选日程列表。
+  static List<Event> filterEventsByCategory(
+    List<Event> events,
+    String? activeCategoryId,
+    EventAxisState axisState,
+  ) {
+    if (activeCategoryId == null) return events;
+    final validCategoryIds = axisState.nodeCategories.map((c) => c.id).toSet();
+    if (activeCategoryId == NodeCategory.uncategorizedId) {
+      return events
+          .where((e) {
+            final assigned = axisState.eventCategoryIds[e.id];
+            return assigned == null || !validCategoryIds.contains(assigned);
+          })
+          .toList(growable: false);
+    }
+    return events
+        .where((e) => axisState.eventCategoryIds[e.id] == activeCategoryId)
+        .toList(growable: false);
   }
 
   void moveEventToNode(

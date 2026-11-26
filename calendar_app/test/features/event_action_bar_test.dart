@@ -411,30 +411,44 @@ void main() {
     }
   }
 
-  testWidgets('点选显示顶/底条并再点打开编辑；操作条删除可撤销；点空档先取消选中', (tester) async {
+  testWidgets('点选立即出光标进入原位编辑，点空白/完成保存可撤销；操作条编辑详情与删除可用', (tester) async {
     final event = await pumpHome(tester, 1);
     final bodyRect = tester.getRect(find.byType(CalendarBody));
+    final repo = DriftEventRepository(db);
 
-    // 1. 首击事件块：选中 + 展示顶/底拉伸条 + 精简操作条
+    // 1. 首击事件块：立即选中 + 展示顶/底拉伸条 + 原位文本框直接获焦出光标 + 统一操作条
     await tester.tap(block(event.id));
     await settle(tester);
+    final inlineField = find.byKey(const Key('selectedEventTitleField'));
     expect(find.byKey(const Key('blockResizeTop')), findsOneWidget);
     expect(find.byKey(const Key('blockResizeBottom')), findsOneWidget);
     expect(find.byType(EventActionBar), findsOneWidget);
     expect(find.byType(EventEditSheet), findsNothing);
+    expect(inlineField, findsOneWidget);
+    final editable = tester.widget<EditableText>(
+      find.descendant(of: inlineField, matching: find.byType(EditableText)),
+    );
+    expect(editable.focusNode.hasFocus, isTrue);
 
-    // 2. 点击空白区域：只取消选中，不立即弹出新建框
+    // 2. 原位修改标题并点击空白区域：自动保存修改且只取消选中，不弹出新建框
+    await tester.enterText(inlineField, '原位更新标题');
+    await settle(tester);
     await tester.tapAt(bodyRect.bottomCenter - const Offset(0, 80));
     await settle(tester);
     expect(find.byType(EventActionBar), findsNothing);
     expect(find.byKey(const Key('blockResizeTop')), findsNothing);
     expect(find.byType(InlineInputCard), findsNothing);
+    expect((await repo.getEventsForDate(today)).single.title, '原位更新标题');
+    expect(find.byKey(const Key('snackUndo')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('snackUndo')));
+    await settle(tester);
+    expect((await repo.getEventsForDate(today)).single.title, event.title);
 
-    // 3. 再次点击：首击选中，次击同一块中心打开编辑弹层
+    // 3. 再次点选通过统一操作条「编辑详情」打开详情页并关闭
     await tester.tap(block(event.id));
     await settle(tester);
     expect(find.byType(EventActionBar), findsOneWidget);
-    await tester.tap(block(event.id));
+    await tester.tap(find.byKey(const Key('editSelectedEvent')));
     await settle(tester);
     expect(
       tester.widget<EventEditSheet>(find.byType(EventEditSheet)).event.id,
@@ -452,7 +466,6 @@ void main() {
     // 4. 点精简操作条删除键 → 落库删除并用 Snackbar 撤销恢复
     await tester.tap(find.byKey(const Key('deleteSelectedEvent')));
     await settle(tester);
-    final repo = DriftEventRepository(db);
     expect(await repo.getEventsForDate(today), isEmpty);
     expect(find.byKey(const Key('snackUndo')), findsOneWidget);
 

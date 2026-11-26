@@ -420,4 +420,39 @@ void main() {
 
     await unmount(tester);
   });
+
+  for (final scale in <double>[0.9, 1.8]) {
+    testWidgets('缩放 $scale：日期栏右上角收起按键独占月份右侧且可一键收起/展开', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await pumpHome(tester, scale: scale);
+
+      final collapseBtn = find.byKey(const Key('collapseWeekStripBtn'));
+      expect(collapseBtn, findsOneWidget);
+      final hit = tester.getRect(collapseBtn);
+      final strip = tester.getRect(find.byType(WeekStrip));
+      final row = tester.getRect(dateRow());
+      final month = tester.getRect(find.text('${today.month}月'));
+
+      expect(hit.width, greaterThanOrEqualTo(48 - 0.01));
+      expect(hit.height, greaterThanOrEqualTo(48 - 0.01));
+      expect(hit.top, closeTo(strip.top + AppConstants.weekMonthTopPad * scale, 0.01));
+      expect(hit.bottom, lessThanOrEqualTo(row.top + 0.01));
+      expect(hit.left, greaterThanOrEqualTo(month.right));
+
+      await tester.tap(collapseBtn);
+      await settle(tester);
+      expect(find.byType(WeekStrip), findsNothing);
+      expect(find.byKey(const Key('compactDateBar')), findsOneWidget);
+
+      final expandBtn = find.byKey(const Key('expandWeekStripBtn'));
+      expect(expandBtn, findsOneWidget);
+      await tester.tap(expandBtn);
+      await settle(tester);
+      expect(find.byType(WeekStrip), findsOneWidget);
+      expect(find.byKey(const Key('collapseWeekStripBtn')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await unmount(tester);
+    });
+  }
 }

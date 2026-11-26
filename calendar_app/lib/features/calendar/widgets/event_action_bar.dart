@@ -7,7 +7,8 @@ import '../../../core/widgets/app_ui_kit.dart';
 import '../../../core/widgets/ui_scale.dart';
 import '../../../data/models/event_model.dart';
 
-/// 选中事件底栏精简操作条（编辑 / 删除 / 取消）：拉伸改大小已直接交由时间轴顶部/底部拖动条完成。
+/// 选中事件底栏统一操作条：与 [InlineInputBar] 视觉保持一致，左侧展示颜色标记与时刻范围，
+/// 右侧提供编辑详情、删除与「完成」按钮，确保在块内原位编辑标题后一键提交或展开详情。
 class EventActionBar extends StatelessWidget {
   const EventActionBar({
     super.key,
@@ -35,36 +36,28 @@ class EventActionBar extends StatelessWidget {
       children: <Widget>[
         Container(
           width: 4,
-          height: 28,
+          height: 22,
           decoration: BoxDecoration(
             color: Color(event.color),
             borderRadius: BorderRadius.circular(2),
           ),
         ),
         const SizedBox(width: AppConstants.sm),
+        Icon(Icons.schedule_rounded, size: 16, color: scheme.primary),
+        const SizedBox(width: AppConstants.xs),
         Flexible(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                event.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              range,
+              maxLines: 1,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                fontWeight: FontWeight.w500,
+                fontFeatures: AppTextStyles.tabularFigures,
+                color: context.timelineTokens.blockMeta,
               ),
-              Text(
-                range,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  fontFeatures: AppTextStyles.tabularFigures,
-                  color: context.timelineTokens.blockMeta,
-                ),
-              ),
-            ],
+            ),
           ),
         ),
       ],
@@ -73,14 +66,14 @@ class EventActionBar extends StatelessWidget {
     final buttons = <Widget>[
       IconButton(
         key: const Key('editSelectedEvent'),
-        tooltip: '编辑记录',
+        tooltip: '编辑详情',
         style: IconButton.styleFrom(
           minimumSize: Size(target, target),
-          backgroundColor: scheme.primaryContainer,
-          foregroundColor: scheme.onPrimaryContainer,
+          backgroundColor: scheme.surfaceContainerHigh,
+          foregroundColor: scheme.onSurface,
         ),
         onPressed: onEdit,
-        icon: const Icon(Icons.edit_rounded),
+        icon: const Icon(Icons.tune_rounded),
       ),
       IconButton(
         key: const Key('deleteSelectedEvent'),
@@ -93,34 +86,41 @@ class EventActionBar extends StatelessWidget {
         onPressed: onDelete,
         icon: const Icon(Icons.delete_outline_rounded),
       ),
-      IconButton(
+      TextButton(
         key: const Key('closeEventActions'),
-        tooltip: '取消选中',
-        style: IconButton.styleFrom(
+        style: TextButton.styleFrom(
           minimumSize: Size(target, target),
+          backgroundColor: scheme.primaryContainer,
+          foregroundColor: scheme.onPrimaryContainer,
+          shape: const StadiumBorder(),
+          padding: const EdgeInsets.symmetric(horizontal: AppConstants.md),
+          visualDensity: VisualDensity.standard,
+          tapTargetSize: MaterialTapTargetSize.padded,
         ),
         onPressed: onClose,
-        icon: const Icon(Icons.close_rounded),
+        child: const Text('完成'),
       ),
     ];
 
     return Padding(
       key: const Key('eventActionBar'),
       padding: const EdgeInsets.fromLTRB(
-        AppConstants.sm,
-        AppConstants.xs,
-        AppConstants.sm,
-        AppConstants.xs,
+        AppConstants.md,
+        0,
+        AppConstants.md,
+        AppConstants.inlineBarGap,
       ),
       child: AppSurfaceCard(
-        color: scheme.surfaceContainer,
+        color: scheme.surfaceContainerLowest,
+        borderRadius: AppRadius.input,
+        boxShadow: context.dragShadows.input,
         padding: const EdgeInsets.symmetric(
           horizontal: AppConstants.sm,
           vertical: AppConstants.xs,
         ),
         child: LayoutBuilder(
           builder: (context, constraints) {
-            if (constraints.maxWidth >= 260) {
+            if (constraints.maxWidth >= 280) {
               return Row(
                 children: <Widget>[
                   Expanded(child: info),

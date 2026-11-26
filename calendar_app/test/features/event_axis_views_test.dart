@@ -6,6 +6,7 @@ import 'package:calendar_app/data/models/event_model.dart';
 import 'package:calendar_app/data/repositories/event_repository_impl.dart';
 import 'package:calendar_app/features/calendar/widgets/behavior_chain_view.dart';
 import 'package:calendar_app/features/calendar/widgets/bottom_nav_bar.dart';
+import 'package:calendar_app/features/calendar/widgets/inline_input_card.dart';
 import 'package:calendar_app/features/calendar/widgets/period_timeline_view.dart';
 import 'package:calendar_app/features/calendar/widgets/week_strip.dart';
 import 'package:calendar_app/providers/event_axis_provider.dart';
@@ -14,8 +15,10 @@ import 'package:calendar_app/providers/providers.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_slidable/flutter_slidable.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:table_calendar/table_calendar.dart';
 
 Future<void> _settle(WidgetTester tester) async {
   for (var i = 0; i < 8; i++) {
@@ -251,7 +254,9 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('5. 暗色主题与 1.6 倍率 / 240dp 窄屏下三视图与更多面板（含月历）零溢出', (tester) async {
+  testWidgets('5. 暗色主题与 1.6 倍率 / 240dp 窄屏下三视图与更多面板（含 TableCalendar）零溢出', (
+    tester,
+  ) async {
     await pumpApp(tester, width: 240, scale: 1.6, themeMode: 'dark');
 
     await tester.tap(find.byKey(const ValueKey<String>('nav-更多')));
@@ -268,27 +273,43 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('6. 「更多」迷你月历点哪跳哪，且可隐藏/展开顶部日期栏', (tester) async {
+  testWidgets('6. 「更多」TableCalendar 小日历支持收起/展开与点哪跳哪，且可隐藏/展开顶部日期栏', (
+    tester,
+  ) async {
     final container = await pumpApp(tester);
     final targetDay = DateTime(today.year, today.month, today.day == 15 ? 16 : 15);
 
     await tester.tap(find.byKey(const ValueKey<String>('nav-更多')));
     await _settle(tester);
 
+    expect(find.byType(TableCalendar<int>), findsOneWidget);
+
+    // 收起小日历后再展开
+    await tester.tap(find.byKey(const Key('moreToggleMiniCal')));
+    await _settle(tester);
+    expect(find.byType(TableCalendar<int>), findsNothing);
+
+    await tester.tap(find.byKey(const Key('moreToggleMiniCal')));
+    await _settle(tester);
+    expect(find.byType(TableCalendar<int>), findsOneWidget);
+
     // 切换隐藏顶部日期栏
-    await tester.tap(find.byKey(const Key('moreToggleWeekStrip')));
+    final toggleStrip = find.byKey(const Key('moreToggleWeekStrip'));
+    await tester.ensureVisible(toggleStrip);
+    await _settle(tester);
+    await tester.tap(toggleStrip);
     await _settle(tester);
     expect(find.byType(WeekStrip), findsNothing);
     expect(find.byKey(const Key('compactDateBar')), findsOneWidget);
 
-    // 点击月历里的目标日期直接跳转并关闭面板
+    // 点击月历里的目标日期直接跳转并关闭面板（确保滚动的是外层纵向列表，而非 TableCalendar 的 PageView）
+    await tester.ensureVisible(find.byType(TableCalendar<int>));
+    await _settle(tester);
     final dayFinder = find.byKey(
       ValueKey<String>(
         'moreCalDay-${targetDay.year}-${targetDay.month}-${targetDay.day}',
       ),
     );
-    await tester.ensureVisible(dayFinder);
-    await _settle(tester);
     await tester.tap(dayFinder);
     await _settle(tester);
 
@@ -336,16 +357,36 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('8. 时段默认不带时间，支持手动设时刻/时长/备注变日程块，且右滑完成', (tester) async {
+  testWidgets('8. 时段默认无时间无时长，±1/5/20 步进器精确调时长，Slidable 右滑只拖卡片不拖时间', (
+    tester,
+  ) async {
     final container = await pumpApp(tester);
     final repo = container.read(eventRepositoryProvider);
     await switchModeViaMore(tester, 'moreModePeriod');
 
-    // A. 默认不带时间创建「纯时段速记」
-    await tester.tap(
-      find.byKey(const ValueKey<String>('periodEmpty-morning-0')),
+    // A. 默认无时间、无时长创建「纯时段速记」，且空白占位卡片、编辑卡片与已建卡片宽/高对齐一致
+    final emptySlotFinder = find.byKey(
+      const ValueKey<String>('periodEmpty-morning-0'),
     );
+    final emptySlotRect = tester.getRect(emptySlotFinder);
+    await tester.tap(emptySlotFinder);
     await _settle(tester);
+    final editingCardRect = tester.getRect(
+      find.descendant(
+        of: find.byKey(const ValueKey<String>('periodNew-morning-0')),
+        matching: find.byType(InlineEventCardFrame),
+      ),
+    );
+    expect(editingCardRect.width, closeTo(emptySlotRect.width, 0.5));
+    expect(editingCardRect.height, closeTo(emptySlotRect.height, 0.5));
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('periodDurValue')),
+        matching: find.text('未设时长'),
+      ),
+      findsOneWidget,
+    );
+
     await tester.enterText(
       find.byKey(const Key('periodInlineInput')),
       '纯时段速记',
@@ -355,19 +396,18 @@ void main() {
 
     final untimedEv = (await repo.getEventsForDate(today))
         .firstWhere((e) => e.title == '纯时段速记');
-    expect(
-      container.read(eventAxisProvider.notifier).isUntimed(untimedEv.id),
-      isTrue,
+    final savedCardRect = tester.getRect(
+      find.byKey(ValueKey<String>('periodItem-${untimedEv.id}')),
     );
-    expect(
-      find.descendant(
-        of: find.byKey(ValueKey<String>('periodItem-${untimedEv.id}')),
-        matching: find.text('1小时'),
-      ),
-      findsOneWidget,
-    );
+    expect(savedCardRect.width, closeTo(emptySlotRect.width, 0.5));
+    expect(savedCardRect.height, closeTo(emptySlotRect.height, 0.5));
+    final axis = container.read(eventAxisProvider.notifier);
+    expect(axis.hasExplicitTime(untimedEv.id), isFalse);
+    expect(axis.explicitDurationOf(untimedEv.id), isNull);
+    expect(find.text('1小时'), findsNothing);
+    expect(find.text('09:00'), findsNothing);
 
-    // B. 手动选时刻 09:00 + 时长 30分钟 + 备注「带笔记本」创建日程块
+    // B. 手动选时刻 09:00 + ±1/5/20 步进器设 25 分钟 + 备注「带笔记本」
     await tester.tap(
       find.byKey(const ValueKey<String>('periodEmpty-morning-0')),
     );
@@ -378,11 +418,47 @@ void main() {
     );
     await tester.tap(find.byKey(const ValueKey<String>('periodTime-9')));
     await _settle(tester);
-    final dur30 = find.byKey(const ValueKey<String>('periodDur-30'));
-    await tester.ensureVisible(dur30);
+
+    Future<void> tapStep(int delta) async {
+      final f = find.byKey(ValueKey<String>('periodDurStep-$delta'));
+      await tester.ensureVisible(f);
+      await _settle(tester);
+      await tester.tap(f);
+      await _settle(tester);
+    }
+
+    await tapStep(20);
+    await tapStep(5);
+    await tapStep(1);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('periodDurValue')),
+        matching: find.text('26分钟'),
+      ),
+      findsOneWidget,
+    );
+    await tapStep(-1);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('periodDurValue')),
+        matching: find.text('25分钟'),
+      ),
+      findsOneWidget,
+    );
+
+    // 测试清零回未设时长后再重新设为 25 分钟
+    await tester.tap(find.byKey(const Key('periodDurClear')));
     await _settle(tester);
-    await tester.tap(dur30);
-    await _settle(tester);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('periodDurValue')),
+        matching: find.text('未设时长'),
+      ),
+      findsOneWidget,
+    );
+    await tapStep(20);
+    await tapStep(5);
+
     await tester.enterText(
       find.byKey(const Key('periodNotesInput')),
       '带笔记本',
@@ -392,27 +468,40 @@ void main() {
 
     final timedEv = (await repo.getEventsForDate(today))
         .firstWhere((e) => e.title == '带时间会议');
-    expect(
-      container.read(eventAxisProvider.notifier).isUntimed(timedEv.id),
-      isFalse,
-    );
+    expect(axis.hasExplicitTime(timedEv.id), isTrue);
+    expect(axis.explicitDurationOf(timedEv.id), 25);
     expect(timedEv.startTime.hour, 9);
-    expect(timedEv.duration.inMinutes, 30);
+    expect(timedEv.duration.inMinutes, 25);
     expect(timedEv.notes, '带笔记本');
     expect(find.text('09:00'), findsOneWidget);
     expect(find.text('带笔记本'), findsOneWidget);
-    expect(find.text('30分钟'), findsOneWidget);
+    expect(find.text('25分钟'), findsOneWidget);
 
-    // C. 右滑日程块切换完成态
-    await tester.drag(
+    // C. Slidable 仅包裹日程块，左侧「09:00」不在 Slidable 子树内，拖动不拖走时间
+    expect(
+      find.descendant(
+        of: find.byType(Slidable),
+        matching: find.text('09:00'),
+      ),
+      findsNothing,
+    );
+
+    // D. 右滑超过阈值切换为已完成，再右滑切换回未完成（timedDrag 模拟真实手指多帧滑动）
+    await tester.timedDrag(
       find.byKey(ValueKey<String>('periodSwipe-${timedEv.id}')),
-      const Offset(240, 0),
+      const Offset(260, 0),
+      const Duration(milliseconds: 300),
     );
     await _settle(tester);
-    expect(
-      container.read(eventAxisProvider.notifier).isDone(timedEv.id),
-      isTrue,
+    expect(axis.isDone(timedEv.id), isTrue);
+
+    await tester.timedDrag(
+      find.byKey(ValueKey<String>('periodSwipe-${timedEv.id}')),
+      const Offset(260, 0),
+      const Duration(milliseconds: 300),
     );
+    await _settle(tester);
+    expect(axis.isDone(timedEv.id), isFalse);
 
     await unmount(tester);
   });
@@ -425,7 +514,11 @@ void main() {
     );
 
     Future<void> flingNav(double vx) async {
-      await tester.fling(find.byType(BottomNavBar), Offset(vx > 0 ? 120 : -120, 0), vx.abs());
+      await tester.fling(
+        find.byType(BottomNavBar),
+        Offset(vx > 0 ? 120 : -120, 0),
+        vx.abs(),
+      );
       await _settle(tester);
     }
 
