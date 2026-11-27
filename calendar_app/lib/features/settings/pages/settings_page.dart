@@ -199,6 +199,14 @@ class SettingsPage extends ConsumerWidget {
       bottomNavigationBar: BottomNavBar(
         currentIndex: BottomNavBar.moreIndex,
         onTapItem: (index) => _onNavTap(context, ref, index),
+        onSwipeLeft: () {
+          unawaited(HapticFeedback.selectionClick());
+          _onNavTap(context, ref, BottomNavBar.filesIndex);
+        },
+        onSwipeRight: () {
+          unawaited(HapticFeedback.selectionClick());
+          _onNavTap(context, ref, BottomNavBar.timelineIndex);
+        },
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(

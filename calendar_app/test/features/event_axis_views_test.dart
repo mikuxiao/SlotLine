@@ -462,8 +462,9 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('9. 左滑底部导航栏按顺序循环切换三视图', (tester) async {
+  testWidgets('9. 底部导航栏左滑与右滑均可在「时间轴」与「文件栏」间切换（跳过「更多」）', (tester) async {
     final container = await pumpApp(tester);
+    expect(container.read(mainNavTabProvider), MainNavTab.timeline);
     expect(
       container.read(timelineViewModeProvider),
       TimelineViewMode.timeline,
@@ -478,22 +479,52 @@ void main() {
       await _settle(tester);
     }
 
+    // 1) 左滑：时间轴 -> 文件栏（不弹“更多”，不切三视图）
     await flingNav(-600);
-    expect(container.read(timelineViewModeProvider), TimelineViewMode.period);
-    expect(find.byType(PeriodTimelineView), findsOneWidget);
-
-    await flingNav(-600);
-    expect(container.read(timelineViewModeProvider), TimelineViewMode.chain);
-    expect(find.byType(BehaviorChainView), findsOneWidget);
-
-    await flingNav(-600);
+    expect(container.read(mainNavTabProvider), MainNavTab.files);
+    expect(find.byType(FileShelfView), findsOneWidget);
+    expect(
+      tester.widget<BottomNavBar>(find.byType(BottomNavBar)).currentIndex,
+      BottomNavBar.filesIndex,
+    );
     expect(
       container.read(timelineViewModeProvider),
       TimelineViewMode.timeline,
     );
+    expect(find.byKey(const ValueKey<String>('moreMenuPanel')), findsNothing);
 
+    // 2) 右滑：文件栏 -> 时间轴
     await flingNav(600);
-    expect(container.read(timelineViewModeProvider), TimelineViewMode.chain);
+    expect(container.read(mainNavTabProvider), MainNavTab.timeline);
+    expect(find.byType(FileShelfView), findsNothing);
+    expect(
+      tester.widget<BottomNavBar>(find.byType(BottomNavBar)).currentIndex,
+      BottomNavBar.timelineIndex,
+    );
+
+    // 3) 慢速右滑：时间轴 -> 文件栏
+    await tester.timedDrag(
+      find.byType(BottomNavBar),
+      const Offset(45, 0),
+      const Duration(milliseconds: 500),
+    );
+    await _settle(tester);
+    expect(container.read(mainNavTabProvider), MainNavTab.files);
+    expect(find.byType(FileShelfView), findsOneWidget);
+
+    // 4) 慢速左滑：文件栏 -> 时间轴
+    await tester.timedDrag(
+      find.byType(BottomNavBar),
+      const Offset(-45, 0),
+      const Duration(milliseconds: 500),
+    );
+    await _settle(tester);
+    expect(container.read(mainNavTabProvider), MainNavTab.timeline);
+    expect(find.byType(FileShelfView), findsNothing);
+    expect(
+      container.read(timelineViewModeProvider),
+      TimelineViewMode.timeline,
+    );
 
     await unmount(tester);
   });
@@ -990,6 +1021,82 @@ void main() {
       axis.resolveDay(today).activeNodes.first.eventIds,
       hasLength(1),
     );
+
+    await unmount(tester);
+  });
+
+  testWidgets('16. 时段/文件栏内容空白区与顶部标题栏支持左/右滑切换「时间轴 ⇄ 文件栏」且不冲突', (
+    tester,
+  ) async {
+    final container = await pumpApp(tester);
+
+    // 1) 时段视图：右滑仍正常呼出左侧分类面板
+    await switchModeViaMore(tester, 'moreModePeriod');
+    await tester.timedDrag(
+      find.byKey(const Key('swipeDeckContentGesture')),
+      const Offset(240, 0),
+      const Duration(milliseconds: 250),
+    );
+    await _settle(tester);
+    expect(
+      find.byKey(const ValueKey<String>('nodeCategoryDeckPanel')),
+      findsOneWidget,
+    );
+    await tester.tapAt(const Offset(390, 200));
+    await _settle(tester);
+    expect(
+      find.byKey(const ValueKey<String>('nodeCategoryDeckPanel')),
+      findsNothing,
+    );
+
+    // 2) 时段内容区左滑 -> 文件栏；文件栏内容区右滑 -> 时间轴
+    await tester.timedDrag(
+      find.byKey(const Key('swipeDeckContentGesture')),
+      const Offset(-140, 0),
+      const Duration(milliseconds: 250),
+    );
+    await _settle(tester);
+    expect(container.read(mainNavTabProvider), MainNavTab.files);
+    expect(find.byType(FileShelfView), findsOneWidget);
+
+    await tester.timedDrag(
+      find.byKey(const Key('fileShelfScroll')),
+      const Offset(140, 0),
+      const Duration(milliseconds: 250),
+    );
+    await _settle(tester);
+    expect(container.read(mainNavTabProvider), MainNavTab.timeline);
+    expect(find.byType(PeriodTimelineView), findsOneWidget);
+
+    // 3) 顶部 WeekStrip 月份栏左滑 -> 文件栏；文件栏顶栏右滑 -> 时间轴
+    await tester.timedDrag(
+      find.byKey(const Key('weekStripHeaderSwipeArea')),
+      const Offset(-100, 0),
+      const Duration(milliseconds: 250),
+    );
+    await _settle(tester);
+    expect(container.read(mainNavTabProvider), MainNavTab.files);
+    expect(find.byType(FileShelfView), findsOneWidget);
+
+    await tester.timedDrag(
+      find.byKey(const Key('fileShelfHeaderSwipeArea')),
+      const Offset(100, 0),
+      const Duration(milliseconds: 250),
+    );
+    await _settle(tester);
+    expect(container.read(mainNavTabProvider), MainNavTab.timeline);
+
+    // 4) 收起周条后，精简日期栏顶栏左滑 -> 文件栏
+    await tester.tap(find.byKey(const Key('collapseWeekStripBtn')));
+    await _settle(tester);
+    expect(find.byKey(const Key('compactDateHeaderSwipeArea')), findsOneWidget);
+    await tester.timedDrag(
+      find.byKey(const Key('compactDateHeaderSwipeArea')),
+      const Offset(-100, 0),
+      const Duration(milliseconds: 250),
+    );
+    await _settle(tester);
+    expect(container.read(mainNavTabProvider), MainNavTab.files);
 
     await unmount(tester);
   });

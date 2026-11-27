@@ -14,6 +14,8 @@ void main() {
     int currentIndex = BottomNavBar.timelineIndex,
     bool moreActive = false,
     ValueChanged<int>? onTap,
+    VoidCallback? onSwipeLeft,
+    VoidCallback? onSwipeRight,
   }) {
     return MaterialApp(
       theme: AppTheme.light(),
@@ -28,6 +30,8 @@ void main() {
               currentIndex: currentIndex,
               moreActive: moreActive,
               onTapItem: onTap ?? (_) {},
+              onSwipeLeft: onSwipeLeft,
+              onSwipeRight: onSwipeRight,
             ),
             body: const SizedBox.expand(),
           ),
@@ -229,4 +233,86 @@ void main() {
       });
     }
   }
+
+  testWidgets('快速左滑/右滑与慢速短距横向拖动均可靠触发滑切，极小晃动不误触', (tester) async {
+    var leftCount = 0;
+    var rightCount = 0;
+    await tester.pumpWidget(
+      wrapNav(
+        width: 390,
+        scale: 1.0,
+        onSwipeLeft: () => leftCount++,
+        onSwipeRight: () => rightCount++,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 快速左滑与右滑
+    await tester.fling(find.byType(BottomNavBar), const Offset(-100, 0), 500);
+    await tester.pumpAndSettle();
+    expect(leftCount, 1);
+    expect(rightCount, 0);
+
+    await tester.fling(find.byType(BottomNavBar), const Offset(100, 0), 500);
+    await tester.pumpAndSettle();
+    expect(leftCount, 1);
+    expect(rightCount, 1);
+
+    // 慢速短距离拖动（36dp，耗时 600ms，结束速度低）
+    await tester.timedDrag(
+      find.byType(BottomNavBar),
+      const Offset(-36, 0),
+      const Duration(milliseconds: 600),
+    );
+    await tester.pumpAndSettle();
+    expect(leftCount, 2);
+
+    await tester.timedDrag(
+      find.byType(BottomNavBar),
+      const Offset(36, 0),
+      const Duration(milliseconds: 600),
+    );
+    await tester.pumpAndSettle();
+    expect(rightCount, 2);
+
+    // 极小晃动（10dp）不误触滑切
+    await tester.timedDrag(
+      find.byType(BottomNavBar),
+      const Offset(-10, 0),
+      const Duration(milliseconds: 300),
+    );
+    await tester.pumpAndSettle();
+    expect(leftCount, 2);
+    expect(rightCount, 2);
+  });
+
+  testWidgets('UiScale 1.6x 缩放下慢速横向拖动仍能可靠触发左滑/右滑', (tester) async {
+    var leftCount = 0;
+    var rightCount = 0;
+    await tester.pumpWidget(
+      wrapNav(
+        width: 390,
+        scale: 1.6,
+        onSwipeLeft: () => leftCount++,
+        onSwipeRight: () => rightCount++,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.timedDrag(
+      find.byType(BottomNavBar),
+      const Offset(-48, 0),
+      const Duration(milliseconds: 500),
+    );
+    await tester.pumpAndSettle();
+    expect(leftCount, 1);
+
+    await tester.timedDrag(
+      find.byType(BottomNavBar),
+      const Offset(48, 0),
+      const Duration(milliseconds: 500),
+    );
+    await tester.pumpAndSettle();
+    expect(rightCount, 1);
+  });
 }

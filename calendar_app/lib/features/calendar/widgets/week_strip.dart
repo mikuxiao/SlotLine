@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -28,7 +29,14 @@ TextStyle? _dayNumberStyle(TextTheme textTheme) =>
 /// 松手再吸附到中心格；点任意日号也换日并把那一格滑到中心。
 /// 选中＝主色实心块＋白字，今天＝右侧 4dp 红点，不画横线。
 class WeekStrip extends ConsumerStatefulWidget {
-  const WeekStrip({super.key});
+  const WeekStrip({
+    super.key,
+    this.onHeaderSwipeLeft,
+    this.onHeaderSwipeRight,
+  });
+
+  final VoidCallback? onHeaderSwipeLeft;
+  final VoidCallback? onHeaderSwipeRight;
 
   static double monthRowHeightOf(BuildContext context) => math.max(
     UiScale.minTouchTargetOf(context),
@@ -59,6 +67,8 @@ class _WeekStripState extends ConsumerState<WeekStrip> {
 
   /// 手指／惯性正在驱动这条条子（D56 live follow 的开关）
   bool _userScrolling = false;
+  double? _headerSwipeStartX;
+  double _headerSwipeDx = 0;
 
   /// 正午锚定，避开跨夏令时导致的 ±1 天
   static int _indexOf(DateTime day) {
@@ -172,6 +182,9 @@ class _WeekStripState extends ConsumerState<WeekStrip> {
     final dark = context.isDark;
     final monthHeight = WeekStrip.monthRowHeightOf(context);
     final dividerThickness = dark ? 1.0 : AppConstants.hairlineDivider;
+    final headerSwipeEnabled =
+        widget.onHeaderSwipeLeft != null || widget.onHeaderSwipeRight != null;
+
     return SizedBox(
       height:
           AppConstants.weekMonthTopPad +
@@ -185,15 +198,54 @@ class _WeekStripState extends ConsumerState<WeekStrip> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             const SizedBox(height: AppConstants.weekMonthTopPad),
-            SizedBox(
-              height: monthHeight,
-              child: Align(
-                alignment: Alignment.center,
-                child: Text(
-                  '${selected.month}月',
-                  textAlign: TextAlign.center,
-                  style: _monthLabelStyle(theme.textTheme)?.copyWith(
-                    color: dark ? theme.colorScheme.onSurface : AppColors.titleDark,
+            GestureDetector(
+              key: const Key('weekStripHeaderSwipeArea'),
+              behavior: HitTestBehavior.opaque,
+              dragStartBehavior: DragStartBehavior.down,
+              onHorizontalDragDown: headerSwipeEnabled
+                  ? (d) {
+                      _headerSwipeStartX = d.localPosition.dx;
+                      _headerSwipeDx = 0;
+                    }
+                  : null,
+              onHorizontalDragUpdate: headerSwipeEnabled
+                  ? (d) {
+                      _headerSwipeDx = _headerSwipeStartX != null
+                          ? (d.localPosition.dx - _headerSwipeStartX!)
+                          : (_headerSwipeDx + d.delta.dx);
+                    }
+                  : null,
+              onHorizontalDragEnd: headerSwipeEnabled
+                  ? (d) {
+                      final vx = d.primaryVelocity ?? 0;
+                      final dx = _headerSwipeDx;
+                      _headerSwipeStartX = null;
+                      _headerSwipeDx = 0;
+                      if (vx < -120 || dx <= -28) {
+                        widget.onHeaderSwipeLeft?.call();
+                      } else if (vx > 120 || dx >= 28) {
+                        widget.onHeaderSwipeRight?.call();
+                      }
+                    }
+                  : null,
+              onHorizontalDragCancel: headerSwipeEnabled
+                  ? () {
+                      _headerSwipeStartX = null;
+                      _headerSwipeDx = 0;
+                    }
+                  : null,
+              child: SizedBox(
+                height: monthHeight,
+                child: Align(
+                  alignment: Alignment.center,
+                  child: Text(
+                    '${selected.month}月',
+                    textAlign: TextAlign.center,
+                    style: _monthLabelStyle(theme.textTheme)?.copyWith(
+                      color: dark
+                          ? theme.colorScheme.onSurface
+                          : AppColors.titleDark,
+                    ),
                   ),
                 ),
               ),

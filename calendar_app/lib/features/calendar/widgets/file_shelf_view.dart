@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -26,7 +27,16 @@ import 'inline_input_card.dart';
 /// - 列表末尾与直到底部导航栏以上的整片空白区域均设为透明点击热区，点空白立即原地出光标建待办或文件夹；
 /// - 支持行内轻切换「待办 / 文件夹」，或开头敲空格自动识别为文件夹；空内容失焦自动销毁。
 class FileShelfView extends ConsumerStatefulWidget {
-  const FileShelfView({super.key});
+  const FileShelfView({
+    super.key,
+    this.onSwipeRight,
+    this.onHeaderSwipeLeft,
+    this.onHeaderSwipeRight,
+  });
+
+  final VoidCallback? onSwipeRight;
+  final VoidCallback? onHeaderSwipeLeft;
+  final VoidCallback? onHeaderSwipeRight;
 
   @override
   ConsumerState<FileShelfView> createState() => _FileShelfViewState();
@@ -49,6 +59,10 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
   bool _hasEverFocused = false;
   bool _suppressBlurCommit = false;
   bool _isCommitting = false;
+  double? _bodySwipeStartX;
+  double _bodySwipeDx = 0;
+  double? _headerSwipeStartX;
+  double _headerSwipeDx = 0;
 
   bool get _isEditing => _isCreating || _editingTodoId != null;
 
@@ -804,6 +818,11 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
         .firstOrNull
         ?.id;
 
+    final headerSwipeEnabled =
+        widget.onHeaderSwipeLeft != null || widget.onHeaderSwipeRight != null;
+    final bodySwipeEnabled =
+        !_isEditing && !_isBatchMode && widget.onSwipeRight != null;
+
     return PopScope(
       canPop: currentFolderId == null,
       onPopInvokedWithResult: (didPop, _) {
@@ -813,17 +832,54 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
       },
       child: Column(
         children: <Widget>[
-          ColoredBox(
-            color: headerBg,
-            child: _buildTopBreadcrumbHeader(
-              context: context,
-              shelfState: shelfState,
-              currentFolder: activeFolder,
-              breadcrumbs: breadcrumbs,
-              minTarget: minTarget,
-              scheme: scheme,
-              tokens: tokens,
-              dark: dark,
+          GestureDetector(
+            key: const Key('fileShelfHeaderSwipeArea'),
+            behavior: HitTestBehavior.translucent,
+            dragStartBehavior: DragStartBehavior.down,
+            onHorizontalDragDown: headerSwipeEnabled
+                ? (d) {
+                    _headerSwipeStartX = d.localPosition.dx;
+                    _headerSwipeDx = 0;
+                  }
+                : null,
+            onHorizontalDragUpdate: headerSwipeEnabled
+                ? (d) {
+                    _headerSwipeDx = _headerSwipeStartX != null
+                        ? (d.localPosition.dx - _headerSwipeStartX!)
+                        : (_headerSwipeDx + d.delta.dx);
+                  }
+                : null,
+            onHorizontalDragEnd: headerSwipeEnabled
+                ? (d) {
+                    final vx = d.primaryVelocity ?? 0;
+                    final dx = _headerSwipeDx;
+                    _headerSwipeStartX = null;
+                    _headerSwipeDx = 0;
+                    if (vx < -120 || dx <= -28) {
+                      widget.onHeaderSwipeLeft?.call();
+                    } else if (vx > 120 || dx >= 28) {
+                      widget.onHeaderSwipeRight?.call();
+                    }
+                  }
+                : null,
+            onHorizontalDragCancel: headerSwipeEnabled
+                ? () {
+                    _headerSwipeStartX = null;
+                    _headerSwipeDx = 0;
+                  }
+                : null,
+            child: ColoredBox(
+              color: headerBg,
+              child: _buildTopBreadcrumbHeader(
+                context: context,
+                shelfState: shelfState,
+                currentFolder: activeFolder,
+                breadcrumbs: breadcrumbs,
+                minTarget: minTarget,
+                scheme: scheme,
+                tokens: tokens,
+                dark: dark,
+              ),
             ),
           ),
           Divider(
@@ -838,9 +894,40 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
               color: canvasBg,
               child: GestureDetector(
                 behavior: HitTestBehavior.translucent,
+                dragStartBehavior: DragStartBehavior.down,
                 onTap: () {
                   if (_isEditing) unawaited(_commitEditor(continueFlow: false));
                 },
+                onHorizontalDragDown: bodySwipeEnabled
+                    ? (d) {
+                        _bodySwipeStartX = d.localPosition.dx;
+                        _bodySwipeDx = 0;
+                      }
+                    : null,
+                onHorizontalDragUpdate: bodySwipeEnabled
+                    ? (d) {
+                        _bodySwipeDx = _bodySwipeStartX != null
+                            ? (d.localPosition.dx - _bodySwipeStartX!)
+                            : (_bodySwipeDx + d.delta.dx);
+                      }
+                    : null,
+                onHorizontalDragEnd: bodySwipeEnabled
+                    ? (d) {
+                        final vx = d.primaryVelocity ?? 0;
+                        final dx = _bodySwipeDx;
+                        _bodySwipeStartX = null;
+                        _bodySwipeDx = 0;
+                        if (vx > 260 || dx >= 48) {
+                          widget.onSwipeRight?.call();
+                        }
+                      }
+                    : null,
+                onHorizontalDragCancel: bodySwipeEnabled
+                    ? () {
+                        _bodySwipeStartX = null;
+                        _bodySwipeDx = 0;
+                      }
+                    : null,
                 child: CustomScrollView(
                   key: const Key('fileShelfScroll'),
                   slivers: <Widget>[

@@ -214,6 +214,7 @@ class InteractiveSwipeNodeDeck extends ConsumerStatefulWidget {
     required this.enabled,
     required this.child,
     this.controller,
+    this.onSwipeLeft,
   });
 
   final TimelineViewMode viewMode;
@@ -222,6 +223,7 @@ class InteractiveSwipeNodeDeck extends ConsumerStatefulWidget {
   final bool enabled;
   final Widget child;
   final SwipeNodeDeckController? controller;
+  final VoidCallback? onSwipeLeft;
 
   @override
   ConsumerState<InteractiveSwipeNodeDeck> createState() =>
@@ -384,11 +386,17 @@ class _InteractiveSwipeNodeDeckState
     final wasAccepted = _dragAccepted;
     _isDragging = false;
     _dragAccepted = false;
+    final vxPx = details.primaryVelocity ?? 0;
     if (!wasAccepted) {
+      if (_supportsDeck &&
+          widget.enabled &&
+          _motion.value <= 0.05 &&
+          (vxPx < -260 || _accumDx <= -48)) {
+        widget.onSwipeLeft?.call();
+      }
       if (_motion.value > 0.001) _closeWithSpring();
       return;
     }
-    final vxPx = details.primaryVelocity ?? 0;
     final vxProgress = (vxPx / _dragSpanPx).clamp(-6.0, 6.0);
     if (_motion.value >= _openSnapThreshold || vxPx > 320) {
       _openWithSpring(velocityProgressPerSec: math.max(0.0, vxProgress));
