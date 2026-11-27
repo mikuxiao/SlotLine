@@ -948,4 +948,49 @@ void main() {
 
     await unmount(tester);
   });
+
+  testWidgets('15. 跨日继承触发点骨架（只读派生日）点击「添加动作…」可正常唤起输入框并提交绑定', (
+    tester,
+  ) async {
+    final container = await pumpApp(tester);
+    final axis = container.read(eventAxisProvider.notifier);
+    final yesterday = today.subtract(const Duration(days: 1));
+    axis.addTrigger(yesterday, '起床后');
+
+    await switchModeViaMore(tester, 'moreModeChain');
+    expect(find.byType(BehaviorChainView), findsOneWidget);
+
+    // 确认 today 未写入持久化且两次 resolveDay 返回确定性 ID
+    final firstResolve = axis.resolveDay(today);
+    final secondResolve = axis.resolveDay(today);
+    expect(firstResolve.inheritedFromDateKey, isNotNull);
+    expect(firstResolve.activeNodes, hasLength(1));
+    expect(
+      firstResolve.activeNodes.first.id,
+      secondResolve.activeNodes.first.id,
+    );
+
+    final inheritedNodeId = firstResolve.activeNodes.first.id;
+    await tester.tap(find.byKey(ValueKey<String>('addAction-$inheritedNodeId')));
+    await _settle(tester);
+
+    final inputFinder = find.byKey(const Key('chainActionInput'));
+    expect(inputFinder, findsOneWidget);
+    final editable = tester.widget<EditableText>(
+      find.descendant(of: inputFinder, matching: find.byType(EditableText)),
+    );
+    expect(editable.focusNode.hasFocus, isTrue);
+
+    await tester.enterText(inputFinder, '喝一杯温水');
+    await tester.tap(find.byKey(const Key('chainQuickAddConfirmBtn')));
+    await _settle(tester);
+
+    expect(find.text('喝一杯温水'), findsOneWidget);
+    expect(
+      axis.resolveDay(today).activeNodes.first.eventIds,
+      hasLength(1),
+    );
+
+    await unmount(tester);
+  });
 }

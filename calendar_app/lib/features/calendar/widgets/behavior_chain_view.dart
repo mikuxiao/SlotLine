@@ -1297,36 +1297,38 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
       );
       return KeyedSubtree(
         key: _activeEditorKey,
-        child: InlineEventCardFrame(
-          key: ValueKey<String>('editActionCard-${event.id}'),
-          fieldKey: const Key('chainActionInput'),
-          baseColor: selectedColor,
-          focusRingColor: selectedRing,
-          controller: _textController,
-          focusNode: _focusNode,
-          hintText: '写下要做的事…',
-          borderRadius: _cardRadius,
-          expand: false,
-          minHeight: cardHeight,
-          contentPadding: const EdgeInsets.fromLTRB(4, 0, 10, 0),
-          leading: SizedBox(
-            width: minTarget,
-            height: cardHeight,
-            child: Center(
-              child: Container(
-                width: 19,
-                height: 19,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: selectedRing.withValues(alpha: 0.72),
-                    width: 1.6,
+        child: TextFieldTapRegion(
+          child: InlineEventCardFrame(
+            key: ValueKey<String>('editActionCard-${event.id}'),
+            fieldKey: const Key('chainActionInput'),
+            baseColor: selectedColor,
+            focusRingColor: selectedRing,
+            controller: _textController,
+            focusNode: _focusNode,
+            hintText: '写下要做的事…',
+            borderRadius: _cardRadius,
+            expand: false,
+            minHeight: cardHeight,
+            contentPadding: const EdgeInsets.fromLTRB(4, 0, 10, 0),
+            leading: SizedBox(
+              width: minTarget,
+              height: cardHeight,
+              child: Center(
+                child: Container(
+                  width: 19,
+                  height: 19,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: selectedRing.withValues(alpha: 0.72),
+                      width: 1.6,
+                    ),
                   ),
                 ),
               ),
             ),
+            onSubmitted: (_) => unawaited(_commitEditor(continueFlow: false)),
           ),
-          onSubmitted: (_) => unawaited(_commitEditor(continueFlow: false)),
         ),
       );
     }
@@ -1783,7 +1785,7 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
                   strokeWidth: 1.5,
                 ),
           child: isActive
-              ? innerContent
+              ? TextFieldTapRegion(child: innerContent)
               : Material(
                   color: Colors.transparent,
                   borderRadius: BorderRadius.circular(_cardRadius),

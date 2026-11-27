@@ -155,6 +155,13 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     return _inheritFromPrevious(key) ?? ChainDayData(dateKey: key);
   }
 
+  static final _inheritedIdPrefix = RegExp(r'^inh:\d{4}-\d{2}-\d{2}:');
+
+  static String _inheritedNodeId(String targetKey, String sourceNodeId) {
+    final baseId = sourceNodeId.replaceFirst(_inheritedIdPrefix, '');
+    return 'inh:$targetKey:$baseId';
+  }
+
   ChainDayData? _inheritFromPrevious(String targetKey) {
     final earlierKeys =
         state.chainDays.keys
@@ -171,7 +178,7 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
           nodes: activeNodes
               .map(
                 (n) => TriggerNode(
-                  id: _uuid.v4(),
+                  id: _inheritedNodeId(targetKey, n.id),
                   title: n.title,
                   colorArgb: n.colorArgb,
                 ),
