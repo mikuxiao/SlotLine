@@ -120,12 +120,11 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
   Future<void> _onTapEvent(Event event) async {
     await submitInlineInput(ref);
     if (!mounted) return;
-    if (_selectedEvent?.id == event.id) return;
     if (_selectedEvent != null) {
-      await _commitSelectedTitle();
+      await _commitSelectedTitle(clearSelection: true);
       if (!mounted) return;
     }
-    await _selectEvent(event);
+    await _editEvent(event);
   }
 
   Future<void> _deleteEvent(Event event) async {
@@ -318,6 +317,15 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
     final now = ref.watch(currentTimeProvider);
     final inputOpen = ref.watch(inlineInputProvider.select((s) => s != null));
     final drag = ref.watch(dragStateProvider);
+    var rightDrawerBadgeCount = 0;
+    if (!isFilesTab && viewMode == TimelineViewMode.chain) {
+      ref.watch(eventAxisProvider.select((s) => s.chainDays));
+      final chainDayData = ref.read(eventAxisProvider.notifier).resolveDay(day);
+      rightDrawerBadgeCount = EventAxisNotifier.unboundEventsForDay(
+        events,
+        chainDayData,
+      ).length;
+    }
     final selected =
         events.where((event) => event.id == _selectedEvent?.id).firstOrNull ??
         (drag.isActive ? _selectedEvent : null);
@@ -330,6 +338,15 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
     ref.listen(dragStateProvider, (prev, next) {
       if ((prev?.isDragging ?? false) && !next.isDragging) {
         _stopAutoScroll(clearState: false);
+      }
+      if (next.finishSerial != (prev?.finishSerial ?? 0) &&
+          next.lastFinishedEvent != null &&
+          !_editorOpen) {
+        final target = next.lastFinishedEvent!;
+        setState(() {
+          _selectedEvent = target;
+          _selectedTitleDraft = target.title;
+        });
       }
     });
 
@@ -384,9 +401,12 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
                     !axisEditing &&
                     !drag.isActive &&
                     selected == null,
-                onSwipeLeft: _moreMenuOpen
-                    ? null
-                    : () => _swipeMainNavTab(swipeLeft: true),
+                onSwipeLeft:
+                    !_moreMenuOpen &&
+                        !(viewMode == TimelineViewMode.timeline &&
+                            settings.timelineSwipeDayEnabled)
+                    ? () => _swipeMainNavTab(swipeLeft: true)
+                    : null,
                 child: Stack(
                   fit: StackFit.expand,
                   children: <Widget>[
@@ -532,6 +552,8 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
                                                 _scrollSettled.value++,
                                             // 拖拽期间锁滚动（§十），松手恢复
                                             scrollEnabled: !drag.isDragging,
+                                            swipeDayEnabled:
+                                                settings.timelineSwipeDayEnabled,
                                             // 拖拽跨日只翻横向，纵向不动，手指下的时刻不跳（§8.4）
                                             keepScrollOnDayChange:
                                                 drag.isDragging,
@@ -605,7 +627,9 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
                         BackToNow(
                           bodyKey: _bodyKey,
                           scrollSettled: _scrollSettled,
-                          topAction: const RightDrawerButton(),
+                          topAction: RightDrawerButton(
+                            badgeCount: rightDrawerBadgeCount,
+                          ),
                         ),
                     if (!isFilesTab && viewMode == TimelineViewMode.timeline)
                       const InlineInputBar(),

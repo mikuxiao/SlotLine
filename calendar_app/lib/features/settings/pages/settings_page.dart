@@ -435,6 +435,23 @@ class SettingsPage extends ConsumerWidget {
                     );
                   },
                 ),
+                const SizedBox(height: AppConstants.md),
+                const Divider(height: 1),
+                ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: target),
+                  child: SwitchListTile(
+                    key: const Key('settingsTimelineSwipeDay'),
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('左右滑动切换日期'),
+                    subtitle: const Text('开启后可在时间轴左右滑动切换前一天或后一天'),
+                    value: settings.timelineSwipeDayEnabled,
+                    onChanged: (next) => unawaited(
+                      ref
+                          .read(settingsProvider.notifier)
+                          .update((s) => s.setTimelineSwipeDayEnabled(next)),
+                    ),
+                  ),
+                ),
               ],
             ),
           ),

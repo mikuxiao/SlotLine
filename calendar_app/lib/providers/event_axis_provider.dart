@@ -59,13 +59,10 @@ final axisInlineEditingProvider = StateProvider<bool>((ref) => false);
 /// 当前激活的节点分类 ID：`null` 代表「全部日程」，[NodeCategory.uncategorizedId] 代表「未归类」。
 final activeNodeCategoryProvider = StateProvider<String?>((ref) => null);
 
-/// 行为链「未归入触发点日程」专属筛选标识。
-const kChainUnassignedFilterId = '__chain_unassigned__';
-
 /// 当前在「时段」视图聚焦的时段 ID：`null` 代表展示全部时段。
 final activePeriodSlotIdProvider = StateProvider<String?>((ref) => null);
 
-/// 当前在「行为链」视图聚焦的触发点节点 ID：`null` 代表全部，[kChainUnassignedFilterId] 代表未归入日程。
+/// 当前在「行为链」视图聚焦的触发点节点 ID：`null` 代表全部触发点，非空代表单个 [TriggerNode.id]。
 final activeChainNodeIdProvider = StateProvider<String?>((ref) => null);
 
 /// 「更多」面板内迷你日历展开/收起态。
@@ -524,6 +521,40 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
               : n.copyWith(eventIds: filtered);
         })
         .toList(growable: false);
+    _updateDay(day, current.copyWith(nodes: nextNodes));
+  }
+
+  /// 收集指定日期中尚未绑定到任何触发点（含已归档触发点）的独立日程。
+  static List<Event> unboundEventsForDay(
+    List<Event> dayEvents,
+    ChainDayData dayData,
+  ) {
+    final boundIds = <String>{
+      for (final node in dayData.nodes) ...node.eventIds,
+    };
+    return dayEvents
+        .where((e) => !boundIds.contains(e.id))
+        .toList(growable: false);
+  }
+
+  /// 仅将日程从当日触发点节点中移出，保留完成态与显式时刻/时长等元数据（供撤销归入使用）。
+  void detachEventFromNodes(DateTime day, String eventId) {
+    final key = formatAxisDateKey(day);
+    final current = state.chainDays[key];
+    if (current == null) return;
+    var changed = false;
+    final nextNodes = current.nodes
+        .map((n) {
+          if (!n.eventIds.contains(eventId)) return n;
+          changed = true;
+          return n.copyWith(
+            eventIds: n.eventIds
+                .where((id) => id != eventId)
+                .toList(growable: false),
+          );
+        })
+        .toList(growable: false);
+    if (!changed) return;
     _updateDay(day, current.copyWith(nodes: nextNodes));
   }
 

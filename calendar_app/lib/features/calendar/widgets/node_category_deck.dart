@@ -110,38 +110,23 @@ class ActiveDeckFilterBar extends ConsumerWidget {
     } else {
       final activeNodeId = ref.watch(activeChainNodeIdProvider);
       if (activeNodeId == null) return const SizedBox.shrink();
-      if (activeNodeId == kChainUnassignedFilterId) {
-        final visual = AppColors.resolveDeckVisual(
-          style: colorStyle,
-          accent: null,
-          dark: dark,
-          selected: false,
-          isUnassigned: true,
-          scheme: scheme,
-        );
-        bgColor = visual.fill;
-        fgColor = visual.textColor;
-        icon = Icons.inbox_outlined;
-        label = '仅看：未归入日程';
-      } else {
-        final dayData = ref.read(eventAxisProvider.notifier).resolveDay(day);
-        final activeNodes = dayData.activeNodes;
-        final nodeIdx = activeNodes.indexWhere((n) => n.id == activeNodeId);
-        if (nodeIdx < 0) return const SizedBox.shrink();
-        final node = activeNodes[nodeIdx];
-        final base = Color(node.colorArgb ?? AppColors.eventPaletteArgb[0]);
-        final visual = AppColors.resolveDeckVisual(
-          style: colorStyle,
-          accent: base,
-          dark: dark,
-          selected: false,
-          scheme: scheme,
-        );
-        bgColor = visual.fill;
-        fgColor = visual.textColor;
-        icon = Icons.bolt_rounded;
-        label = node.title;
-      }
+      final dayData = ref.read(eventAxisProvider.notifier).resolveDay(day);
+      final activeNodes = dayData.activeNodes;
+      final nodeIdx = activeNodes.indexWhere((n) => n.id == activeNodeId);
+      if (nodeIdx < 0) return const SizedBox.shrink();
+      final node = activeNodes[nodeIdx];
+      final base = Color(node.colorArgb ?? AppColors.eventPaletteArgb[0]);
+      final visual = AppColors.resolveDeckVisual(
+        style: colorStyle,
+        accent: base,
+        dark: dark,
+        selected: false,
+        scheme: scheme,
+      );
+      bgColor = visual.fill;
+      fgColor = visual.textColor;
+      icon = Icons.bolt_rounded;
+      label = node.title;
     }
 
     return Padding(
@@ -250,6 +235,9 @@ class _InteractiveSwipeNodeDeckState
   bool _crossedMorphHaptic = false;
   double _anchorY = 0;
   double _accumDx = 0;
+  double? _dragStartX;
+  final Set<int> _activePointers = <int>{};
+  bool _dragSawMultiTouch = false;
   bool _manageMode = false;
   String? _colorPickerEntryId;
   bool _archivedExpanded = false;
@@ -257,6 +245,11 @@ class _InteractiveSwipeNodeDeckState
   bool get _supportsDeck =>
       widget.viewMode == TimelineViewMode.period ||
       widget.viewMode == TimelineViewMode.chain;
+
+  bool get _supportsSwipeLeft => widget.onSwipeLeft != null;
+
+  bool get _contentDragEnabled =>
+      widget.enabled && (_supportsDeck || _supportsSwipeLeft);
 
   bool get _isVisuallyActive => _motion.value > 0.002 || _isDragging;
 
@@ -347,15 +340,42 @@ class _InteractiveSwipeNodeDeckState
     _motion.animateTo(0.0, withVelocity: velocityProgressPerSec);
   }
 
+  void _onPointerDown(PointerDownEvent event) {
+    _activePointers.add(event.pointer);
+    if (_activePointers.length > 1) {
+      _dragSawMultiTouch = true;
+    }
+  }
+
+  void _onPointerEnd(PointerEvent event) {
+    _activePointers.remove(event.pointer);
+  }
+
+  void _onContentDragDown(DragDownDetails details) {
+    if (!_contentDragEnabled || (_supportsDeck && _motion.value > 0.12)) {
+      _dragStartX = null;
+      _accumDx = 0;
+      _dragAccepted = false;
+      return;
+    }
+    _dragStartX = details.localPosition.dx;
+    _accumDx = 0;
+    _dragSawMultiTouch = _activePointers.length > 1;
+  }
+
   void _onContentDragStart(DragStartDetails details) {
-    if (!_supportsDeck || !widget.enabled || _motion.value > 0.12) {
+    if (!_contentDragEnabled || (_supportsDeck && _motion.value > 0.12)) {
       _dragAccepted = false;
       return;
     }
     _isDragging = true;
     _dragAccepted = false;
     _crossedMorphHaptic = false;
-    _accumDx = 0;
+    _dragStartX ??= details.localPosition.dx;
+    _accumDx = details.localPosition.dx - _dragStartX!;
+    if (_activePointers.length > 1) {
+      _dragSawMultiTouch = true;
+    }
     final box = context.findRenderObject() as RenderBox?;
     final localY = box == null
         ? details.localPosition.dy
@@ -364,8 +384,14 @@ class _InteractiveSwipeNodeDeckState
   }
 
   void _onContentDragUpdate(DragUpdateDetails details) {
-    if (!_isDragging || !_supportsDeck || !widget.enabled) return;
-    _accumDx += details.delta.dx;
+    if (!_isDragging || !_contentDragEnabled) return;
+    if (_activePointers.length > 1) {
+      _dragSawMultiTouch = true;
+    }
+    _accumDx = _dragStartX != null
+        ? (details.localPosition.dx - _dragStartX!)
+        : (_accumDx + details.delta.dx);
+    if (!_supportsDeck || _dragSawMultiTouch) return;
     if (!_dragAccepted) {
       // 只响应明确的右滑动作，左滑绝不触发左侧把手显现
       if (_accumDx <= 6) return;
@@ -382,21 +408,31 @@ class _InteractiveSwipeNodeDeckState
   }
 
   void _onContentDragEnd(DragEndDetails details) {
-    if (!_isDragging) return;
-    final wasAccepted = _dragAccepted;
-    _isDragging = false;
-    _dragAccepted = false;
-    final vxPx = details.primaryVelocity ?? 0;
-    if (!wasAccepted) {
-      if (_supportsDeck &&
-          widget.enabled &&
-          _motion.value <= 0.05 &&
-          (vxPx < -260 || _accumDx <= -48)) {
-        widget.onSwipeLeft?.call();
-      }
-      if (_motion.value > 0.001) _closeWithSpring();
+    final sawMultiTouch = _dragSawMultiTouch;
+    _dragStartX = null;
+    _dragSawMultiTouch = false;
+    if (!_isDragging) {
+      _accumDx = 0;
       return;
     }
+    final wasAccepted = _dragAccepted;
+    final dx = _accumDx;
+    _isDragging = false;
+    _dragAccepted = false;
+    _accumDx = 0;
+    final vxPx = details.primaryVelocity ?? 0;
+    if (!wasAccepted) {
+      if (!sawMultiTouch &&
+          widget.enabled &&
+          _supportsSwipeLeft &&
+          (!_supportsDeck || _motion.value <= 0.05) &&
+          (vxPx < -260 || dx <= -48)) {
+        widget.onSwipeLeft?.call();
+      }
+      if (_supportsDeck && _motion.value > 0.001) _closeWithSpring();
+      return;
+    }
+    if (!_supportsDeck) return;
     final vxProgress = (vxPx / _dragSpanPx).clamp(-6.0, 6.0);
     if (_motion.value >= _openSnapThreshold || vxPx > 320) {
       _openWithSpring(velocityProgressPerSec: math.max(0.0, vxProgress));
@@ -406,9 +442,13 @@ class _InteractiveSwipeNodeDeckState
   }
 
   void _onContentDragCancel() {
+    _dragStartX = null;
+    _dragSawMultiTouch = false;
+    _accumDx = 0;
     if (!_isDragging) return;
     _isDragging = false;
     _dragAccepted = false;
+    if (!_supportsDeck) return;
     if (_motion.value >= _openSnapThreshold) {
       _openWithSpring();
     } else {
@@ -447,14 +487,25 @@ class _InteractiveSwipeNodeDeckState
     final isOpen = _motion.value > 0.5;
     final showOverlay = _supportsDeck && _isVisuallyActive;
 
-    final bodyWithGesture = GestureDetector(
-      key: const Key('swipeDeckContentGesture'),
+    final bodyWithGesture = Listener(
       behavior: HitTestBehavior.translucent,
-      onHorizontalDragStart: _onContentDragStart,
-      onHorizontalDragUpdate: _onContentDragUpdate,
-      onHorizontalDragEnd: _onContentDragEnd,
-      onHorizontalDragCancel: _onContentDragCancel,
-      child: widget.child,
+      onPointerDown: _onPointerDown,
+      onPointerUp: _onPointerEnd,
+      onPointerCancel: _onPointerEnd,
+      child: GestureDetector(
+        key: const Key('swipeDeckContentGesture'),
+        behavior: HitTestBehavior.translucent,
+        dragStartBehavior: DragStartBehavior.down,
+        onHorizontalDragDown: _contentDragEnabled ? _onContentDragDown : null,
+        onHorizontalDragStart:
+            _contentDragEnabled ? _onContentDragStart : null,
+        onHorizontalDragUpdate:
+            _contentDragEnabled ? _onContentDragUpdate : null,
+        onHorizontalDragEnd: _contentDragEnabled ? _onContentDragEnd : null,
+        onHorizontalDragCancel:
+            _contentDragEnabled ? _onContentDragCancel : null,
+        child: widget.child,
+      ),
     );
 
     // 始终维持 PopScope -> LayoutBuilder -> Stack 稳定树结构，
@@ -563,11 +614,16 @@ class _InteractiveSwipeNodeDeckState
     final morphT = Curves.easeOutCubic.transform(stage2Raw);
 
     final currentRect = Rect.lerp(pillRect, deckRect, morphT)!;
-    final borderRadius = BorderRadius.lerp(
-      const BorderRadius.horizontal(right: Radius.circular(28)),
-      BorderRadius.circular(24),
-      morphT,
-    )!;
+    // 贴边胶囊态左侧保持直角避免露缝；一旦进入阶段 2 离边即前置缓出补齐左圆角
+    final leftRadiusT = Curves.easeOutCubic.transform(
+      (stage2Raw / 0.28).clamp(0.0, 1.0),
+    );
+    final leftRadius = lerpDouble(0.0, 24.0, leftRadiusT)!;
+    final rightRadius = lerpDouble(28.0, 24.0, morphT)!;
+    final borderRadius = BorderRadius.horizontal(
+      left: Radius.circular(leftRadius),
+      right: Radius.circular(rightRadius),
+    );
 
     final pillBg = scheme.surfaceContainerHigh.withValues(
       alpha: dark ? 0.90 : 0.94,
@@ -600,6 +656,8 @@ class _InteractiveSwipeNodeDeckState
                 },
           child: Material(
             key: const ValueKey<String>('nodeCategoryDeckPanel'),
+            // 关闭 Material 默认 200ms 隐式动画，避免逐帧弹簧形变时 shape 被反复打断导致圆角滞后
+            animationDuration: Duration.zero,
             color: containerColor,
             elevation: lerpDouble(4, 10, morphT)!,
             shadowColor: Colors.black.withValues(alpha: dark ? 0.44 : 0.18),
@@ -757,14 +815,12 @@ class _InteractiveSwipeNodeDeckState
     final eventsById = <String, Event>{
       for (final ev in widget.dayEvents) ev.id: ev,
     };
-    final boundIds = <String>{};
     final countByNode = <String, ({int total, int done})>{};
     for (final n in allNodes) {
       var total = 0;
       var done = 0;
       for (final evId in n.eventIds) {
         if (eventsById.containsKey(evId)) {
-          boundIds.add(evId);
           total++;
           if (axisState.doneEventIds.contains(evId)) done++;
         }
@@ -778,9 +834,6 @@ class _InteractiveSwipeNodeDeckState
         doneNodes++;
       }
     }
-    final unassignedCount = widget.dayEvents
-        .where((e) => !boundIds.contains(e.id))
-        .length;
 
     _DeckEntry buildTriggerEntry(TriggerNode node, int index, int count) {
       final colorArgb = node.colorArgb ?? AppColors.eventPaletteArgb[0];
@@ -821,14 +874,6 @@ class _InteractiveSwipeNodeDeckState
       selected: false,
       scheme: scheme,
     );
-    final unassignedVisual = AppColors.resolveDeckVisual(
-      style: colorStyle,
-      accent: null,
-      dark: dark,
-      selected: false,
-      isUnassigned: true,
-      scheme: scheme,
-    );
     final pinnedEntries = <_DeckEntry>[
       _DeckEntry(
         id: null,
@@ -839,14 +884,6 @@ class _InteractiveSwipeNodeDeckState
         icon: Icons.layers_outlined,
         fillColor: allChainVisual.fill,
         textColor: allChainVisual.textColor,
-      ),
-      _DeckEntry(
-        id: kChainUnassignedFilterId,
-        title: '未归入日程',
-        subtitle: '$unassignedCount 条独立日程',
-        icon: Icons.inbox_outlined,
-        fillColor: unassignedVisual.fill,
-        textColor: unassignedVisual.textColor,
       ),
     ];
     final editableEntries = <_DeckEntry>[
@@ -1065,7 +1102,6 @@ class _InteractiveSwipeNodeDeckState
       accent: null,
       dark: dark,
       selected: selected,
-      isUnassigned: entry.id == kChainUnassignedFilterId,
       scheme: scheme,
     );
     final subColor = visual.textColor.withValues(alpha: 0.72);
@@ -1538,7 +1574,6 @@ class _InteractiveSwipeNodeDeckState
       accent: entry.accentColor,
       dark: dark,
       selected: selected,
-      isUnassigned: entry.id == kChainUnassignedFilterId,
       scheme: scheme,
     );
     final subColor = visual.textColor.withValues(alpha: 0.72);
@@ -1758,7 +1793,7 @@ class _InteractiveSwipeNodeDeckState
       if (!mounted || created == null) return;
       ref.read(activePeriodSlotIdProvider.notifier).state = created.id;
     } else if (widget.viewMode == TimelineViewMode.chain) {
-      final created = await _showTriggerNodeDialog(
+      final created = await showTriggerNodeDialog(
         context,
         ref,
         day: widget.day,
@@ -1779,7 +1814,7 @@ class _InteractiveSwipeNodeDeckState
         onDelete: () => _deleteEntry(entry),
       );
     } else if (entry.triggerNode != null) {
-      await _showTriggerNodeDialog(
+      await showTriggerNodeDialog(
         context,
         ref,
         day: widget.day,
@@ -2266,7 +2301,7 @@ Future<PeriodSlot?> _showPeriodSlotDialog(
   );
 }
 
-Future<TriggerNode?> _showTriggerNodeDialog(
+Future<TriggerNode?> showTriggerNodeDialog(
   BuildContext context,
   WidgetRef ref, {
   required DateTime day,

@@ -181,6 +181,7 @@ void main() {
   });
 
   testWidgets('时间轴横滑换日后点「回今天」＝换回今天（D51 路径）', (tester) async {
+    await prefs.setBool('calendar_app_timelineSwipeDayEnabled', true);
     await pumpHome(tester);
     await swipe(tester, forward: true);
     expect(
@@ -196,6 +197,7 @@ void main() {
   // 甩动＝惯性滚动，松手时页位置不满一格，库的 automaticAdjustHorizontalScrollToDay
   // 会在停手后再 animateTo 吸附一次；这期间的 onDayChange 不是用户意图。
   testWidgets('时间轴甩动换日（含库的自动吸附）后点「回今天」＝换回今天', (tester) async {
+    await prefs.setBool('calendar_app_timelineSwipeDayEnabled', true);
     await pumpHome(tester);
     await tester.fling(find.byType(CalendarBody), const Offset(-300, 0), 1200);
     await settle(tester);

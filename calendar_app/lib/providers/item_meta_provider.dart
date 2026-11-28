@@ -1,0 +1,178 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../data/models/item_meta_model.dart';
+import '../data/models/settings_model.dart';
+import 'providers.dart';
+
+/// 事项 16 项扩展元数据管理器：持久化至 SharedPreferences，并维护前置/后续双向关联。
+class ItemMetaNotifier extends Notifier<ItemMetaState> {
+  static const _prefKey = '${AppSettings.keyPrefix}item_meta_v1';
+
+  @override
+  ItemMetaState build() {
+    final prefs = ref.watch(sharedPreferencesProvider);
+    return ItemMetaState.fromJsonString(prefs.getString(_prefKey));
+  }
+
+  void _save(ItemMetaState next) {
+    state = next;
+    ref.read(sharedPreferencesProvider).setString(_prefKey, next.toJsonString());
+  }
+
+  ItemMeta metaFor(String refKey) => state.metaFor(refKey);
+
+  /// 保存指定条目的元数据，并自动双向同步「前置 / 后续」引用关系。
+  void saveMeta(String refKey, ItemMeta meta) {
+    final cleanTags = _dedupeStrings(meta.tags);
+    final cleanPreds = _dedupeRefs(meta.predecessorRefs, exclude: refKey);
+    final cleanSuccs = _dedupeRefs(
+      meta.successorRefs,
+      exclude: refKey,
+    ).where((r) => !cleanPreds.contains(r)).toList(growable: false);
+
+    final normalized = meta.copyWith(
+      tags: cleanTags,
+      predecessorRefs: cleanPreds,
+      successorRefs: cleanSuccs,
+    );
+
+    final previous = state.metaFor(refKey);
+    final nextMap = Map<String, ItemMeta>.from(state.byRef);
+    _putOrRemove(nextMap, refKey, normalized);
+
+    // 1. 同步前置变更：A 的前置包含 B => B 的后续必须包含 A；移出则反向移出
+    for (final removedPred in previous.predecessorRefs) {
+      if (!cleanPreds.contains(removedPred)) {
+        final targetMeta = nextMap[removedPred] ?? ItemMeta.empty;
+        final nextSucc = targetMeta.successorRefs
+            .where((r) => r != refKey)
+            .toList(growable: false);
+        _putOrRemove(
+          nextMap,
+          removedPred,
+          targetMeta.copyWith(successorRefs: nextSucc),
+        );
+      }
+    }
+    for (final addedPred in cleanPreds) {
+      final targetMeta = nextMap[addedPred] ?? ItemMeta.empty;
+      if (!targetMeta.successorRefs.contains(refKey)) {
+        _putOrRemove(
+          nextMap,
+          addedPred,
+          targetMeta.copyWith(
+            successorRefs: <String>[...targetMeta.successorRefs, refKey],
+          ),
+        );
+      }
+    }
+
+    // 2. 同步后续变更：A 的后续包含 B => B 的前置必须包含 A；移出则反向移出
+    for (final removedSucc in previous.successorRefs) {
+      if (!cleanSuccs.contains(removedSucc)) {
+        final targetMeta = nextMap[removedSucc] ?? ItemMeta.empty;
+        final nextPred = targetMeta.predecessorRefs
+            .where((r) => r != refKey)
+            .toList(growable: false);
+        _putOrRemove(
+          nextMap,
+          removedSucc,
+          targetMeta.copyWith(predecessorRefs: nextPred),
+        );
+      }
+    }
+    for (final addedSucc in cleanSuccs) {
+      final targetMeta = nextMap[addedSucc] ?? ItemMeta.empty;
+      if (!targetMeta.predecessorRefs.contains(refKey)) {
+        _putOrRemove(
+          nextMap,
+          addedSucc,
+          targetMeta.copyWith(
+            predecessorRefs: <String>[...targetMeta.predecessorRefs, refKey],
+          ),
+        );
+      }
+    }
+
+    _save(ItemMetaState(byRef: Map<String, ItemMeta>.unmodifiable(nextMap)));
+  }
+
+  /// 复制属性至新创建的副本（克隆优先级/重复/提醒/起止/标签/链接/图片，不克隆前后置以免造成意外环依赖）。
+  void duplicateMeta(String fromRefKey, String toRefKey) {
+    final source = state.metaFor(fromRefKey);
+    final cloned = source.copyWith(
+      predecessorRefs: const <String>[],
+      successorRefs: const <String>[],
+    );
+    if (cloned.isEmpty) return;
+    final nextMap = Map<String, ItemMeta>.from(state.byRef);
+    _putOrRemove(nextMap, toRefKey, cloned);
+    _save(ItemMetaState(byRef: Map<String, ItemMeta>.unmodifiable(nextMap)));
+  }
+
+  /// 删除指定条目元数据并清理全部双向引用，返回删除前快照供撤销使用。
+  ItemMetaState deleteMeta(String refKey) {
+    final snapshot = state;
+    final nextMap = <String, ItemMeta>{};
+    for (final entry in state.byRef.entries) {
+      if (entry.key == refKey) continue;
+      final cleaned = entry.value.copyWith(
+        predecessorRefs: entry.value.predecessorRefs
+            .where((r) => r != refKey)
+            .toList(growable: false),
+        successorRefs: entry.value.successorRefs
+            .where((r) => r != refKey)
+            .toList(growable: false),
+      );
+      if (!cleaned.isEmpty) {
+        nextMap[entry.key] = cleaned;
+      }
+    }
+    _save(ItemMetaState(byRef: Map<String, ItemMeta>.unmodifiable(nextMap)));
+    return snapshot;
+  }
+
+  void restoreSnapshot(ItemMetaState snapshot) {
+    _save(snapshot);
+  }
+
+  static void _putOrRemove(
+    Map<String, ItemMeta> map,
+    String key,
+    ItemMeta value,
+  ) {
+    if (value.isEmpty) {
+      map.remove(key);
+    } else {
+      map[key] = value;
+    }
+  }
+
+  static List<String> _dedupeStrings(List<String> input) {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final item in input) {
+      final trimmed = item.trim();
+      if (trimmed.isNotEmpty && seen.add(trimmed)) {
+        out.add(trimmed);
+      }
+    }
+    return List<String>.unmodifiable(out);
+  }
+
+  static List<String> _dedupeRefs(List<String> input, {required String exclude}) {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final item in input) {
+      final trimmed = item.trim();
+      if (trimmed.isNotEmpty && trimmed != exclude && seen.add(trimmed)) {
+        out.add(trimmed);
+      }
+    }
+    return List<String>.unmodifiable(out);
+  }
+}
+
+final itemMetaProvider = NotifierProvider<ItemMetaNotifier, ItemMetaState>(
+  ItemMetaNotifier.new,
+);

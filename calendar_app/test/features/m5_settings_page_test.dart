@@ -12,6 +12,7 @@ import 'package:calendar_app/features/settings/pages/settings_page.dart';
 import 'package:calendar_app/providers/events_provider.dart';
 import 'package:calendar_app/providers/inline_input_provider.dart';
 import 'package:calendar_app/providers/providers.dart';
+import 'package:calendar_app/providers/settings_provider.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -221,6 +222,15 @@ void main() {
     await _settle(tester);
     expect(AppSettings.load(prefs).zoomLevel, AppConstants.denseZoom);
 
+    // 默认关闭时间轴左右滑动切换日期；打开后即时持久化并联动 CalendarBody
+    expect(AppSettings.load(prefs).timelineSwipeDayEnabled, isFalse);
+    final swipeSwitch = find.byKey(const Key('settingsTimelineSwipeDay'));
+    await tester.ensureVisible(swipeSwitch);
+    await _settle(tester);
+    await tester.tap(swipeSwitch);
+    await _settle(tester);
+    expect(AppSettings.load(prefs).timelineSwipeDayEnabled, isTrue);
+
     // 切换暗色主题并即时生效
     await tester.ensureVisible(find.text('暗色'));
     await _settle(tester);
@@ -236,6 +246,18 @@ void main() {
       tester.element(find.byType(SettingsPage)),
     );
     expect(container.read(zoomLevelProvider), AppConstants.denseZoom);
+    expect(
+      container.read(settingsProvider).timelineSwipeDayEnabled,
+      isTrue,
+    );
+
+    // 返回时间轴确认开关已即时生效到 CalendarBody
+    await tester.tap(find.byKey(const ValueKey<String>('nav-时间轴')));
+    await _settle(tester);
+    expect(
+      tester.widget<CalendarBody>(find.byType(CalendarBody)).swipeDayEnabled,
+      isTrue,
+    );
     await unmount(tester);
   });
 
@@ -335,6 +357,7 @@ void main() {
         Key('settingsDurationPlus'),
         Key('settingsSnapMode'),
         Key('settingsFixedSnap'),
+        Key('settingsTimelineSwipeDay'),
       ]) {
         final finder = find.byKey(key);
         await tester.scrollUntilVisible(finder, 150);

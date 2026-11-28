@@ -1,4 +1,5 @@
 import 'package:calendar_app/app.dart';
+import 'package:calendar_app/core/constants/app_constants.dart';
 import 'package:calendar_app/core/utils/time_utils.dart';
 import 'package:calendar_app/data/database/app_database.dart';
 import 'package:calendar_app/data/models/event_model.dart';
@@ -223,7 +224,11 @@ void main() {
     await seed();
     await pumpHome(tester);
     expect(find.byKey(const Key('blockResizeBottom')), findsNothing);
-    await tester.tap(find.byType(EventBlock));
+    final hold = await tester.startGesture(tester.getCenter(find.byType(EventBlock)));
+    await tester.pump(
+      AppConstants.longPressDragDuration + const Duration(milliseconds: 60),
+    );
+    await hold.up();
     await settle(tester);
     final handle = tester.getCenter(
       find.byKey(const Key('blockResizeBottom')),

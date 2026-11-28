@@ -5,9 +5,9 @@ import 'package:calendar_app/data/database/app_database.dart';
 import 'package:calendar_app/data/models/event_model.dart';
 import 'package:calendar_app/data/repositories/event_repository_impl.dart';
 import 'package:calendar_app/features/calendar/pages/day_view_page.dart';
+import 'package:calendar_app/features/calendar/pages/item_editor_page.dart';
 import 'package:calendar_app/features/calendar/widgets/back_to_now.dart';
 import 'package:calendar_app/features/calendar/widgets/calendar_body.dart';
-import 'package:calendar_app/features/calendar/widgets/event_edit_sheet.dart';
 import 'package:calendar_app/features/calendar/widgets/inline_input_card.dart';
 import 'package:calendar_app/features/calendar/widgets/week_strip.dart';
 import 'package:calendar_app/providers/inline_input_provider.dart';
@@ -347,7 +347,7 @@ void main() {
       await tester.tap(edit);
       await settle(tester);
       expect(
-        tester.widget<EventEditSheet>(find.byType(EventEditSheet)).event.id,
+        tester.widget<ItemEditorPage>(find.byType(ItemEditorPage)).event!.id,
         saved.id,
       );
       expect(find.byKey(const Key('eventEditStartTime')), findsOneWidget);

@@ -77,7 +77,7 @@ void main() {
       )
       .data!;
 
-  /// 未选中时无边缘拉伸条；点选事件块后出现顶部/底部拉伸条，按下即起拖（不消耗 touch slop）。
+  /// 未选中时无边缘拉伸条；长按原地松手后出现顶部/底部拉伸条（破局 B），按下即起拖。
   Future<TestGesture> grabEdge(
     WidgetTester tester, {
     required bool top,
@@ -85,7 +85,11 @@ void main() {
   }) async {
     expect(find.byKey(const Key('blockResizeTop')), findsNothing);
     expect(find.byKey(const Key('blockResizeBottom')), findsNothing);
-    await tester.tap(find.byType(EventBlock));
+    final hold = await tester.startGesture(tester.getCenter(find.byType(EventBlock)));
+    await tester.pump(
+      AppConstants.longPressDragDuration + const Duration(milliseconds: 60),
+    );
+    await hold.up();
     await settle(tester);
     final handle = find.byKey(
       Key(top ? 'blockResizeTop' : 'blockResizeBottom'),
@@ -173,7 +177,11 @@ void main() {
     body.jumpToOffset(10.5 * 60 * body.heightPerMinute);
     await settle(tester);
 
-    await tester.tap(find.byType(EventBlock));
+    final hold = await tester.startGesture(tester.getCenter(find.byType(EventBlock)));
+    await tester.pump(
+      AppConstants.longPressDragDuration + const Duration(milliseconds: 60),
+    );
+    await hold.up();
     await settle(tester);
     final bodyRect = tester.getRect(find.byType(CalendarBody));
     final beforeScroll = body.scrollOffset;
@@ -217,7 +225,11 @@ void main() {
     body.jumpToOffset(11.5 * 60 * body.heightPerMinute);
     await settle(tester);
 
-    await tester.tap(find.byType(EventBlock));
+    final hold = await tester.startGesture(tester.getCenter(find.byType(EventBlock)));
+    await tester.pump(
+      AppConstants.longPressDragDuration + const Duration(milliseconds: 60),
+    );
+    await hold.up();
     await settle(tester);
     final bodyRect = tester.getRect(find.byType(CalendarBody));
     final beforeScroll = body.scrollOffset;

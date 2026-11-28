@@ -5,10 +5,10 @@ import 'package:calendar_app/data/database/app_database.dart';
 import 'package:calendar_app/data/models/event_model.dart';
 import 'package:calendar_app/data/repositories/event_repository_impl.dart';
 import 'package:calendar_app/features/calendar/pages/day_view_page.dart';
+import 'package:calendar_app/features/calendar/pages/item_editor_page.dart';
 import 'package:calendar_app/features/calendar/widgets/calendar_body.dart';
 import 'package:calendar_app/features/calendar/widgets/event_action_bar.dart';
 import 'package:calendar_app/features/calendar/widgets/event_block.dart';
-import 'package:calendar_app/features/calendar/widgets/event_edit_sheet.dart';
 import 'package:calendar_app/features/calendar/widgets/side_drawer.dart';
 import 'package:calendar_app/providers/events_provider.dart';
 import 'package:calendar_app/providers/providers.dart';
@@ -137,7 +137,7 @@ void main() {
       tester.widget<EventActionBar>(find.byType(EventActionBar)).event.id,
       event.id,
     );
-    expect(find.byType(EventEditSheet), findsNothing);
+    expect(find.byType(ItemEditorPage), findsNothing);
     await tester.tap(find.byKey(const Key('closeEventActions')));
     await settle(tester);
     expect(find.byType(EventActionBar), findsNothing);
@@ -158,7 +158,7 @@ void main() {
     await settle(tester);
     expect(find.byType(SideDrawer), findsNothing);
     expect(
-      tester.widget<EventEditSheet>(find.byType(EventEditSheet)).event.id,
+      tester.widget<ItemEditorPage>(find.byType(ItemEditorPage)).event!.id,
       event.id,
     );
     expect(find.byType(EventActionBar), findsNothing);

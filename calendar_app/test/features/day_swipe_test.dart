@@ -5,9 +5,12 @@ import 'package:calendar_app/data/models/event_model.dart';
 import 'package:calendar_app/data/repositories/event_repository_impl.dart';
 import 'package:calendar_app/features/calendar/pages/day_view_page.dart';
 import 'package:calendar_app/features/calendar/widgets/calendar_body.dart';
+import 'package:calendar_app/features/calendar/widgets/file_shelf_view.dart';
 import 'package:calendar_app/features/calendar/widgets/week_strip.dart';
 import 'package:calendar_app/providers/events_provider.dart';
+import 'package:calendar_app/providers/file_shelf_provider.dart';
 import 'package:calendar_app/providers/providers.dart';
+import 'package:calendar_app/providers/settings_provider.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -57,7 +60,13 @@ void main() {
     }
   }
 
-  Future<void> pumpHome(WidgetTester tester) async {
+  Future<void> pumpHome(
+    WidgetTester tester, {
+    bool enableTimelineSwipe = false,
+  }) async {
+    if (enableTimelineSwipe) {
+      await prefs.setBool('calendar_app_timelineSwipeDayEnabled', true);
+    }
     await tester.pumpWidget(
       ProviderScope(
         overrides: <Override>[
@@ -105,9 +114,56 @@ void main() {
     await settle(tester);
   }
 
-  testWidgets('时间轴左滑＝换到次日，块渲染次日记录，纵向位置不动（D51）', (tester) async {
+  testWidgets('默认不在时间轴启用左右滑动切换隔天，左滑切文件栏、右滑从文件栏切回时间轴；点击周条仍可切日', (tester) async {
     await seedThreeDays();
     await pumpHome(tester);
+    await scrollToEight(tester);
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(DayViewPage)),
+    );
+    expect(currentDay(tester), today);
+    expect(container.read(mainNavTabProvider), MainNavTab.timeline);
+    expect(find.text('D0'), findsOneWidget);
+
+    // 默认未开启时间轴切日时，时间轴左滑不切隔天，而是切换到文件栏
+    await swipe(tester, forward: true);
+    expect(currentDay(tester), today);
+    expect(container.read(mainNavTabProvider), MainNavTab.files);
+    expect(find.byType(FileShelfView), findsOneWidget);
+
+    // 在文件栏向右滑切回时间轴
+    await tester.timedDrag(
+      find.byKey(const Key('fileShelfScroll')),
+      const Offset(200, 0),
+      const Duration(milliseconds: 250),
+    );
+    await settle(tester);
+    expect(currentDay(tester), today);
+    expect(container.read(mainNavTabProvider), MainNavTab.timeline);
+    expect(find.text('D0'), findsOneWidget);
+
+    // 时间轴向右滑仍停留在时间轴，不切隔天
+    await swipe(tester, forward: false);
+    expect(currentDay(tester), today);
+    expect(container.read(mainNavTabProvider), MainNavTab.timeline);
+    expect(find.text('D0'), findsOneWidget);
+
+    // 运行期在设置中开启后，时间轴左右滑切换日期，不再切到文件栏
+    await container
+        .read(settingsProvider.notifier)
+        .update((s) => s.setTimelineSwipeDayEnabled(true));
+    await settle(tester);
+
+    await swipe(tester, forward: true);
+    expect(currentDay(tester), tomorrow);
+    expect(container.read(mainNavTabProvider), MainNavTab.timeline);
+    expect(find.text('D+1'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('开启设置后时间轴左滑＝换到次日，块渲染次日记录，纵向位置不动（D51）', (tester) async {
+    await seedThreeDays();
+    await pumpHome(tester, enableTimelineSwipe: true);
     await scrollToEight(tester);
     expect(currentDay(tester), today);
     expect(find.text('D0'), findsOneWidget);
@@ -124,13 +180,13 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('连续跨到后两天再返回，日期、日页和记录保持一致', (tester) async {
+  testWidgets('开启设置后连续跨到后两天再返回，日期、日页和记录保持一致', (tester) async {
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 2.75;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     await seedThreeDays();
-    await pumpHome(tester);
+    await pumpHome(tester, enableTimelineSwipe: true);
     await scrollToEight(tester);
     final body = tester.state<CalendarBodyState>(find.byType(CalendarBody));
     final beforeY = body.scrollOffset;
@@ -186,9 +242,9 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('时间轴右滑＝换到前一天，再左滑能回到今天（D51）', (tester) async {
+  testWidgets('开启设置后时间轴右滑＝换到前一天，再左滑能回到今天（D51）', (tester) async {
     await seedThreeDays();
-    await pumpHome(tester);
+    await pumpHome(tester, enableTimelineSwipe: true);
     await scrollToEight(tester);
 
     await swipe(tester, forward: false);

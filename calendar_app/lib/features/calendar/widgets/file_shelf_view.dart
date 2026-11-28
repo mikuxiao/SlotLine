@@ -10,17 +10,17 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/theme/app_motion.dart';
 import '../../../core/theme/app_theme.dart';
-import '../../../core/utils/time_utils.dart';
 import '../../../core/widgets/app_ui_kit.dart';
 import '../../../core/widgets/ui_scale.dart';
-import '../../../data/models/event_model.dart';
 import '../../../data/models/file_shelf_models.dart';
+import '../../../data/models/item_meta_model.dart';
 import '../../../providers/event_axis_provider.dart';
-import '../../../providers/events_provider.dart';
 import '../../../providers/file_shelf_provider.dart';
-import '../../../providers/providers.dart';
+import '../../../providers/item_meta_provider.dart';
 import '../../../providers/settings_provider.dart';
+import '../pages/item_editor_page.dart';
 import 'inline_input_card.dart';
+import 'item_meta_badges.dart';
 
 /// 底部导航右侧「文件栏」独立跨天视图（文件夹骨架 + 待办执行项）：
 /// - 文件夹仅作为结构容器展示全局与子级递归进度（如 2/5），由子级待办全部完成后自动标为完成；
@@ -184,9 +184,7 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
     _requestFocus(ensureVisible: true);
   }
 
-  Future<void> _startEditTodo(ShelfTodo todo) async {
-    ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
-    if (_isEditing && _editingTodoId == todo.id) return;
+  Future<void> _openTodoEditor(ShelfTodo todo) async {
     if (_isEditing) {
       await _commitEditor(continueFlow: false);
       if (!mounted) return;
@@ -194,18 +192,7 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
     if (_isBatchMode) {
       setState(_exitBatchMode);
     }
-    setState(() {
-      _isCreating = false;
-      _createAsFolder = false;
-      _editingTodoId = todo.id;
-      _hasEverFocused = false;
-      _textController.text = todo.title;
-      _textController.selection = TextSelection.collapsed(
-        offset: _textController.text.length,
-      );
-    });
-    _syncBlockingFlag(true);
-    _requestFocus(ensureVisible: true);
+    await showTodoEditorPage(context, todo);
   }
 
   void _handleCreateTextChanged(String value) {
@@ -679,78 +666,6 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
     }
   }
 
-  Future<void> _openTodoEditSheet(ShelfTodo todo) async {
-    if (_isEditing) {
-      await _commitEditor(continueFlow: false);
-      if (!mounted) return;
-    }
-    final result = await showModalBottomSheet<_TodoEditAction>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
-          ? AnimationStyle.noAnimation
-          : null,
-      builder: (sheetContext) => _TodoEditSheet(todo: todo),
-    );
-    if (!mounted || result == null) return;
-    final notifier = ref.read(fileShelfProvider.notifier);
-
-    switch (result.type) {
-      case _TodoEditType.save:
-        notifier.updateTodo(
-          todo.copyWith(
-            title: result.title ?? todo.title,
-            location: result.location,
-            clearLocation: result.location == null,
-            notes: result.notes,
-            clearNotes: result.notes == null,
-            colorArgb: result.colorArgb ?? todo.colorArgb,
-          ),
-        );
-      case _TodoEditType.move:
-        final target = await _pickTargetFolderSheet(
-          title: '移动到文件夹',
-          currentTargetId: todo.folderId,
-        );
-        if (!mounted || target == null || target == '__cancel__') return;
-        notifier.moveTodosToFolder(
-          <String>[todo.id],
-          target.isEmpty ? null : target,
-        );
-      case _TodoEditType.scheduleToday:
-        final day = ref.read(currentDateProvider);
-        final now = DateTime.now();
-        final startHour = TimeUtils.isSameDay(day, now)
-            ? now.hour.clamp(0, 22)
-            : 9;
-        final start = DateTime(day.year, day.month, day.day, startHour, 0);
-        final durationMins = ref.read(settingsProvider).defaultDurationMinutes;
-        final createdEvent = Event.create(
-          title: todo.title,
-          startTime: start,
-          endTime: start.add(Duration(minutes: durationMins)),
-          color: todo.colorArgb,
-          location: todo.location,
-          notes: todo.notes,
-        );
-        await ref.read(eventRepositoryProvider).createEvent(createdEvent);
-        if (!mounted) return;
-        notifier.updateTodo(todo.copyWith(linkedEventId: createdEvent.id));
-        _showShelfSnack(
-          message: '已排入 ${TimeUtils.monthDay(day)} 时间轴',
-        );
-      case _TodoEditType.delete:
-        final snapshot = ref.read(fileShelfProvider);
-        notifier.deleteTodos(<String>[todo.id]);
-        _showShelfSnack(
-          message: '已删除「${todo.title}」',
-          actionLabel: '撤销',
-          onAction: () => notifier.restoreSnapshot(snapshot),
-        );
-    }
-  }
-
   Future<void> _batchToggleDone(Set<String> selectedIds, List<ShelfTodo> todos) async {
     if (selectedIds.isEmpty) return;
     final selectedList = todos.where((t) => selectedIds.contains(t.id)).toList();
@@ -1140,7 +1055,9 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
                               ),
                               borderRadius: BorderRadius.circular(8),
                               onTap: i == breadcrumbs.length - 1
-                                  ? null
+                                  ? () => unawaited(
+                                      _openFolderEditSheet(breadcrumbs[i]),
+                                    )
                                   : () => unawaited(
                                       _navigateToFolder(breadcrumbs[i].id),
                                     ),
@@ -1243,7 +1160,6 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
           key: ValueKey<String>('shelfFolder-${folder.id}'),
           borderRadius: BorderRadius.circular(_cardRadius),
           onTap: () => unawaited(_navigateToFolder(folder.id)),
-          onDoubleTap: () => unawaited(_openFolderEditSheet(folder)),
           onLongPress: () {
             unawaited(HapticFeedback.mediumImpact());
             unawaited(_openFolderEditSheet(folder));
@@ -1441,6 +1357,10 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
         ? primaryAccent
         : (dark ? Colors.white.withValues(alpha: 0.28) : AppColors.textMuted);
 
+    final meta = ref.watch(
+      itemMetaProvider.select((s) => s.metaFor(ItemRef.forTodo(todo.id))),
+    );
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         AppConstants.lg,
@@ -1455,8 +1375,7 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
         child: InkWell(
           key: ValueKey<String>('shelfTodoTap-${todo.id}'),
           borderRadius: BorderRadius.circular(_cardRadius),
-          onTap: () => unawaited(_startEditTodo(todo)),
-          onDoubleTap: () => unawaited(_openTodoEditSheet(todo)),
+          onTap: () => unawaited(_openTodoEditor(todo)),
           onLongPress: () {
             unawaited(HapticFeedback.mediumImpact());
             if (_isEditing) {
@@ -1560,6 +1479,11 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
                           ],
                         ),
                       ],
+                      ItemMetaBadges(
+                        meta: meta,
+                        color: metaColor,
+                        showSchedule: true,
+                      ),
                     ],
                   ),
                 ),
@@ -2170,204 +2094,6 @@ class _FolderEditSheetState extends State<_FolderEditSheet> {
                     Navigator.of(
                       context,
                     ).pop(_FolderEditAction.save(trimmed, _colorArgb));
-                  },
-                  child: const Text('保存'),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-enum _TodoEditType { save, move, scheduleToday, delete }
-
-class _TodoEditAction {
-  const _TodoEditAction._(
-    this.type, {
-    this.title,
-    this.location,
-    this.notes,
-    this.colorArgb,
-  });
-
-  const _TodoEditAction.save({
-    required String title,
-    String? location,
-    String? notes,
-    required int colorArgb,
-  }) : this._(
-         _TodoEditType.save,
-         title: title,
-         location: location,
-         notes: notes,
-         colorArgb: colorArgb,
-       );
-
-  const _TodoEditAction.move() : this._(_TodoEditType.move);
-
-  const _TodoEditAction.scheduleToday() : this._(_TodoEditType.scheduleToday);
-
-  const _TodoEditAction.delete() : this._(_TodoEditType.delete);
-
-  final _TodoEditType type;
-  final String? title;
-  final String? location;
-  final String? notes;
-  final int? colorArgb;
-}
-
-class _TodoEditSheet extends StatefulWidget {
-  const _TodoEditSheet({required this.todo});
-
-  final ShelfTodo todo;
-
-  @override
-  State<_TodoEditSheet> createState() => _TodoEditSheetState();
-}
-
-class _TodoEditSheetState extends State<_TodoEditSheet> {
-  late final TextEditingController _titleController = TextEditingController(
-    text: widget.todo.title,
-  );
-  late final TextEditingController _locationController = TextEditingController(
-    text: widget.todo.location ?? '',
-  );
-  late final TextEditingController _notesController = TextEditingController(
-    text: widget.todo.notes ?? '',
-  );
-  late int _colorArgb = widget.todo.colorArgb;
-
-  @override
-  void dispose() {
-    _titleController.dispose();
-    _locationController.dispose();
-    _notesController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final target = UiScale.minTouchTargetOf(context);
-    final scheme = Theme.of(context).colorScheme;
-
-    return Padding(
-      padding: EdgeInsets.only(
-        bottom: MediaQuery.viewInsetsOf(context).bottom,
-      ),
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(
-          AppConstants.lg,
-          AppConstants.sm,
-          AppConstants.lg,
-          AppConstants.lg,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            AppSheetHeader(
-              title: '编辑待办',
-              onClose: () => Navigator.of(context).pop(),
-            ),
-            const SizedBox(height: AppConstants.sm),
-            TextField(
-              key: const Key('shelfTodoSheetTitleInput'),
-              controller: _titleController,
-              decoration: const InputDecoration(labelText: '标题'),
-            ),
-            const SizedBox(height: AppConstants.sm),
-            TextField(
-              key: const Key('shelfTodoSheetLocationInput'),
-              controller: _locationController,
-              decoration: const InputDecoration(labelText: '地点（可选）'),
-            ),
-            const SizedBox(height: AppConstants.sm),
-            TextField(
-              key: const Key('shelfTodoSheetNotesInput'),
-              controller: _notesController,
-              maxLines: 2,
-              decoration: const InputDecoration(labelText: '备注（可选）'),
-            ),
-            const SizedBox(height: AppConstants.md),
-            Wrap(
-              spacing: 10,
-              runSpacing: 8,
-              children: <Widget>[
-                for (final argb in AppColors.eventPaletteArgb)
-                  GestureDetector(
-                    onTap: () => setState(() => _colorArgb = argb),
-                    child: Container(
-                      width: 30,
-                      height: 30,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: Color(argb),
-                        border: Border.all(
-                          color: _colorArgb == argb
-                              ? scheme.onSurface
-                              : Colors.transparent,
-                          width: 2.5,
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: AppConstants.md),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: <Widget>[
-                OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: Size(target, target),
-                  ),
-                  onPressed: () =>
-                      Navigator.of(context).pop(const _TodoEditAction.move()),
-                  icon: const Icon(Icons.drive_file_move_outline, size: 18),
-                  label: const Text('移动到…'),
-                ),
-                OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: Size(target, target),
-                  ),
-                  onPressed: () => Navigator.of(
-                    context,
-                  ).pop(const _TodoEditAction.scheduleToday()),
-                  icon: const Icon(Icons.event_available_rounded, size: 18),
-                  label: const Text('排入时间轴'),
-                ),
-                TextButton.icon(
-                  style: TextButton.styleFrom(
-                    minimumSize: Size(target, target),
-                    foregroundColor: scheme.error,
-                  ),
-                  onPressed: () =>
-                      Navigator.of(context).pop(const _TodoEditAction.delete()),
-                  icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                  label: const Text('删除'),
-                ),
-                FilledButton(
-                  key: const Key('shelfTodoSheetSaveBtn'),
-                  style: FilledButton.styleFrom(
-                    minimumSize: Size(target, target),
-                  ),
-                  onPressed: () {
-                    final title = _titleController.text.trim();
-                    if (title.isEmpty) return;
-                    final loc = _locationController.text.trim();
-                    final notes = _notesController.text.trim();
-                    Navigator.of(context).pop(
-                      _TodoEditAction.save(
-                        title: title,
-                        location: loc.isEmpty ? null : loc,
-                        notes: notes.isEmpty ? null : notes,
-                        colorArgb: _colorArgb,
-                      ),
-                    );
                   },
                   child: const Text('保存'),
                 ),

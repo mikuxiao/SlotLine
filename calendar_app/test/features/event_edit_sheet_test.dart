@@ -5,6 +5,7 @@ import 'package:calendar_app/core/widgets/ui_scale.dart';
 import 'package:calendar_app/data/database/app_database.dart';
 import 'package:calendar_app/data/models/event_model.dart';
 import 'package:calendar_app/data/repositories/event_repository_impl.dart';
+import 'package:calendar_app/features/calendar/pages/item_editor_page.dart';
 import 'package:calendar_app/features/calendar/widgets/event_edit_sheet.dart';
 import 'package:calendar_app/providers/providers.dart';
 import 'package:drift/native.dart';
@@ -178,7 +179,7 @@ void main() {
     await tester.pump();
     await tester.tap(_key('openEdit'));
     await _pump(tester);
-    expect(find.byType(EventEditSheet), findsOneWidget);
+    expect(find.byType(ItemEditorPage), findsOneWidget);
   }
 
   testWidgets('标题 trim 后单次保存，完整 before/after 入栈并可撤销', (tester) async {
@@ -186,7 +187,7 @@ void main() {
     await tester.enterText(_key('eventEditTitle'), '  项目评审  ');
     await _tap(tester, 'eventEditSave');
 
-    expect(find.byType(EventEditSheet), findsNothing);
+    expect(find.byType(ItemEditorPage), findsNothing);
     final saved = (await repository.getById(original.id))!;
     expect(saved, original.copyWith(title: '项目评审'));
     expect(saved.createdAt, original.createdAt);
@@ -208,7 +209,7 @@ void main() {
     await open(tester);
     await tester.enterText(_key('eventEditTitle'), '  晨会  ');
     await _tap(tester, 'eventEditSave');
-    expect(find.byType(EventEditSheet), findsNothing);
+    expect(find.byType(ItemEditorPage), findsNothing);
     expect(repository.updateCalls, 0);
     expect(container.read(undoStackProvider), isEmpty);
     expect(snacks, isEmpty);
@@ -250,7 +251,7 @@ void main() {
     await _date(tester, 'End', DateTime(2026, 11, 22));
     await _time(tester, 'End', 9, 11);
     await _tap(tester, 'eventEditSave');
-    expect(find.byType(EventEditSheet), findsOneWidget);
+    expect(find.byType(ItemEditorPage), findsOneWidget);
     expect(repository.updateCalls, 0);
     expect(_value(tester, 'eventEditStartTime'), '09:07');
     await _time(tester, 'End', 9, 12);
@@ -273,7 +274,7 @@ void main() {
     repository.failUpdate = true;
     await _tap(tester, 'eventEditSave');
     expect(find.text('保存失败，请重试'), findsOneWidget);
-    expect(find.byType(EventEditSheet), findsOneWidget);
+    expect(find.byType(ItemEditorPage), findsOneWidget);
     expect(
       tester.widget<TextField>(_key('eventEditTitle')).controller!.text,
       '失败后重试',
@@ -290,20 +291,17 @@ void main() {
     expect(snacks, hasLength(1));
   });
 
-  for (final exit in ['取消', '返回', '遮罩']) {
+  for (final exit in ['取消', '返回']) {
     testWidgets('$exit 丢弃草稿不落库，标准路由恢复入口焦点', (tester) async {
       await open(tester);
       await tester.enterText(_key('eventEditTitle'), '不应保存');
       if (exit == '取消') {
         await _tap(tester, 'eventEditCancel');
-      } else if (exit == '返回') {
+      } else {
         await tester.binding.handlePopRoute();
         await _pump(tester);
-      } else {
-        await tester.tapAt(const Offset(8, 8));
-        await _pump(tester);
       }
-      expect(find.byType(EventEditSheet), findsNothing);
+      expect(find.byType(ItemEditorPage), findsNothing);
       expect(await repository.getById(original.id), original);
       expect(repository.updateCalls, 0);
       expect(container.read(undoStackProvider), isEmpty);
@@ -312,7 +310,7 @@ void main() {
     });
   }
 
-  testWidgets('保存中禁止重复提交、取消、返回、遮罩和下滑退出', (tester) async {
+  testWidgets('保存中禁止重复提交、取消、返回和左滑退出', (tester) async {
     await open(tester);
     final gate = Completer<void>();
     repository.writeGate = gate;
@@ -336,16 +334,14 @@ void main() {
     expect(snacks, isEmpty);
     await tester.binding.handlePopRoute();
     await _pump(tester);
-    await tester.tapAt(const Offset(8, 8));
+    await tester.drag(_key('itemEditorSwipeArea'), const Offset(-180, 0));
     await _pump(tester);
-    await tester.drag(find.text('编辑记录'), const Offset(0, 350));
-    await _pump(tester);
-    expect(find.byType(EventEditSheet), findsOneWidget);
+    expect(find.byType(ItemEditorPage), findsOneWidget);
     expect(await repository.getById(original.id), original);
 
     gate.complete();
     await _pump(tester);
-    expect(find.byType(EventEditSheet), findsNothing);
+    expect(find.byType(ItemEditorPage), findsNothing);
     expect((await repository.getById(original.id))!.title, '慢保存');
     expect(container.read(undoStackProvider), hasLength(1));
     expect(snacks, hasLength(1));
@@ -373,11 +369,9 @@ void main() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await open(tester, scale: scale, keyboard: 140, reduceMotion: true);
       final route =
-          ModalRoute.of(tester.element(find.byType(EventEditSheet)))!
-              as ModalBottomSheetRoute<void>;
-      expect(route.isScrollControlled, isTrue);
-      expect(route.useSafeArea, isTrue);
-      expect(route.sheetAnimationStyle, AnimationStyle.noAnimation);
+          ModalRoute.of(tester.element(find.byType(ItemEditorPage)))!
+              as MaterialPageRoute<void>;
+      expect(route.fullscreenDialog, isTrue);
       for (final name in [
         'eventEditTitle',
         'eventEditStartDate',

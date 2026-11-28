@@ -15,6 +15,7 @@ class AppSettings {
     this.zoomLevel = 1.17,
     this.blockIconMode = 'none',
     this.deckColorStyle = 'sidebar_classic',
+    this.timelineSwipeDayEnabled = false,
   });
 
   static const keyPrefix = 'calendar_app_';
@@ -46,6 +47,9 @@ class AppSettings {
   /// sidebar_classic / soft_pastel / accent_border
   final String deckColorStyle;
 
+  /// 是否允许在时间轴左右滑动切换隔天（默认关闭）
+  final bool timelineSwipeDayEnabled;
+
   bool get isFull24h => timelineRange != 'custom';
 
   static AppSettings load(SharedPreferences prefs) => AppSettings(
@@ -69,6 +73,8 @@ class AppSettings {
     blockIconMode: prefs.getString('${keyPrefix}blockIconMode') ?? 'none',
     deckColorStyle:
         prefs.getString('${keyPrefix}deckColorStyle') ?? 'sidebar_classic',
+    timelineSwipeDayEnabled:
+        prefs.getBool('${keyPrefix}timelineSwipeDayEnabled') ?? false,
   );
 
   static int _int(SharedPreferences prefs, String name, int fallback) =>
@@ -93,6 +99,10 @@ class AppSettings {
     await prefs.setDouble('${keyPrefix}zoomLevel', zoomLevel);
     await prefs.setString('${keyPrefix}blockIconMode', blockIconMode);
     await prefs.setString('${keyPrefix}deckColorStyle', deckColorStyle);
+    await prefs.setBool(
+      '${keyPrefix}timelineSwipeDayEnabled',
+      timelineSwipeDayEnabled,
+    );
   }
 
   static void _writeInt(SharedPreferences prefs, String name, int? value) {
@@ -110,6 +120,7 @@ class AppSettings {
     'fixedSnapMinutes': fixedSnapMinutes,
     'timelineRange': timelineRange,
     'themeMode': themeMode,
+    'timelineSwipeDayEnabled': timelineSwipeDayEnabled,
   };
 
   AppSettings copyWith({
@@ -125,6 +136,7 @@ class AppSettings {
     double? zoomLevel,
     String? blockIconMode,
     String? deckColorStyle,
+    bool? timelineSwipeDayEnabled,
   }) => AppSettings(
     defaultDurationMinutes:
         defaultDurationMinutes ?? this.defaultDurationMinutes,
@@ -139,6 +151,8 @@ class AppSettings {
     zoomLevel: zoomLevel ?? this.zoomLevel,
     blockIconMode: blockIconMode ?? this.blockIconMode,
     deckColorStyle: deckColorStyle ?? this.deckColorStyle,
+    timelineSwipeDayEnabled:
+        timelineSwipeDayEnabled ?? this.timelineSwipeDayEnabled,
   );
 
   @override
@@ -155,7 +169,8 @@ class AppSettings {
       other.defaultEventColor == defaultEventColor &&
       other.zoomLevel == zoomLevel &&
       other.blockIconMode == blockIconMode &&
-      other.deckColorStyle == deckColorStyle;
+      other.deckColorStyle == deckColorStyle &&
+      other.timelineSwipeDayEnabled == timelineSwipeDayEnabled;
 
   @override
   int get hashCode => Object.hash(
@@ -171,5 +186,6 @@ class AppSettings {
     zoomLevel,
     blockIconMode,
     deckColorStyle,
+    timelineSwipeDayEnabled,
   );
 }

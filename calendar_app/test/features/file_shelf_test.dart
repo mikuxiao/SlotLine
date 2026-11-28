@@ -127,12 +127,12 @@ void main() {
     expect(find.text('年度旅行'), findsOneWidget);
     expect(container.read(fileShelfProvider).folders.length, 1);
 
-    // 开头敲 `/` 或 `#` 自动识别为文件夹并剥离前缀
+    // 开头敲空格自动识别为文件夹并剥离前缀
     await tester.tap(find.byKey(const Key('fileShelfBlankHotzone')));
     await _settle(tester);
     await tester.enterText(
       find.byKey(const Key('fileShelfCreateInput')),
-      '/阅读清单',
+      ' 阅读清单',
     );
     await _settle(tester);
     expect(find.text('文件夹'), findsOneWidget);

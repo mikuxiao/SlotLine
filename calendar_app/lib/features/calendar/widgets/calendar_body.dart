@@ -38,6 +38,7 @@ class CalendarBody extends ConsumerStatefulWidget {
     this.onZoomChanged,
     this.onScrollIdle,
     this.scrollEnabled = true,
+    this.swipeDayEnabled = false,
     this.onSlotSelection,
     this.onDayChange,
     this.keepScrollOnDayChange = false,
@@ -61,6 +62,7 @@ class CalendarBody extends ConsumerStatefulWidget {
   final ValueChanged<double>? onZoomChanged;
   final VoidCallback? onScrollIdle;
   final bool scrollEnabled;
+  final bool swipeDayEnabled;
   final ValueChanged<SlotSelection?>? onSlotSelection;
   final ValueChanged<DateTime>? onDayChange;
   final bool keepScrollOnDayChange;
@@ -461,7 +463,7 @@ class CalendarBodyState extends ConsumerState<CalendarBody> {
                       scrollPhysics: enabled
                           ? const ClampingScrollPhysics()
                           : const NeverScrollableScrollPhysics(),
-                      pageViewPhysics: enabled
+                      pageViewPhysics: (enabled && widget.swipeDayEnabled)
                           ? const PageScrollPhysics()
                           : const NeverScrollableScrollPhysics(),
                       onPageChange: (day, _) => _onDayChange(day),
@@ -551,8 +553,7 @@ class CalendarBodyState extends ConsumerState<CalendarBody> {
                       offset: _paintOffset,
                       heightPerMinute: _heightPerMinute,
                       startHour: widget.startHour,
-                      onTitleChanged: widget.onSelectedTitleChanged,
-                      onCommitTitle: widget.onCommitSelectedTitle,
+                      onTapEvent: widget.onTapEvent,
                       onResizeStart: widget.onResizeEventStart,
                     ),
                 ],
@@ -1020,9 +1021,9 @@ class _SelectionOverlayState extends State<_SelectionOverlay>
   }
 }
 
-/// 选中已有事件前景层：选中即复用 [InlineEventCardFrame] 展示原位光标编辑标题，
-/// 并通过 200ms [LongPressGestureRecognizer] 保留长按整块拖动与顶/底边缘拉伸调整时长。
-class _SelectedEventOverlay extends StatefulWidget {
+/// 选中已有事件前景层（破局 B）：长按松手或拖完后亮出外框与顶/底拉伸手柄，
+/// 不弹键盘避免遮挡时间轴；单击已选中块本身可直接进入全屏编辑页。
+class _SelectedEventOverlay extends StatelessWidget {
   const _SelectedEventOverlay({
     required this.event,
     required this.day,
@@ -1033,8 +1034,7 @@ class _SelectedEventOverlay extends StatefulWidget {
     required this.offset,
     required this.heightPerMinute,
     required this.startHour,
-    required this.onTitleChanged,
-    required this.onCommitTitle,
+    required this.onTapEvent,
     required this.onResizeStart,
   });
 
@@ -1047,83 +1047,27 @@ class _SelectedEventOverlay extends StatefulWidget {
   final ValueNotifier<double> offset;
   final double heightPerMinute;
   final int startHour;
-  final ValueChanged<String>? onTitleChanged;
-  final VoidCallback? onCommitTitle;
+  final ValueChanged<Event>? onTapEvent;
   final void Function(Event event, DragMode mode, Offset globalPosition)?
   onResizeStart;
 
   @override
-  State<_SelectedEventOverlay> createState() => _SelectedEventOverlayState();
-}
-
-class _SelectedEventOverlayState extends State<_SelectedEventOverlay> {
-  late final TextEditingController _titleController = TextEditingController(
-    text: widget.event.title,
-  );
-  final FocusNode _titleFocusNode = FocusNode();
-
-  @override
-  void initState() {
-    super.initState();
-    _titleController.selection = TextSelection.collapsed(
-      offset: _titleController.text.length,
-    );
-    _titleController.addListener(_onTextChanged);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _titleFocusNode.requestFocus();
-    });
-  }
-
-  @override
-  void didUpdateWidget(covariant _SelectedEventOverlay oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.event.id != widget.event.id ||
-        (oldWidget.event.title != widget.event.title &&
-            _titleController.text != widget.event.title)) {
-      _titleController.removeListener(_onTextChanged);
-      _titleController.text = widget.event.title;
-      _titleController.selection = TextSelection.collapsed(
-        offset: _titleController.text.length,
-      );
-      _titleController.addListener(_onTextChanged);
-      if (oldWidget.event.id != widget.event.id) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _titleFocusNode.requestFocus();
-        });
-      }
-    }
-  }
-
-  void _onTextChanged() {
-    widget.onTitleChanged?.call(_titleController.text);
-  }
-
-  @override
-  void dispose() {
-    _titleController.removeListener(_onTextChanged);
-    if (_titleFocusNode.hasFocus) _titleFocusNode.unfocus();
-    _titleFocusNode.dispose();
-    _titleController.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final eventsWidth = widget.width - AppConstants.timeAxisWidth;
+    final eventsWidth = width - AppConstants.timeAxisWidth;
     if (eventsWidth <= 0) return const SizedBox.shrink();
     final arranged = const DayOverlapArranger().arrange(
       events: toLibEvents(
-        layoutDay(widget.events, expanded: widget.expandedBands).events,
+        layoutDay(events, expanded: expandedBands).events,
       ),
-      height: widget.dayHeight,
+      height: dayHeight,
       width: eventsWidth,
-      heightPerMinute: widget.heightPerMinute,
-      startHour: widget.startHour,
-      calendarViewDate: widget.day,
+      heightPerMinute: heightPerMinute,
+      startHour: startHour,
+      calendarViewDate: day,
     );
     LibOrganizedEvent? item;
     for (final candidate in arranged) {
-      if (domainOf(candidate.events.single)?.id == widget.event.id) {
+      if (domainOf(candidate.events.single)?.id == event.id) {
         item = candidate;
         break;
       }
@@ -1138,9 +1082,9 @@ class _SelectedEventOverlayState extends State<_SelectedEventOverlay> {
     );
     final contentTop = item.top;
     final blockHeight =
-        (widget.dayHeight - item.top - item.bottom - AppConstants.blockGap)
+        (dayHeight - item.top - item.bottom - AppConstants.blockGap)
             .clamp(1.0, double.infinity);
-    // 极矮 5–10min 块选中态保 28dp 以便看清原位光标，同时拉伸柄 inward 仍按真实 blockHeight 约束，
+    // 极矮 5–10min 块选中态保 28dp，同时拉伸柄 inward 仍按真实 blockHeight 约束，
     // 确保顶部/底部手柄互不重叠且不盖住短块中心的长按移动区域。
     final visualHeight = math.max(blockHeight, 28.0);
     final radius = blockHeight >= AppConstants.blockRangeHeight
@@ -1157,13 +1101,16 @@ class _SelectedEventOverlayState extends State<_SelectedEventOverlay> {
     );
     final maxLeft = math.max(
       AppConstants.timeAxisWidth,
-      widget.width - handleWidth,
+      width - handleWidth,
     );
     final handleLeft = (blockLeft + (blockWidth - handleWidth) / 2).clamp(
       AppConstants.timeAxisWidth,
       maxLeft,
     );
-    final accent = Color(widget.event.color);
+    final accent = Color(event.color);
+    final dark = context.isDark;
+    final borderColor = EventBlockStyle.selectedBorder(accent, dark: dark);
+    final fillColor = EventBlockStyle.fill(accent, dark: dark);
 
     Widget handle({required bool top, required double viewEdge}) {
       final mode = top ? DragMode.resizingTop : DragMode.resizingBottom;
@@ -1179,8 +1126,7 @@ class _SelectedEventOverlayState extends State<_SelectedEventOverlay> {
             key: Key(top ? 'blockResizeTop' : 'blockResizeBottom'),
             behavior: HitTestBehavior.opaque,
             onPointerDown: (PointerDownEvent down) {
-              if (_titleFocusNode.hasFocus) _titleFocusNode.unfocus();
-              widget.onResizeStart?.call(widget.event, mode, down.position);
+              onResizeStart?.call(event, mode, down.position);
             },
             child: AppResizeHandleBar(
               color: accent,
@@ -1192,10 +1138,16 @@ class _SelectedEventOverlayState extends State<_SelectedEventOverlay> {
       );
     }
 
-    final editorCard = RawGestureDetector(
-      key: ValueKey<String>('selectedEventDrag-${widget.event.id}'),
-      behavior: HitTestBehavior.translucent,
+    final selectedCard = RawGestureDetector(
+      key: ValueKey<String>('selectedEventDrag-${event.id}'),
+      behavior: HitTestBehavior.opaque,
       gestures: <Type, GestureRecognizerFactory>{
+        TapGestureRecognizer:
+            GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+              TapGestureRecognizer.new,
+              (TapGestureRecognizer instance) =>
+                  instance..onTap = () => onTapEvent?.call(event),
+            ),
         LongPressGestureRecognizer:
             GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
               () => LongPressGestureRecognizer(
@@ -1203,35 +1155,41 @@ class _SelectedEventOverlayState extends State<_SelectedEventOverlay> {
               ),
               (LongPressGestureRecognizer instance) => instance
                 ..onLongPressStart = (LongPressStartDetails details) {
-                  if (_titleFocusNode.hasFocus) _titleFocusNode.unfocus();
-                  widget.onResizeStart?.call(
-                    widget.event,
+                  onResizeStart?.call(
+                    event,
                     DragMode.moving,
                     details.globalPosition,
                   );
                 },
             ),
       },
-      child: InlineEventCardFrame(
-        fieldKey: const Key('selectedEventTitleField'),
-        baseColor: accent,
-        focusRingColor: EventBlockStyle.selectedBorder(
-          accent,
-          dark: context.isDark,
+      child: Container(
+        decoration: BoxDecoration(
+          color: fillColor,
+          borderRadius: BorderRadius.circular(radius),
+          border: Border.all(
+            color: borderColor,
+            width: AppConstants.selectedBorderWidth,
+          ),
         ),
-        borderRadius: radius,
-        controller: _titleController,
-        focusNode: _titleFocusNode,
-        hintText: '输入标题',
-        onSubmitted: (_) => widget.onCommitTitle?.call(),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        alignment: Alignment.centerLeft,
+        child: Text(
+          event.title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: AppTextStyles.blockTitle.copyWith(
+            color: EventBlockStyle.titleColor(accent, dark: dark),
+          ),
+        ),
       ),
     );
 
     return AnimatedBuilder(
-      animation: widget.offset,
-      child: editorCard,
+      animation: offset,
+      child: selectedCard,
       builder: (context, cardChild) {
-        final viewTop = contentTop - widget.offset.value;
+        final viewTop = contentTop - offset.value;
         final viewBottom = viewTop + visualHeight;
         return Stack(
           clipBehavior: Clip.none,

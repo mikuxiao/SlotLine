@@ -7,10 +7,10 @@ import 'package:calendar_app/data/database/app_database.dart';
 import 'package:calendar_app/data/models/event_model.dart';
 import 'package:calendar_app/data/repositories/event_repository_impl.dart';
 import 'package:calendar_app/features/calendar/pages/day_view_page.dart';
+import 'package:calendar_app/features/calendar/pages/item_editor_page.dart';
 import 'package:calendar_app/features/calendar/widgets/calendar_body.dart';
 import 'package:calendar_app/features/calendar/widgets/event_action_bar.dart';
 import 'package:calendar_app/features/calendar/widgets/event_block.dart';
-import 'package:calendar_app/features/calendar/widgets/event_edit_sheet.dart';
 import 'package:calendar_app/features/calendar/widgets/inline_input_card.dart';
 import 'package:calendar_app/features/calendar/widgets/side_drawer.dart';
 import 'package:calendar_app/providers/drag_provider.dart';
@@ -122,7 +122,7 @@ void main() {
       tester.widget<EventActionBar>(find.byType(EventActionBar)).event.id,
       event.id,
     );
-    expect(find.byType(EventEditSheet), findsNothing);
+    expect(find.byType(ItemEditorPage), findsNothing);
   }
 
   for (final scale in [0.9, 1.8]) {
@@ -248,15 +248,19 @@ void main() {
       expect(find.byKey(const Key('blockResizeBottom')), findsNothing);
       expect(find.byType(EventActionBar), findsNothing);
 
-      // 点按短窄块直接选中，不打开编辑页或新建框
-      await tester.tapAt(tester.getRect(source).center);
+      // 长按短窄块原地松手直接选中（破局 B），不打开编辑页或新建框
+      final hold = await tester.startGesture(tester.getRect(source).center);
+      await tester.pump(
+        AppConstants.longPressDragDuration + const Duration(milliseconds: 60),
+      );
+      await hold.up();
       await settle(tester);
       expect(
         tester.widget<EventActionBar>(find.byType(EventActionBar)).event.id,
         event.id,
       );
       expect(find.byType(InlineInputCard), findsNothing);
-      expect(find.byType(EventEditSheet), findsNothing);
+      expect(find.byType(ItemEditorPage), findsNothing);
 
       // 选中后取消，再验证通过抽屉列表选中也同步一致
       await tester.tap(find.byKey(const Key('closeEventActions')));
@@ -321,7 +325,7 @@ void main() {
       await tester.tap(find.byKey(const Key('editSelectedEvent')));
       await settle(tester);
       expect(
-        tester.widget<EventEditSheet>(find.byType(EventEditSheet)).event.id,
+        tester.widget<ItemEditorPage>(find.byType(ItemEditorPage)).event!.id,
         event.id,
       );
       expect(tester.takeException(), isNull);
@@ -411,59 +415,65 @@ void main() {
     }
   }
 
-  testWidgets('点选立即出光标进入原位编辑，点空白/完成保存可撤销；操作条编辑详情与删除可用', (tester) async {
+  testWidgets('单击直接进全屏编辑页，长按原地松手亮拖手与操作条并支持编辑与删除撤销', (tester) async {
     final event = await pumpHome(tester, 1);
     final bodyRect = tester.getRect(find.byType(CalendarBody));
     final repo = DriftEventRepository(db);
 
-    // 1. 首击事件块：立即选中 + 展示顶/底拉伸条 + 原位文本框直接获焦出光标 + 统一操作条
+    // 1. 单击事件块：一步直达全屏编辑页，修改标题并保存可撤销
     await tester.tap(block(event.id));
     await settle(tester);
-    final inlineField = find.byKey(const Key('selectedEventTitleField'));
-    expect(find.byKey(const Key('blockResizeTop')), findsOneWidget);
-    expect(find.byKey(const Key('blockResizeBottom')), findsOneWidget);
-    expect(find.byType(EventActionBar), findsOneWidget);
-    expect(find.byType(EventEditSheet), findsNothing);
-    expect(inlineField, findsOneWidget);
-    final editable = tester.widget<EditableText>(
-      find.descendant(of: inlineField, matching: find.byType(EditableText)),
-    );
-    expect(editable.focusNode.hasFocus, isTrue);
-
-    // 2. 原位修改标题并点击空白区域：自动保存修改且只取消选中，不弹出新建框
-    await tester.enterText(inlineField, '原位更新标题');
+    expect(find.byType(ItemEditorPage), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('eventEditTitle')), '原位更新标题');
+    await tester.tap(find.byKey(const Key('eventEditSave')));
     await settle(tester);
-    await tester.tapAt(bodyRect.bottomCenter - const Offset(0, 80));
-    await settle(tester);
-    expect(find.byType(EventActionBar), findsNothing);
-    expect(find.byKey(const Key('blockResizeTop')), findsNothing);
-    expect(find.byType(InlineInputCard), findsNothing);
+    expect(find.byType(ItemEditorPage), findsNothing);
     expect((await repo.getEventsForDate(today)).single.title, '原位更新标题');
     expect(find.byKey(const Key('snackUndo')), findsOneWidget);
     await tester.tap(find.byKey(const Key('snackUndo')));
     await settle(tester);
     expect((await repo.getEventsForDate(today)).single.title, event.title);
 
-    // 3. 再次点选通过统一操作条「编辑详情」打开详情页并关闭
-    await tester.tap(block(event.id));
+    // 2. 长按原地松手：进入选中态，亮出顶/底拖手与操作条，不弹出原位输入框
+    final hold = await tester.startGesture(tester.getCenter(block(event.id)));
+    await tester.pump(
+      AppConstants.longPressDragDuration + const Duration(milliseconds: 60),
+    );
+    await hold.up();
+    await settle(tester);
+    expect(find.byKey(const Key('blockResizeTop')), findsOneWidget);
+    expect(find.byKey(const Key('blockResizeBottom')), findsOneWidget);
+    expect(find.byType(EventActionBar), findsOneWidget);
+    expect(find.byType(ItemEditorPage), findsNothing);
+    expect(find.byKey(const Key('selectedEventTitleField')), findsNothing);
+
+    // 3. 点空白取消选中
+    await tester.tapAt(bodyRect.bottomCenter - const Offset(0, 80));
+    await settle(tester);
+    expect(find.byType(EventActionBar), findsNothing);
+    expect(find.byKey(const Key('blockResizeTop')), findsNothing);
+
+    // 4. 再次长按选中并通过操作条「编辑详情」打开全屏页后取消，再点操作条删除键可撤销
+    final holdAgain = await tester.startGesture(
+      tester.getCenter(block(event.id)),
+    );
+    await tester.pump(
+      AppConstants.longPressDragDuration + const Duration(milliseconds: 60),
+    );
+    await holdAgain.up();
     await settle(tester);
     expect(find.byType(EventActionBar), findsOneWidget);
     await tester.tap(find.byKey(const Key('editSelectedEvent')));
     await settle(tester);
     expect(
-      tester.widget<EventEditSheet>(find.byType(EventEditSheet)).event.id,
+      tester.widget<ItemEditorPage>(find.byType(ItemEditorPage)).event!.id,
       event.id,
     );
-    await tester.tap(
-      find.descendant(
-        of: find.byType(EventEditSheet),
-        matching: find.byTooltip('关闭'),
-      ),
-    );
+    await tester.tap(find.byKey(const Key('eventEditCancel')));
     await settle(tester);
-    expect(find.byType(EventEditSheet), findsNothing);
+    expect(find.byType(ItemEditorPage), findsNothing);
 
-    // 4. 点精简操作条删除键 → 落库删除并用 Snackbar 撤销恢复
+    // 5. 点精简操作条删除键 → 落库删除并用 Snackbar 撤销恢复
     await tester.tap(find.byKey(const Key('deleteSelectedEvent')));
     await settle(tester);
     expect(await repo.getEventsForDate(today), isEmpty);

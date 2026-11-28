@@ -15,10 +15,14 @@ import '../../../core/utils/time_utils.dart';
 import '../../../core/widgets/ui_scale.dart';
 import '../../../data/models/event_axis_models.dart';
 import '../../../data/models/event_model.dart';
+import '../../../data/models/item_meta_model.dart';
 import '../../../providers/event_axis_provider.dart';
+import '../../../providers/item_meta_provider.dart';
 import '../../../providers/providers.dart';
 import '../../../providers/settings_provider.dart';
+import '../pages/item_editor_page.dart';
 import 'inline_input_card.dart';
+import 'item_meta_badges.dart';
 
 /// 视图二：「时段」轴视图
 /// - 新建任务默认无时间、无时长（仅显式设置时才在卡片两侧展示），创建后为统一高度的日程块；
@@ -98,19 +102,12 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
     _requestFocus(ensureVisible: true);
   }
 
-  void _startEditExisting(Event event) {
-    final slots = ref.read(eventAxisProvider).activePeriodSlots;
-    final matched = EventAxisNotifier.matchPeriodSlot(event.startTime, slots);
-    setState(() {
-      _editingSlotId = matched.id;
-      _editingEventId = event.id;
-      _textController.text = event.title;
-      _textController.selection = TextSelection.collapsed(
-        offset: _textController.text.length,
-      );
-    });
-    _syncEditingFlag(true);
-    _requestFocus();
+  Future<void> _openEventEditor(Event event) async {
+    if (_isEditing) {
+      await _commitEditor(continueNext: false);
+      if (!mounted) return;
+    }
+    await showEventEditorPage(context, event);
   }
 
   void _requestFocus({bool ensureVisible = false}) {
@@ -672,6 +669,10 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
         ? primaryAccent
         : (dark ? Colors.white.withValues(alpha: 0.28) : AppColors.textMuted);
 
+    final meta = ref.watch(
+      itemMetaProvider.select((s) => s.metaFor(ItemRef.forEvent(event.id))),
+    );
+
     final card = Material(
       color: fill,
       borderRadius: BorderRadius.circular(_cardRadius),
@@ -679,7 +680,7 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
       child: InkWell(
         key: ValueKey<String>('periodItem-${event.id}'),
         borderRadius: BorderRadius.circular(_cardRadius),
-        onTap: () => _startEditExisting(event),
+        onTap: () => unawaited(_openEventEditor(event)),
         child: ConstrainedBox(
           constraints: BoxConstraints(minHeight: blockHeight),
           child: Padding(
@@ -792,6 +793,7 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
                           ],
                         ),
                       ],
+                      ItemMetaBadges(meta: meta, color: metaColor),
                     ],
                   ),
                 ),

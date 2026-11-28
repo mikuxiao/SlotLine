@@ -10,8 +10,10 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/time_utils.dart';
 import '../../../core/widgets/ui_scale.dart';
 import '../../../data/models/event_model.dart';
+import '../../../data/models/item_meta_model.dart';
 import '../../../providers/drag_provider.dart';
 import '../../../providers/events_provider.dart';
+import '../../../providers/item_meta_provider.dart';
 
 /// 记录块（D42 两套配方 ＋ D41/D42 短块降级档位，生效稿 `外观稿/备案5.html`）。
 /// 图标默认不画（D46）。
@@ -43,7 +45,14 @@ class EventBlock extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final visual = _visual(context);
+    final meta = draggable
+        ? ref.watch(
+            itemMetaProvider.select(
+              (s) => s.metaFor(ItemRef.forEvent(event.id)),
+            ),
+          )
+        : ItemMeta.empty;
+    final visual = _visual(context, meta);
     if (!draggable) return visual;
     final rangeLabel =
         '${TimeUtils.hhmm(event.startTime)} 至 ${TimeUtils.hhmm(event.endTime)}';
@@ -123,7 +132,7 @@ class EventBlock extends ConsumerWidget {
         .moveTo(pointerY / UiScale.factorOf(context));
   }
 
-  Widget _visual(BuildContext context) {
+  Widget _visual(BuildContext context, ItemMeta meta) {
     final base = Color(event.color);
     final dark = context.isDark;
     // <17dp＝色条：不画左条与外环
@@ -153,7 +162,7 @@ class EventBlock extends ConsumerWidget {
                   AppConstants.blockPaddingHorizontal,
                   _verticalPaddingFor(height),
                 ),
-                child: _content(context, base, dark),
+                child: _content(context, base, dark, meta),
               ),
             ),
     );
@@ -171,7 +180,7 @@ class EventBlock extends ConsumerWidget {
       ? AppConstants.blockPaddingVerticalTiny
       : AppConstants.blockPaddingVertical;
 
-  Widget _content(BuildContext context, Color base, bool dark) {
+  Widget _content(BuildContext context, Color base, bool dark, ItemMeta meta) {
     final titleColor = EventBlockStyle.titleColor(base, dark: dark);
     final metaColor = EventBlockStyle.metaColor(base, dark: dark);
     // 块高 <17dp 一律不写字（§9.3 降级档位）
@@ -194,6 +203,18 @@ class EventBlock extends ConsumerWidget {
       crossAxisAlignment: CrossAxisAlignment.baseline,
       textBaseline: TextBaseline.alphabetic,
       children: <Widget>[
+        if (meta.priority != ItemPriority.none &&
+            meta.priority.accentColor != null) ...<Widget>[
+          Container(
+            width: 6,
+            height: 6,
+            margin: const EdgeInsets.only(right: 4),
+            decoration: BoxDecoration(
+              color: meta.priority.accentColor,
+              shape: BoxShape.circle,
+            ),
+          ),
+        ],
         Expanded(
           child: Text(
             event.title,
@@ -217,16 +238,25 @@ class EventBlock extends ConsumerWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
-      children: <Widget>[head, _range(metaColor)],
+      children: <Widget>[head, _range(metaColor, meta)],
     );
   }
 
-  Widget _range(Color color) => Text(
-    _rangeLabel(),
-    maxLines: 1,
-    overflow: TextOverflow.ellipsis,
-    style: AppTextStyles.blockMeta.copyWith(color: color),
-  );
+  Widget _range(Color color, ItemMeta meta) {
+    final badges = <String>[
+      if (meta.repeatRule != RepeatRule.none) meta.repeatRule.label,
+      if (meta.reminder != ReminderOption.none) meta.reminder.label,
+      if (meta.tags.isNotEmpty) '#${meta.tags.first}',
+      if (meta.links.isNotEmpty || meta.imagePaths.isNotEmpty) '附件',
+    ];
+    final suffix = badges.isEmpty ? '' : ' · ${badges.join(' · ')}';
+    return Text(
+      '${_rangeLabel()}$suffix',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: AppTextStyles.blockMeta.copyWith(color: color),
+    );
+  }
 
   String _rangeLabel() {
     final start = TimeUtils.hhmm(event.startTime);

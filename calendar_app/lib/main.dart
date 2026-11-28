@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app.dart';
+import 'core/utils/silent_click_binding.dart';
 import 'data/database/app_database.dart';
 import 'data/models/settings_model.dart';
 import 'data/repositories/event_repository_impl.dart';
@@ -12,7 +13,7 @@ import 'providers/providers.dart';
 /// M0 手感 demo 移到 `lib/m0_demo/hand_feel_demo.dart`，可用
 /// `flutter run -t lib/m0_demo/hand_feel_demo.dart` 单独跑。
 Future<void> main() async {
-  WidgetsFlutterBinding.ensureInitialized();
+  SilentClickWidgetsFlutterBinding.ensureInitialized();
   final prefs = await SharedPreferences.getInstance();
   final db = AppDatabase.open();
   // M1 尚无创建入口（内联输入属 M2/T8），首启灌示例记录以便核对备案5 外观

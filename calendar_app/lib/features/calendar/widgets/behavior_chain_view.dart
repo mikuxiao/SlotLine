@@ -14,11 +14,15 @@ import '../../../core/widgets/app_ui_kit.dart';
 import '../../../core/widgets/ui_scale.dart';
 import '../../../data/models/event_axis_models.dart';
 import '../../../data/models/event_model.dart';
+import '../../../data/models/item_meta_model.dart';
 import '../../../providers/event_axis_provider.dart';
+import '../../../providers/item_meta_provider.dart';
 import '../../../providers/providers.dart';
 import '../../../providers/settings_provider.dart';
+import '../pages/item_editor_page.dart';
 import 'event_block.dart';
 import 'inline_input_card.dart';
+import 'item_meta_badges.dart';
 
 /// 视图三：「行为链」贯穿细线专注视图（参照 `code_artifact.html` 方案 A）：
 /// - 左侧 `52dp` 时间/引导轴贯穿全部触发点节点与动作卡片，触发点头部采用圆点 + 标题 + 贯穿 1dp 横线 + 完成统计；
@@ -173,9 +177,8 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
     _requestFocus(ensureVisible: true);
   }
 
-  Future<void> _openEditAction(String? nodeId, Event event) async {
+  Future<void> _openEventEditor(Event event) async {
     ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
-    if (_isEditing && _editingEventId == event.id) return;
     if (_isEditing) {
       await _commitEditor(continueFlow: false);
       if (!mounted) return;
@@ -183,19 +186,7 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
     if (_isBatchMode) {
       setState(_exitBatchMode);
     }
-    setState(() {
-      _isAddingAction = false;
-      _editingNodeId = nodeId;
-      _editingEventId = event.id;
-      _pickedColor = event.color;
-      _hasEverFocused = false;
-      _textController.text = event.title;
-      _textController.selection = TextSelection.collapsed(
-        offset: _textController.text.length,
-      );
-    });
-    _syncBlockingFlag(true);
-    _requestFocus(ensureVisible: true);
+    await showEventEditorPage(context, event);
   }
 
   Future<Event?> _commitEditor({required bool continueFlow}) async {
@@ -319,52 +310,6 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
       );
   }
 
-  Future<void> _pickNodeForUnboundEvent(
-    Event event,
-    List<TriggerNode> nodes,
-  ) async {
-    final target = UiScale.minTouchTargetOf(context);
-    final axis = ref.read(eventAxisProvider.notifier);
-
-    await showModalBottomSheet<void>(
-      context: context,
-      useSafeArea: true,
-      sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
-          ? AnimationStyle.noAnimation
-          : null,
-      builder: (sheetContext) => Padding(
-        padding: const EdgeInsets.fromLTRB(
-          AppConstants.lg,
-          AppConstants.sm,
-          AppConstants.lg,
-          AppConstants.lg,
-        ),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              AppSheetHeader(
-                title: '将「${event.title}」归入触发点',
-                onClose: () => Navigator.of(sheetContext).pop(),
-              ),
-              for (final n in nodes)
-                ListTile(
-                  minTileHeight: target,
-                  leading: const Icon(Icons.bolt_rounded),
-                  title: Text(n.title),
-                  onTap: () {
-                    Navigator.of(sheetContext).pop();
-                    axis.bindEventToNode(widget.day, n.id, event.id);
-                  },
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   Future<void> _batchMoveSelected(List<TriggerNode> allNodes) async {
     if (_selectedBatchIds.isEmpty || allNodes.isEmpty) return;
     final target = UiScale.minTouchTargetOf(context);
@@ -460,18 +405,16 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
     final minTarget = UiScale.minTouchTargetOf(context);
     final cardHeight = math.max(52.0, minTarget + 4.0);
 
-    final showOnlyUnassigned = activeNodeId == kChainUnassignedFilterId;
-    final focusedNode = (!showOnlyUnassigned && activeNodeId != null)
+    final focusedNode = activeNodeId != null
         ? nodes.where((n) => n.id == activeNodeId).firstOrNull
         : null;
-    final visibleNodes = showOnlyUnassigned
-        ? const <TriggerNode>[]
-        : (focusedNode != null ? <TriggerNode>[focusedNode] : nodes);
+    final visibleNodes = focusedNode != null
+        ? <TriggerNode>[focusedNode]
+        : nodes;
 
     final eventsById = <String, Event>{
       for (final e in widget.events) e.id: e,
     };
-    final boundEventIds = <String>{};
     final nodeEventsMap = <String, List<Event>>{};
 
     for (final n in allNodes) {
@@ -480,15 +423,10 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
         final ev = eventsById[id];
         if (ev != null) {
           list.add(ev);
-          boundEventIds.add(id);
         }
       }
       nodeEventsMap[n.id] = list;
     }
-
-    final unboundEvents = widget.events
-        .where((e) => !boundEventIds.contains(e.id))
-        .toList(growable: false);
 
     // 全局首个未完成动作（在当前可见触发点中），用于突出「下一步」推进指示
     String? firstActiveEventId;
@@ -517,9 +455,7 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
         ? scheme.outlineVariant.withValues(alpha: 0.55)
         : const Color(0xFFD5DCE6);
     final scaffoldBg = Theme.of(context).scaffoldBackgroundColor;
-    final showUnboundSection =
-        showOnlyUnassigned || (focusedNode == null && unboundEvents.isNotEmpty);
-    final isSingleCategory = visibleNodes.length == 1 && !showUnboundSection;
+    final isSingleCategory = visibleNodes.length == 1;
     final singleNode = isSingleCategory ? visibleNodes.first : null;
 
     return Column(
@@ -546,7 +482,7 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
                   ),
                   sliver: SliverList.list(
                     children: <Widget>[
-                      if (nodes.isEmpty && !showOnlyUnassigned)
+                      if (nodes.isEmpty)
                         Padding(
                           padding: const EdgeInsets.fromLTRB(
                             AppConstants.md,
@@ -567,15 +503,12 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
                             context: context,
                             node: visibleNodes[i],
                             isFirst: i == 0,
-                            isLast:
-                                i == visibleNodes.length - 1 &&
-                                !showUnboundSection,
+                            isLast: i == visibleNodes.length - 1,
                             borderlessQuickAdd: isSingleCategory,
                             isActiveNode: i == activeNodeIdx,
                             items:
                                 nodeEventsMap[visibleNodes[i].id] ??
                                 const <Event>[],
-                            allNodes: nodes,
                             firstActiveEventId: firstActiveEventId,
                             axisState: axisState,
                             cardHeight: cardHeight,
@@ -585,21 +518,6 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
                             guideLineColor: guideLineColor,
                             scaffoldBg: scaffoldBg,
                           ),
-                      if (showUnboundSection)
-                        _buildUnboundSection(
-                          context: context,
-                          unboundEvents: unboundEvents,
-                          allNodes: nodes,
-                          isFirst: visibleNodes.isEmpty,
-                          axisState: axisState,
-                          cardHeight: cardHeight,
-                          minTarget: minTarget,
-                          tokens: tokens,
-                          scheme: scheme,
-                          textTheme: textTheme,
-                          guideLineColor: guideLineColor,
-                          scaffoldBg: scaffoldBg,
-                        ),
                     ],
                   ),
                 ),
@@ -885,7 +803,6 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
     required bool borderlessQuickAdd,
     required bool isActiveNode,
     required List<Event> items,
-    required List<TriggerNode> allNodes,
     required String? firstActiveEventId,
     required EventAxisState axisState,
     required double cardHeight,
@@ -988,7 +905,6 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
                 context: context,
                 event: ev,
                 node: node,
-                allNodes: allNodes,
                 done: axisState.doneEventIds.contains(ev.id),
                 isNextActive: ev.id == firstActiveEventId,
                 explicitDurationMinutes:
@@ -1009,84 +925,6 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
             showBottomGuide: !isLast,
           ),
         ],
-      ],
-    );
-  }
-
-  Widget _buildUnboundSection({
-    required BuildContext context,
-    required List<Event> unboundEvents,
-    required List<TriggerNode> allNodes,
-    required bool isFirst,
-    required EventAxisState axisState,
-    required double cardHeight,
-    required double minTarget,
-    required TimelineTokens tokens,
-    required ColorScheme scheme,
-    required TextTheme textTheme,
-    required Color guideLineColor,
-    required Color scaffoldBg,
-  }) {
-    final doneCount = unboundEvents
-        .where((e) => axisState.doneEventIds.contains(e.id))
-        .length;
-    final allDone =
-        unboundEvents.isNotEmpty && doneCount == unboundEvents.length;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        _buildTrackHeader(
-          context: context,
-          title: '未归入触发点',
-          dotColor: allDone ? const Color(0xFF10B981) : tokens.axisLabel,
-          isFirst: isFirst,
-          isActiveNode: false,
-          allDone: allDone,
-          doneCount: doneCount,
-          totalCount: unboundEvents.length,
-          topPad: isFirst ? 8.0 : 20.0,
-          tokens: tokens,
-          guideLineColor: guideLineColor,
-          scaffoldBg: scaffoldBg,
-        ),
-        if (unboundEvents.isEmpty)
-          _buildTrackSlot(
-            tokens: tokens,
-            guideLineColor: guideLineColor,
-            scaffoldBg: scaffoldBg,
-            showBottomGuide: false,
-            halfLineStopHeight: 24.0,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: AppConstants.sm),
-              child: Text(
-                '今日暂无未归入触发点的独立日程',
-                style: textTheme.bodyMedium?.copyWith(color: tokens.axisLabel),
-              ),
-            ),
-          )
-        else
-          for (int i = 0; i < unboundEvents.length; i++)
-            _buildTrackSlot(
-              timeLabel: TimeUtils.hhmm(unboundEvents[i].startTime),
-              tokens: tokens,
-              guideLineColor: guideLineColor,
-              scaffoldBg: scaffoldBg,
-              showBottomGuide: i < unboundEvents.length - 1,
-              halfLineStopHeight: (cardHeight + 6) / 2,
-              child: _buildActionCard(
-                context: context,
-                event: unboundEvents[i],
-                node: null,
-                allNodes: allNodes,
-                done: axisState.doneEventIds.contains(unboundEvents[i].id),
-                isNextActive: false,
-                explicitDurationMinutes:
-                    axisState.explicitDurationMinutes[unboundEvents[i].id],
-                cardHeight: cardHeight,
-                minTarget: minTarget,
-              ),
-            ),
       ],
     );
   }
@@ -1276,8 +1114,7 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
   Widget _buildActionCard({
     required BuildContext context,
     required Event event,
-    required TriggerNode? node,
-    required List<TriggerNode> allNodes,
+    required TriggerNode node,
     required bool done,
     required bool isNextActive,
     required int? explicitDurationMinutes,
@@ -1368,26 +1205,28 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
       metaColor = EventBlockStyle.metaColor(base, dark: dark);
     }
 
+    final meta = ref.watch(
+      itemMetaProvider.select((s) => s.metaFor(ItemRef.forEvent(event.id))),
+    );
+
     return InkWell(
       key: ValueKey<String>('chainActionTap-${event.id}'),
       borderRadius: BorderRadius.circular(_cardRadius),
-      onTap: () => unawaited(_openEditAction(node?.id, event)),
-      onLongPress: node != null
-          ? () {
-              unawaited(HapticFeedback.mediumImpact());
-              ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
-              if (_isEditing) {
-                unawaited(_commitEditor(continueFlow: false));
-              }
-              setState(() {
-                _batchNodeId = node.id;
-                _selectedBatchIds
-                  ..clear()
-                  ..add(event.id);
-              });
-              _syncBlockingFlag(true);
-            }
-          : null,
+      onTap: () => unawaited(_openEventEditor(event)),
+      onLongPress: () {
+        unawaited(HapticFeedback.mediumImpact());
+        ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+        if (_isEditing) {
+          unawaited(_commitEditor(continueFlow: false));
+        }
+        setState(() {
+          _batchNodeId = node.id;
+          _selectedBatchIds
+            ..clear()
+            ..add(event.id);
+        });
+        _syncBlockingFlag(true);
+      },
       child: Container(
         key: ValueKey<String>('chainEvent-${event.id}'),
         decoration: BoxDecoration(
@@ -1544,6 +1383,7 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
                                 ],
                               ),
                             ],
+                            ItemMetaBadges(meta: meta, color: metaColor),
                           ],
                         ),
                       ),
@@ -1558,18 +1398,6 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
                           ),
                         ),
                       ],
-                      if (node == null && allNodes.isNotEmpty)
-                        TextButton(
-                          key: ValueKey<String>('bindUnbound-${event.id}'),
-                          style: TextButton.styleFrom(
-                            minimumSize: Size(minTarget, minTarget),
-                            foregroundColor: titleColor,
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                          ),
-                          onPressed: () =>
-                              _pickNodeForUnboundEvent(event, allNodes),
-                          child: const Text('归入'),
-                        ),
                     ],
                   ),
                 ),

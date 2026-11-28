@@ -420,8 +420,12 @@ void main() {
     );
     await _settle(tester);
 
-    // 点选事件块 → 出现选中态顶/底拉伸条语义
-    await tester.tap(find.byType(EventBlock));
+    // 长按原地松手选中事件块 → 出现选中态顶/底拉伸条语义（破局 B）
+    final hold = await tester.startGesture(tester.getCenter(find.byType(EventBlock)));
+    await tester.pump(
+      AppConstants.longPressDragDuration + const Duration(milliseconds: 60),
+    );
+    await hold.up();
     await _settle(tester);
     expect(find.bySemanticsLabel('拖动调整开始时间'), findsOneWidget);
     expect(find.bySemanticsLabel('拖动调整结束时间'), findsOneWidget);

@@ -33,6 +33,9 @@ class DragState {
     this.dayShift = 0,
     this.hoverSide,
     this.edgeScrollSide,
+    this.lastFinishedEvent,
+    this.lastFinishedMode,
+    this.finishSerial = 0,
   });
 
   final DragMode mode;
@@ -62,6 +65,11 @@ class DragState {
 
   /// 拖拽进入时间轴上下边缘自动滚动热区方向（null＝未触发边缘滚动）
   final EdgeScrollSide? edgeScrollSide;
+
+  /// 最近一次结束的拖拽/长按所涉及的日程与模式（供破局 B 在松手后亮出上下拉伸拖手）
+  final Event? lastFinishedEvent;
+  final DragMode? lastFinishedMode;
+  final int finishSerial;
 
   bool get isDragging => mode != DragMode.idle && !settled;
 
@@ -103,6 +111,7 @@ class DragNotifier extends AutoDisposeNotifier<DragState> {
   double _lastPointerY = 0;
   double _scrollDelta = 0;
   EdgeScrollSide? _edgeScrollSide;
+  int _finishSerial = 0;
 
   @override
   DragState build() {
@@ -431,12 +440,17 @@ class DragNotifier extends AutoDisposeNotifier<DragState> {
     if (start == event.startTime && end == event.endTime) {
       _scrollDelta = 0;
       _edgeScrollSide = null;
-      state = const DragState();
+      state = DragState(
+        lastFinishedEvent: event,
+        lastFinishedMode: current.mode,
+        finishSerial: ++_finishSerial,
+      );
       return;
     }
 
     // 先挂落位动画，再落库：动画不能等数据库流回来才开始
     final settleTarget = _settleTarget(current, start, end);
+    final updatedEvent = event.copyWith(startTime: start, endTime: end);
     state = DragState(
       mode: current.mode,
       event: event,
@@ -447,6 +461,9 @@ class DragNotifier extends AutoDisposeNotifier<DragState> {
       settleRect: settleTarget,
       settled: true,
       dayShift: current.dayShift,
+      lastFinishedEvent: updatedEvent,
+      lastFinishedMode: current.mode,
+      finishSerial: ++_finishSerial,
     );
     _settleTimer?.cancel();
     if (_disableAnimations) {

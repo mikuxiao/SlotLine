@@ -1,4 +1,5 @@
 import 'package:calendar_app/app.dart';
+import 'package:calendar_app/core/constants/app_constants.dart';
 import 'package:calendar_app/core/utils/time_utils.dart';
 import 'package:calendar_app/core/widgets/ui_scale.dart';
 import 'package:calendar_app/data/database/app_database.dart';
@@ -155,8 +156,12 @@ void main() {
     await pumpHome(tester);
     expect(find.byKey(const Key('rightDrawerButton')), findsOneWidget);
 
-    // 1. 选中事件出现操作条 → 右下角按钮收起
-    await tester.tap(find.byType(EventBlock));
+    // 1. 长按原地松手选中事件出现操作条 → 右下角按钮收起（破局 B）
+    final hold = await tester.startGesture(tester.getCenter(find.byType(EventBlock)));
+    await tester.pump(
+      AppConstants.longPressDragDuration + const Duration(milliseconds: 60),
+    );
+    await hold.up();
     await _settle(tester);
     expect(find.byType(EventActionBar), findsOneWidget);
     expect(find.byKey(const Key('rightDrawerButton')), findsNothing);
@@ -181,7 +186,8 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('禁用右边缘手势拉抽屉，时间轴左滑仍顺畅切到次日', (tester) async {
+  testWidgets('禁用右边缘手势拉抽屉，开启时间轴左右滑设置后左滑仍顺畅切到次日', (tester) async {
+    await prefs.setBool('calendar_app_timelineSwipeDayEnabled', true);
     await pumpHome(tester);
 
     final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
