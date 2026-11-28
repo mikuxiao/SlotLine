@@ -2,19 +2,21 @@
 
 一款基于 Flutter 构建的本地优先、完全离线、零危险权限的个人日程与时间轴管理工具。
 
+> **开发状态说明**：本项目目前为持续开发中的**半成品 / 体验预览版（v0.1.0）**，公开出来供感兴趣的网友下载试用与交流想法。部分交互与细节仍在迭代完善中，遇到问题或有建议欢迎在 Issues 中反馈。
+
 聚焦日常安排的直接记录与时间调整：打开应用即可在日视图中点按空白处写下日程，通过拖拽调整时刻与时长，并在「刻度时间轴 / 时段 / 行为链」三种视图以及跨天「文件栏」之间共用同一份本地数据。
 
 ---
 
 ## 下载安装（Android）
 
-前往 [GitHub Releases](https://github.com/mikuxiao/-/releases/latest) 下载最新版本安装包（当前版本 `v1.0.0`，支持 Android 8.0 / API 26 及以上系统）。
+前往 [GitHub Releases](https://github.com/mikuxiao/-/releases) 下载最新版本安装包（当前版本 `v0.1.0` 体验版，支持 Android 8.0 / API 26 及以上系统）。
 
 | 文件名 | 适用设备 | 说明 |
 | --- | --- | --- |
-| `calendar_app-v1.0.0-arm64-v8a.apk` | 绝大多数现代 Android 手机 | 推荐 |
-| `calendar_app-v1.0.0-armeabi-v7a.apk` | 较旧的 32 位 ARM Android 设备 | 兼容旧机型 |
-| `calendar_app-v1.0.0-x86_64.apk` | x86_64 模拟器或平板设备 | 模拟器测试常用 |
+| `calendar_app-v0.1.0-arm64-v8a.apk` | 绝大多数现代 Android 手机 | 推荐 |
+| `calendar_app-v0.1.0-armeabi-v7a.apk` | 较旧的 32 位 ARM Android 设备 | 兼容旧机型 |
+| `calendar_app-v0.1.0-x86_64.apk` | x86_64 模拟器或平板设备 | 模拟器测试常用 |
 | `SHA256SUMS.txt` | 所有安装包 | 安装包 SHA-256 校验值 |
 
 > 提示：当前 Release APK 使用开发默认签名配置构建（未上架应用商店），首次安装时系统可能会提示允许安装未知来源应用，核对 `SHA256SUMS.txt` 后确认安装即可。

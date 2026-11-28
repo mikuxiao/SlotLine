@@ -544,7 +544,7 @@ class SettingsPage extends ConsumerWidget {
                 ListTile(
                   minTileHeight: target,
                   title: const Text('版本'),
-                  subtitle: const Text('1.0.0+1 · 本地优先、零权限离线'),
+                  subtitle: const Text('0.1.0+1 · 本地优先、零权限离线'),
                 ),
                 const Divider(height: 1),
                 ListTile(
@@ -556,7 +556,7 @@ class SettingsPage extends ConsumerWidget {
                   onTap: () => showLicensePage(
                     context: context,
                     applicationName: '日程',
-                    applicationVersion: '1.0.0+1',
+                    applicationVersion: '0.1.0+1',
                     applicationLegalese: '本应用为独立开发的本地离线日历工具，不收集或上传任何日程数据。',
                   ),
                 ),
