@@ -13,9 +13,10 @@ desktop.ini
 
 # ── 出图脚本与截图产物：默认不入库，只保留已定稿对比图 ──
 外观稿/_shots*.sh
-外观稿/*.png
-!外观稿/chk-*.png
-!外观稿/settle-*.png
+外观稿/出图脚本/_shots*.sh
+外观稿/**/*.png
+!外观稿/预览截图/定稿对比_chk与settle/chk-*.png
+!外观稿/预览截图/定稿对比_chk与settle/settle-*.png
 外观稿$1.png
 外观稿$n.png
 
@@ -29,5 +30,16 @@ local.properties
 
 # ── 竞品参考图：仅本机留存，不入库（避免 TimeFinder 视觉外流）──
 外观稿/ref-截图原稿.png
+外观稿/参考图/ref-截图原稿.png
 
 # ── Flutter/Gradle 产物由 calendar_app/.gitignore 与 android/.gitignore 负责 ──
+
+# ── 本地开发备份、对话记录与过程素材（不入公开仓库）──
+_backup/
+archive/
+demo/
+参考资料/
+外观稿/
+NVIDIA Corporation/
+继续任务*.md
+继续对话*.md
