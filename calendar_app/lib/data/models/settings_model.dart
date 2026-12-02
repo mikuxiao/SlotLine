@@ -17,6 +17,7 @@ class AppSettings {
     this.deckColorStyle = 'sidebar_classic',
     this.timelineSwipeDayEnabled = true,
     this.textScaleMode = 'system',
+    this.checkinStatsEnabled = false,
   });
 
   static const keyPrefix = 'calendar_app_';
@@ -54,6 +55,9 @@ class AppSettings {
   /// 文字大小模式：system（跟随系统并限幅）/ standard（标准 1.0x）/ large（偏大 1.2x）
   final String textScaleMode;
 
+  /// 是否开启打卡统计入口与顶部汇总条（默认关闭）
+  final bool checkinStatsEnabled;
+
   bool get isFull24h => timelineRange != 'custom';
 
   static AppSettings load(SharedPreferences prefs) => AppSettings(
@@ -81,6 +85,8 @@ class AppSettings {
         prefs.getBool('${keyPrefix}timelineSwipeDayEnabled') ?? true,
     textScaleMode:
         prefs.getString('${keyPrefix}textScaleMode') ?? 'system',
+    checkinStatsEnabled:
+        prefs.getBool('${keyPrefix}checkinStatsEnabled') ?? false,
   );
 
   static int _int(SharedPreferences prefs, String name, int fallback) =>
@@ -110,6 +116,10 @@ class AppSettings {
       timelineSwipeDayEnabled,
     );
     await prefs.setString('${keyPrefix}textScaleMode', textScaleMode);
+    await prefs.setBool(
+      '${keyPrefix}checkinStatsEnabled',
+      checkinStatsEnabled,
+    );
   }
 
   static void _writeInt(SharedPreferences prefs, String name, int? value) {
@@ -129,6 +139,7 @@ class AppSettings {
     'themeMode': themeMode,
     'timelineSwipeDayEnabled': timelineSwipeDayEnabled,
     'textScaleMode': textScaleMode,
+    'checkinStatsEnabled': checkinStatsEnabled,
   };
 
   AppSettings copyWith({
@@ -146,6 +157,7 @@ class AppSettings {
     String? deckColorStyle,
     bool? timelineSwipeDayEnabled,
     String? textScaleMode,
+    bool? checkinStatsEnabled,
   }) => AppSettings(
     defaultDurationMinutes:
         defaultDurationMinutes ?? this.defaultDurationMinutes,
@@ -163,6 +175,7 @@ class AppSettings {
     timelineSwipeDayEnabled:
         timelineSwipeDayEnabled ?? this.timelineSwipeDayEnabled,
     textScaleMode: textScaleMode ?? this.textScaleMode,
+    checkinStatsEnabled: checkinStatsEnabled ?? this.checkinStatsEnabled,
   );
 
   @override
@@ -181,7 +194,8 @@ class AppSettings {
       other.blockIconMode == blockIconMode &&
       other.deckColorStyle == deckColorStyle &&
       other.timelineSwipeDayEnabled == timelineSwipeDayEnabled &&
-      other.textScaleMode == textScaleMode;
+      other.textScaleMode == textScaleMode &&
+      other.checkinStatsEnabled == checkinStatsEnabled;
 
   @override
   int get hashCode => Object.hash(
@@ -199,5 +213,6 @@ class AppSettings {
     deckColorStyle,
     timelineSwipeDayEnabled,
     textScaleMode,
+    checkinStatsEnabled,
   );
 }

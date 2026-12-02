@@ -624,6 +624,7 @@ class TemplateHistoryEntry {
 class EventAxisState {
   const EventAxisState({
     this.doneEventIds = const <String>{},
+    this.doneEventTimestampsMs = const <String, int>{},
     this.explicitTimedEventIds = const <String>{},
     this.explicitDurationMinutes = const <String, int>{},
     this.periodSlots = defaultPeriodSlots,
@@ -779,6 +780,7 @@ class EventAxisState {
   }
 
   final Set<String> doneEventIds;
+  final Map<String, int> doneEventTimestampsMs;
   final Set<String> explicitTimedEventIds;
   final Map<String, int> explicitDurationMinutes;
   final List<PeriodSlot> periodSlots;
@@ -800,6 +802,7 @@ class EventAxisState {
 
   EventAxisState copyWith({
     Set<String>? doneEventIds,
+    Map<String, int>? doneEventTimestampsMs,
     Set<String>? explicitTimedEventIds,
     Map<String, int>? explicitDurationMinutes,
     List<PeriodSlot>? periodSlots,
@@ -814,6 +817,8 @@ class EventAxisState {
     List<String>? usedNodeTitles,
   }) => EventAxisState(
     doneEventIds: doneEventIds ?? this.doneEventIds,
+    doneEventTimestampsMs:
+        doneEventTimestampsMs ?? this.doneEventTimestampsMs,
     explicitTimedEventIds:
         explicitTimedEventIds ?? this.explicitTimedEventIds,
     explicitDurationMinutes:
@@ -834,6 +839,7 @@ class EventAxisState {
 
   String toJsonString() => jsonEncode(<String, Object?>{
     'doneEventIds': doneEventIds.toList(growable: false),
+    'doneEventTimestampsMs': doneEventTimestampsMs,
     'explicitTimedEventIds': explicitTimedEventIds.toList(growable: false),
     'explicitDurationMinutes': explicitDurationMinutes,
     'periodSlots': periodSlots
@@ -865,6 +871,18 @@ class EventAxisState {
       final done = rawDone is List
           ? rawDone.whereType<String>().toSet()
           : const <String>{};
+
+      final rawDoneTs = map['doneEventTimestampsMs'];
+      final doneTs = <String, int>{};
+      if (rawDoneTs is Map) {
+        for (final entry in rawDoneTs.entries) {
+          final k = entry.key;
+          final v = entry.value;
+          if (k is String && v is num && v.toInt() > 0) {
+            doneTs[k] = v.toInt();
+          }
+        }
+      }
 
       final rawTimed = map['explicitTimedEventIds'];
       final timed = rawTimed is List
@@ -965,6 +983,7 @@ class EventAxisState {
 
       return EventAxisState(
         doneEventIds: done,
+        doneEventTimestampsMs: doneTs,
         explicitTimedEventIds: timed,
         explicitDurationMinutes: durations,
         periodSlots: periods,

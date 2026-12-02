@@ -14,8 +14,11 @@ import '../../../core/utils/time_utils.dart';
 import '../../../core/widgets/app_ui_kit.dart';
 import '../../../core/widgets/ui_scale.dart';
 import '../../../data/models/event_axis_models.dart';
+import '../../../providers/checkin_stats_provider.dart';
 import '../../../providers/event_axis_provider.dart';
 import '../../../providers/providers.dart';
+import '../../../providers/settings_provider.dart';
+import 'checkin_stats_sheet.dart';
 import 'node_category_deck.dart';
 
 /// 在底部导航栏上方弹出居中的“更多”浮动面板：
@@ -168,6 +171,9 @@ class _MoreMenuPanelCardState extends ConsumerState<_MoreMenuPanelCard> {
     final calendarExpanded = showTimeline
         ? ref.watch(moreCalendarExpandedProvider)
         : false;
+    final checkinEnabled = ref.watch(
+      settingsProvider.select((s) => s.checkinStatsEnabled),
+    );
     final axisState = ref.watch(eventAxisProvider);
     final archivedPeriodCount = axisState.archivedPeriodSlots.length;
     final archivedTriggerCount = ref
@@ -323,6 +329,14 @@ class _MoreMenuPanelCardState extends ConsumerState<_MoreMenuPanelCard> {
                       ),
                     ),
                   ),
+                  if (checkinEnabled) ...<Widget>[
+                    const SizedBox(height: 10),
+                    _CheckinStatsEntryCard(
+                      cardKey: const ValueKey<String>('moreMenuCheckinStats'),
+                      minTarget: minTarget,
+                      onTap: () => unawaited(showCheckinStatsSheet(context)),
+                    ),
+                  ],
                   if (showTimeline) ...<Widget>[
                   const SizedBox(height: 10),
 
@@ -1025,6 +1039,102 @@ class _ArchivedNodesEntryCard extends StatelessWidget {
                               ? scheme.onSecondaryContainer
                               : scheme.onSurfaceVariant,
                         ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 20,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CheckinStatsEntryCard extends ConsumerWidget {
+  const _CheckinStatsEntryCard({
+    required this.cardKey,
+    required this.minTarget,
+    required this.onTap,
+  });
+
+  final Key cardKey;
+  final double minTarget;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final stats = ref.watch(checkinStatsProvider);
+
+    return Material(
+      color: scheme.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: cardKey,
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: math.max(52.0, minTarget)),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final hideLeadingIcon = constraints.maxWidth < 140;
+                return Row(
+                  children: <Widget>[
+                    if (!hideLeadingIcon) ...<Widget>[
+                      Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: scheme.secondaryContainer,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Icon(
+                          Icons.bar_chart_rounded,
+                          size: 20,
+                          color: scheme.onSecondaryContainer,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                    ],
+                    Expanded(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            '打卡统计',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                              color: scheme.onSurface,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '今日完成 ${stats.todayCount} 项 · 连续 ${stats.currentStreakDays} 天',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              fontFeatures: AppTextStyles.tabularFigures,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     const SizedBox(width: 4),

@@ -66,6 +66,7 @@ class ShelfTodo {
     this.folderId,
     required this.title,
     this.done = false,
+    this.completedAt,
     this.colorArgb = 0xFF4A90D9,
     this.notes,
     this.location,
@@ -78,6 +79,7 @@ class ShelfTodo {
   final String? folderId;
   final String title;
   final bool done;
+  final DateTime? completedAt;
   final int colorArgb;
   final String? notes;
   final String? location;
@@ -91,6 +93,8 @@ class ShelfTodo {
     bool clearFolderId = false,
     String? title,
     bool? done,
+    DateTime? completedAt,
+    bool clearCompletedAt = false,
     int? colorArgb,
     String? notes,
     bool clearNotes = false,
@@ -105,6 +109,7 @@ class ShelfTodo {
     folderId: clearFolderId ? null : (folderId ?? this.folderId),
     title: title ?? this.title,
     done: done ?? this.done,
+    completedAt: clearCompletedAt ? null : (completedAt ?? this.completedAt),
     colorArgb: colorArgb ?? this.colorArgb,
     notes: clearNotes ? null : (notes ?? this.notes),
     location: clearLocation ? null : (location ?? this.location),
@@ -120,6 +125,7 @@ class ShelfTodo {
     'folderId': folderId,
     'title': title,
     'done': done,
+    if (completedAt != null) 'completedAt': completedAt!.toIso8601String(),
     'colorArgb': colorArgb,
     if (notes != null) 'notes': notes,
     if (location != null) 'location': location,
@@ -133,6 +139,7 @@ class ShelfTodo {
     folderId: json['folderId'] as String?,
     title: (json['title'] as String?) ?? '',
     done: (json['done'] as bool?) ?? false,
+    completedAt: DateTime.tryParse((json['completedAt'] as String?) ?? ''),
     colorArgb:
         (json['colorArgb'] as num?)?.toInt() ?? AppColors.eventPaletteArgb[0],
     notes: json['notes'] as String?,

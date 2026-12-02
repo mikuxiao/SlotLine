@@ -199,30 +199,55 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
 
   void toggleEventDone(String eventId) {
     final nextDone = Set<String>.from(state.doneEventIds);
-    if (!nextDone.add(eventId)) {
+    final nextTs = Map<String, int>.from(state.doneEventTimestampsMs);
+    if (nextDone.add(eventId)) {
+      nextTs[eventId] = DateTime.now().millisecondsSinceEpoch;
+    } else {
       nextDone.remove(eventId);
+      nextTs.remove(eventId);
     }
-    _save(state.copyWith(doneEventIds: nextDone));
+    _save(
+      state.copyWith(doneEventIds: nextDone, doneEventTimestampsMs: nextTs),
+    );
   }
 
   void setEventDone(String eventId, bool done) {
     final nextDone = Set<String>.from(state.doneEventIds);
     final changed = done ? nextDone.add(eventId) : nextDone.remove(eventId);
     if (!changed) return;
-    _save(state.copyWith(doneEventIds: nextDone));
+    final nextTs = Map<String, int>.from(state.doneEventTimestampsMs);
+    if (done) {
+      nextTs[eventId] = DateTime.now().millisecondsSinceEpoch;
+    } else {
+      nextTs.remove(eventId);
+    }
+    _save(
+      state.copyWith(doneEventIds: nextDone, doneEventTimestampsMs: nextTs),
+    );
   }
 
   void setEventsDone(Iterable<String> eventIds, bool done) {
     final ids = eventIds.toSet();
     if (ids.isEmpty) return;
     final nextDone = Set<String>.from(state.doneEventIds);
+    final nextTs = Map<String, int>.from(state.doneEventTimestampsMs);
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
     var changed = false;
     for (final id in ids) {
       final didChange = done ? nextDone.add(id) : nextDone.remove(id);
-      if (didChange) changed = true;
+      if (didChange) {
+        changed = true;
+        if (done) {
+          nextTs[id] = nowMs;
+        } else {
+          nextTs.remove(id);
+        }
+      }
     }
     if (!changed) return;
-    _save(state.copyWith(doneEventIds: nextDone));
+    _save(
+      state.copyWith(doneEventIds: nextDone, doneEventTimestampsMs: nextTs),
+    );
   }
 
   /// 纯只读解析：若目标日尚未建立骨架，则向上查找最近一个有触发点的历史日并派生骨架预览。
@@ -951,6 +976,8 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     final nextDurations = Map<String, int>.from(state.explicitDurationMinutes)
       ..removeWhere((k, _) => ids.contains(k));
     final nextDone = Set<String>.from(state.doneEventIds)..removeAll(ids);
+    final nextTs = Map<String, int>.from(state.doneEventTimestampsMs)
+      ..removeWhere((k, _) => ids.contains(k));
     final nextEventCats = Map<String, String>.from(state.eventCategoryIds)
       ..removeWhere((k, _) => ids.contains(k));
     final nextDays = Map<String, ChainDayData>.from(state.chainDays);
@@ -973,6 +1000,7 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
         explicitTimedEventIds: nextTimed,
         explicitDurationMinutes: nextDurations,
         doneEventIds: nextDone,
+        doneEventTimestampsMs: nextTs,
         eventCategoryIds: nextEventCats,
       ),
     );
@@ -986,6 +1014,8 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     final nextDurations = Map<String, int>.from(state.explicitDurationMinutes)
       ..remove(eventId);
     final nextDone = Set<String>.from(state.doneEventIds)..remove(eventId);
+    final nextTs = Map<String, int>.from(state.doneEventTimestampsMs)
+      ..remove(eventId);
     final nextEventCats = Map<String, String>.from(state.eventCategoryIds)
       ..remove(eventId);
     final nextDays = Map<String, ChainDayData>.from(state.chainDays);
@@ -1008,6 +1038,7 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
         explicitTimedEventIds: nextTimed,
         explicitDurationMinutes: nextDurations,
         doneEventIds: nextDone,
+        doneEventTimestampsMs: nextTs,
         eventCategoryIds: nextEventCats,
       ),
     );

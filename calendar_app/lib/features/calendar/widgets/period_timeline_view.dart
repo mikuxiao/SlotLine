@@ -21,6 +21,7 @@ import '../../../providers/providers.dart';
 import '../../../providers/settings_provider.dart';
 import '../pages/item_editor_page.dart';
 import 'batch_bottom_bar.dart';
+import 'checkin_stats_sheet.dart';
 import 'event_block.dart';
 import 'item_meta_badges.dart';
 import 'more_menu_panel.dart';
@@ -688,6 +689,9 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView>
         ? scheme.outlineVariant.withValues(alpha: 0.55)
         : AppColors.timelineGuideLine;
     final scaffoldBg = Theme.of(context).scaffoldBackgroundColor;
+    final checkinStatsEnabled = ref.watch(
+      settingsProvider.select((s) => s.checkinStatsEnabled),
+    );
     _latestVisibleEvents = <Event>[
       for (final node in visibleNodes)
         ...?grouped[node.nodeKey],
@@ -717,6 +721,10 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView>
                     minTarget: minTarget,
                     scheme: scheme,
                   ),
+                )
+              else if (checkinStatsEnabled)
+                const SliverToBoxAdapter(
+                  child: CheckinStatsSummaryStrip(),
                 ),
             if (visibleNodes.isEmpty && unassignedEvents.isEmpty)
               SliverFillRemaining(

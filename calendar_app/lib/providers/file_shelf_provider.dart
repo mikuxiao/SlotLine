@@ -101,8 +101,17 @@ class FileShelfNotifier extends Notifier<FileShelfState> {
   }
 
   void toggleTodoDone(String todoId) {
+    final now = DateTime.now();
     final nextTodos = state.todos
-        .map((t) => t.id == todoId ? t.copyWith(done: !t.done) : t)
+        .map((t) {
+          if (t.id != todoId) return t;
+          final nextDone = !t.done;
+          return t.copyWith(
+            done: nextDone,
+            completedAt: nextDone ? now : null,
+            clearCompletedAt: !nextDone,
+          );
+        })
         .toList(growable: false);
     _save(state.copyWith(todos: nextTodos));
   }
@@ -110,8 +119,17 @@ class FileShelfNotifier extends Notifier<FileShelfState> {
   void setTodosDone(Iterable<String> todoIds, bool done) {
     final idSet = todoIds.toSet();
     if (idSet.isEmpty) return;
+    final now = DateTime.now();
     final nextTodos = state.todos
-        .map((t) => idSet.contains(t.id) ? t.copyWith(done: done) : t)
+        .map(
+          (t) => idSet.contains(t.id)
+              ? t.copyWith(
+                  done: done,
+                  completedAt: done ? now : null,
+                  clearCompletedAt: !done,
+                )
+              : t,
+        )
         .toList(growable: false);
     _save(state.copyWith(todos: nextTodos));
   }

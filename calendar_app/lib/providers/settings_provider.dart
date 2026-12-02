@@ -57,6 +57,7 @@ class AppSettingsBuilder {
     deckColorStyle: _next.deckColorStyle,
     timelineSwipeDayEnabled: _next.timelineSwipeDayEnabled,
     textScaleMode: _next.textScaleMode,
+    checkinStatsEnabled: _next.checkinStatsEnabled,
   );
 
   void setCustomEndHour(int? v) => _next = AppSettings(
@@ -74,6 +75,7 @@ class AppSettingsBuilder {
     deckColorStyle: _next.deckColorStyle,
     timelineSwipeDayEnabled: _next.timelineSwipeDayEnabled,
     textScaleMode: _next.textScaleMode,
+    checkinStatsEnabled: _next.checkinStatsEnabled,
   );
 
   void setThemeMode(String v) => _next = _next.copyWith(themeMode: v);
@@ -91,4 +93,7 @@ class AppSettingsBuilder {
 
   void setTextScaleMode(String v) =>
       _next = _next.copyWith(textScaleMode: v);
+
+  void setCheckinStatsEnabled(bool v) =>
+      _next = _next.copyWith(checkinStatsEnabled: v);
 }

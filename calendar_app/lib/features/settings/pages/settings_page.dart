@@ -452,6 +452,22 @@ class SettingsPage extends ConsumerWidget {
                     ),
                   ),
                 ),
+                const Divider(height: 1),
+                ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: target),
+                  child: SwitchListTile(
+                    key: const Key('settingsCheckinStats'),
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('打卡统计'),
+                    subtitle: const Text('默认关闭；开启后在「更多」与日程清单顶部展示连续打卡与近 7 日完成统计'),
+                    value: settings.checkinStatsEnabled,
+                    onChanged: (next) => unawaited(
+                      ref
+                          .read(settingsProvider.notifier)
+                          .update((s) => s.setCheckinStatsEnabled(next)),
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
