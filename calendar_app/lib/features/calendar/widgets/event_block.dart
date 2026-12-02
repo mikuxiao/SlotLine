@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -9,9 +10,11 @@ import '../../../core/constants/colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/time_utils.dart';
 import '../../../core/widgets/ui_scale.dart';
+import '../../../data/models/event_axis_models.dart';
 import '../../../data/models/event_model.dart';
 import '../../../data/models/item_meta_model.dart';
 import '../../../providers/drag_provider.dart';
+import '../../../providers/event_axis_provider.dart';
 import '../../../providers/events_provider.dart';
 import '../../../providers/item_meta_provider.dart';
 
@@ -52,7 +55,30 @@ class EventBlock extends ConsumerWidget {
             ),
           )
         : ItemMeta.empty;
-    final visual = _visual(context, meta);
+    final isDone =
+        draggable &&
+        ref.watch(
+          eventAxisProvider.select((s) => s.doneEventIds.contains(event.id)),
+        );
+    final triggerTitle = draggable
+        ? ref.watch(
+            eventAxisProvider.select((s) {
+              final key = formatAxisDateKey(event.startTime);
+              final dayData = s.chainDays[key];
+              if (dayData == null) return null;
+              for (final n in dayData.activeNodes) {
+                if (n.eventIds.contains(event.id)) return n.title;
+              }
+              return null;
+            }),
+          )
+        : null;
+    final visual = _visual(
+      context,
+      meta,
+      isDone: isDone,
+      triggerTitle: triggerTitle,
+    );
     if (!draggable) return visual;
     final rangeLabel =
         '${TimeUtils.hhmm(event.startTime)} 至 ${TimeUtils.hhmm(event.endTime)}';
@@ -132,15 +158,31 @@ class EventBlock extends ConsumerWidget {
         .moveTo(pointerY / UiScale.factorOf(context));
   }
 
-  Widget _visual(BuildContext context, ItemMeta meta) {
+  Widget _visual(
+    BuildContext context,
+    ItemMeta meta, {
+    bool isDone = false,
+    String? triggerTitle,
+  }) {
     final base = Color(event.color);
     final dark = context.isDark;
-    // <17dp＝色条：不画左条与外环
-    final isSliver = height < AppConstants.blockTitleOnlyHeight;
+    final textScale = math.max(1.0, UiScale.textScaleOf(context));
+    final titleOnlyHeight = AppConstants.blockTitleOnlyHeight * textScale;
+    final rangeHeight = AppConstants.blockRangeHeight * textScale;
+    final fullHeight = AppConstants.blockFullHeight * textScale;
+    // <17dp（按当前字号倍率等比放大）＝色条：不画左条与外环
+    final isSliver = height < titleOnlyHeight;
     final fill = EventBlockStyle.fill(base, dark: dark, sliver: isSliver);
-    final radius = BorderRadius.circular(_radiusFor(height));
+    final radius = BorderRadius.circular(
+      _radiusFor(
+        height,
+        titleOnlyHeight: titleOnlyHeight,
+        rangeHeight: rangeHeight,
+      ),
+    );
+    final vPadding = _verticalPaddingFor(height, rangeHeight: rangeHeight);
 
-    return Container(
+    final card = Container(
       height: height,
       width: width,
       decoration: BoxDecoration(
@@ -158,42 +200,83 @@ class EventBlock extends ConsumerWidget {
                   AppConstants.blockPaddingHorizontal +
                       AppConstants.blockStripeWidth -
                       1,
-                  _verticalPaddingFor(height),
+                  vPadding,
                   AppConstants.blockPaddingHorizontal,
-                  _verticalPaddingFor(height),
+                  vPadding,
                 ),
-                child: _content(context, base, dark, meta),
+                child: _content(
+                  context,
+                  base,
+                  dark,
+                  meta,
+                  titleOnlyHeight: titleOnlyHeight,
+                  rangeHeight: rangeHeight,
+                  fullHeight: fullHeight,
+                  isDone: isDone,
+                  triggerTitle: triggerTitle,
+                ),
               ),
             ),
     );
+    return isDone ? Opacity(opacity: 0.58, child: card) : card;
   }
 
-  static double _radiusFor(double height) =>
-      height >= AppConstants.blockRangeHeight
+  static double _radiusFor(
+    double height, {
+    required double titleOnlyHeight,
+    required double rangeHeight,
+  }) => height >= rangeHeight
       ? AppConstants.blockRadius
-      : height >= AppConstants.blockTitleOnlyHeight
+      : height >= titleOnlyHeight
       ? AppConstants.blockRadiusTiny
       : AppConstants.blockRadiusSliver;
 
-  static double _verticalPaddingFor(double height) =>
-      height < AppConstants.blockRangeHeight
+  static double _verticalPaddingFor(
+    double height, {
+    required double rangeHeight,
+  }) => height < rangeHeight
       ? AppConstants.blockPaddingVerticalTiny
       : AppConstants.blockPaddingVertical;
 
-  Widget _content(BuildContext context, Color base, bool dark, ItemMeta meta) {
+  Widget _content(
+    BuildContext context,
+    Color base,
+    bool dark,
+    ItemMeta meta, {
+    required double titleOnlyHeight,
+    required double rangeHeight,
+    required double fullHeight,
+    bool isDone = false,
+    String? triggerTitle,
+  }) {
     final titleColor = EventBlockStyle.titleColor(base, dark: dark);
     final metaColor = EventBlockStyle.metaColor(base, dark: dark);
-    // 块高 <17dp 一律不写字（§9.3 降级档位）
-    if (height < AppConstants.blockTitleOnlyHeight) {
+    final titleDecoration = isDone ? TextDecoration.lineThrough : null;
+    // 块高 < titleOnlyHeight 一律不写字（§9.3 降级档位）
+    if (height < titleOnlyHeight) {
       return const SizedBox.shrink();
     }
-    if (height < AppConstants.blockRangeHeight) {
+    if (height < rangeHeight) {
       // 17–26.5dp：12sp 标题单行，上下各 1dp 居中（.ev.tiny）
-      return Text(
-        event.title,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: AppTextStyles.blockTitleSmall.copyWith(color: titleColor),
+      return Row(
+        children: <Widget>[
+          if (isDone) ...<Widget>[
+            Icon(Icons.check_circle_rounded, size: 11, color: titleColor),
+            const SizedBox(width: 3),
+          ],
+          Expanded(
+            child: Text(
+              event.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppTextStyles.blockTitleSmall.copyWith(
+                color: titleColor,
+                decoration: titleDecoration,
+                decorationColor: titleColor,
+              ),
+            ),
+          ),
+        ],
       );
     }
 
@@ -203,24 +286,53 @@ class EventBlock extends ConsumerWidget {
       crossAxisAlignment: CrossAxisAlignment.baseline,
       textBaseline: TextBaseline.alphabetic,
       children: <Widget>[
-        if (meta.priority != ItemPriority.none &&
-            meta.priority.accentColor != null) ...<Widget>[
-          Container(
-            width: 6,
-            height: 6,
-            margin: const EdgeInsets.only(right: 4),
-            decoration: BoxDecoration(
-              color: meta.priority.accentColor,
-              shape: BoxShape.circle,
+        if (isDone) ...<Widget>[
+          Padding(
+            padding: const EdgeInsets.only(right: 4),
+            child: Icon(
+              Icons.check_circle_rounded,
+              size: 13,
+              color: titleColor,
             ),
           ),
+        ] else if (meta.priority.isImportant &&
+            meta.priority.accentColor != null) ...<Widget>[
+          if (dark)
+            Container(
+              width: 15,
+              height: 15,
+              margin: const EdgeInsets.only(right: 4),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.9),
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: Icon(
+                meta.priority.flagIcon,
+                size: 11,
+                color: meta.priority.accentColor!,
+              ),
+            )
+          else
+            Padding(
+              padding: const EdgeInsets.only(right: 3),
+              child: Icon(
+                meta.priority.flagIcon,
+                size: 12,
+                color: meta.priority.accentColor!,
+              ),
+            ),
         ],
         Expanded(
           child: Text(
             event.title,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: AppTextStyles.blockTitle.copyWith(color: titleColor),
+            style: AppTextStyles.blockTitle.copyWith(
+              color: titleColor,
+              decoration: titleDecoration,
+              decorationColor: titleColor,
+            ),
           ),
         ),
         const SizedBox(width: AppConstants.blockTextGap),
@@ -234,16 +346,17 @@ class EventBlock extends ConsumerWidget {
         ),
       ],
     );
-    if (height < AppConstants.blockFullHeight) return head;
+    if (height < fullHeight) return head;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
-      children: <Widget>[head, _range(metaColor, meta)],
+      children: <Widget>[head, _range(metaColor, meta, triggerTitle: triggerTitle)],
     );
   }
 
-  Widget _range(Color color, ItemMeta meta) {
+  Widget _range(Color color, ItemMeta meta, {String? triggerTitle}) {
     final badges = <String>[
+      if (triggerTitle != null && triggerTitle.isNotEmpty) '⚡$triggerTitle',
       if (meta.repeatRule != RepeatRule.none) meta.repeatRule.label,
       if (meta.reminder != ReminderOption.none) meta.reminder.label,
       if (meta.tags.isNotEmpty) '#${meta.tags.first}',

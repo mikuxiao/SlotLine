@@ -13,7 +13,8 @@ class CalendarApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final themeMode = switch (ref.watch(settingsProvider).themeMode) {
+    final settings = ref.watch(settingsProvider);
+    final themeMode = switch (settings.themeMode) {
       'light' => ThemeMode.light,
       'dark' => ThemeMode.dark,
       _ => ThemeMode.system,
@@ -24,9 +25,10 @@ class CalendarApp extends ConsumerWidget {
       theme: AppTheme.light(),
       darkTheme: AppTheme.dark(),
       themeMode: themeMode,
-      // 备案5 的短块档位（17／26.5／41.5dp）由字号 1.0 实算，故子树内部锁死不随
-      // 系统字体单独膨胀；系统调大字体时由 UiScale 把整棵 UI 一起等比放大。
+      // 方案 A：保住设备真实屏宽，由 UiScale 对文字做分层限幅（普通页面 ≤1.30x、
+      // 时间轴 ≤1.15x），不再放大整棵画布，从根源避免窄屏与大字号下挤爆布局。
       builder: (context, child) => UiScale(
+        textScaleMode: settings.textScaleMode,
         child: Builder(
           builder: (context) {
             final theme = Theme.of(context);

@@ -78,6 +78,30 @@ class AppColors {
     0xFF34495E,
   ];
 
+  /// 节点与模板库和谐 8 色板（兼容日程 6 核心色，扩充松石青与珊瑚橙）。
+  static const nodePalette = <Color>[
+    Color(0xFF4A90D9), // 天蓝
+    Color(0xFF50C878), // 薄荷绿
+    Color(0xFFF5A623), // 琥珀黄
+    Color(0xFFE74C3C), // 玫瑰红
+    Color(0xFF9B59B6), // 丁香紫
+    Color(0xFF34495E), // 板岩灰
+    Color(0xFF1ABC9C), // 松石青
+    Color(0xFFE67E22), // 珊瑚橙
+  ];
+
+  /// 同上，ARGB int 形式（供节点色板与双主题配方映射使用）。
+  static const nodePaletteArgb = <int>[
+    0xFF4A90D9,
+    0xFF50C878,
+    0xFFF5A623,
+    0xFFE74C3C,
+    0xFF9B59B6,
+    0xFF34495E,
+    0xFF1ABC9C,
+    0xFFE67E22,
+  ];
+
   /// 亮色高明度、低饱和浅色底（白底透出淡淡色彩感，同时兼容历史 8 色数据）。
   static const lightBlockFills = <int, Color>{
     0xFF4A90D9: Color(0xFFE8F0FE), // 兼容旧默认蓝 -> Google Calendar 主蓝浅容器
@@ -179,47 +203,135 @@ class AppColors {
     return hsl.withLightness(hsl.lightness.clamp(0.0, 0.52)).toColor();
   }
 
-  /// 参考视频原版左侧栏配色：清透糖果/马卡龙卡片底与同色相圆形图标底盒（亮色）。
-  static const sidebarAllFill = Color(0xFFE4F0F0);
-  static const sidebarAllIconBg = Color(0xFFC9DFDF);
-  static const sidebarUnassignedFill = Color(0xFFE3ECF6);
-  static const sidebarUnassignedIconBg = Color(0xFFC7D7E9);
-  static const sidebarSelectedBorder = Color(0xFF1F3B36);
+  /// 左侧节点叠层面板和谐 8 色双主题配方：
+  /// 亮色采用低饱和清透糖果/莫兰迪浅底 + 同色系深色描边与线性图标；暗色对应协调深底 + 亮色描边。
+  static const sidebarAllFill = Color(0xFFEBEEF3);
+  static const sidebarAllIconBg = Color(0xFFCFD7E3);
+  static const sidebarAllLightText = Color(0xFF1E293B);
+  static const sidebarAllDarkFill = Color(0xFF27303D);
+  static const sidebarAllDarkAccent = Color(0xFF94A3B8);
+  static const sidebarUnassignedFill = Color(0xFFE6EEF7);
+  static const sidebarUnassignedIconBg = Color(0xFFCBD9EA);
+  static const sidebarUnassignedDarkFill = Color(0xFF243140);
+  static const sidebarSelectedBorder = Color(0xFF475569);
 
   static const sidebarClassicFills = <int, Color>{
-    0xFF4A90D9: Color(0xFFA4E9F8), // 蓝（清透水青蓝）
-    0xFF50C878: Color(0xFFB6F0CE), // 绿（清透薄荷青绿）
-    0xFFF5A623: Color(0xFFFFE3AC), // 黄/橙（清透奶油杏黄）
-    0xFFE74C3C: Color(0xFFFCCCD3), // 红（清透樱花粉）
-    0xFF9B59B6: Color(0xFFE3CBFA), // 紫（清透丁香淡紫）
-    0xFF34495E: Color(0xFFD5E2EE), // 深灰（清透雾霾浅蓝灰）
-    // 历史色兼容兜底
-    0xFF1ABC9C: Color(0xFFB2EFE3),
-    0xFFE67E22: Color(0xFFFDD6B5),
+    0xFF4A90D9: Color(0xFFE6F4FE), // 天蓝浅底
+    0xFF50C878: Color(0xFFE4F7EE), // 薄荷绿浅底
+    0xFFF5A623: Color(0xFFFFF2DC), // 琥珀杏黄浅底
+    0xFFE74C3C: Color(0xFFFDE8EC), // 玫瑰樱粉浅底
+    0xFF9B59B6: Color(0xFFF0E9FC), // 丁香浅紫底
+    0xFF34495E: Color(0xFFEBEEF3), // 板岩灰蓝浅底
+    0xFF1ABC9C: Color(0xFFE2F6F6), // 松石青浅底
+    0xFFE67E22: Color(0xFFFFECE4), // 珊瑚暖橙浅底
   };
 
   static const sidebarClassicIconBgs = <int, Color>{
-    0xFF4A90D9: Color(0xFF74D3EA),
-    0xFF50C878: Color(0xFF82DCA8),
-    0xFFF5A623: Color(0xFFF7CA72),
-    0xFFE74C3C: Color(0xFFF49DA9),
-    0xFF9B59B6: Color(0xFFC9A4F0),
-    0xFF34495E: Color(0xFFB2C6D8),
-    // 历史色兼容兜底
-    0xFF1ABC9C: Color(0xFF7EDBCD),
-    0xFFE67E22: Color(0xFFF3B37F),
+    0xFF4A90D9: Color(0xFFBFE3FC),
+    0xFF50C878: Color(0xFFB8EAD1),
+    0xFFF5A623: Color(0xFFFAD9A2),
+    0xFFE74C3C: Color(0xFFF8C4CE),
+    0xFF9B59B6: Color(0xFFD8C7F7),
+    0xFF34495E: Color(0xFFCFD7E3),
+    0xFF1ABC9C: Color(0xFFB5E8E8),
+    0xFFE67E22: Color(0xFFFBCCB8),
+  };
+
+  /// 亮色同色系深描边与线性图标色（实测与浅底对比充足，对勾圆章白字对比 ≥ 4.75:1）。
+  static const sidebarClassicLightAccents = <int, Color>{
+    0xFF4A90D9: Color(0xFF246FB8),
+    0xFF50C878: Color(0xFF1F7A4F),
+    0xFFF5A623: Color(0xFFA8620A),
+    0xFFE74C3C: Color(0xFFB33951),
+    0xFF9B59B6: Color(0xFF6C3FB5),
+    0xFF34495E: Color(0xFF475569),
+    0xFF1ABC9C: Color(0xFF177578),
+    0xFFE67E22: Color(0xFFB84B24),
+  };
+
+  /// 亮色同色系深色文字（实测对比度 ≥ 11.2:1）。
+  static const sidebarClassicLightTexts = <int, Color>{
+    0xFF4A90D9: Color(0xFF143352),
+    0xFF50C878: Color(0xFF133A28),
+    0xFFF5A623: Color(0xFF472B08),
+    0xFFE74C3C: Color(0xFF4A1822),
+    0xFF9B59B6: Color(0xFF2F1B52),
+    0xFF34495E: Color(0xFF1E293B),
+    0xFF1ABC9C: Color(0xFF10393B),
+    0xFFE67E22: Color(0xFF4A1F10),
+  };
+
+  /// 暗色协调底色（低饱和深色底，与亮字及亮描边对比均 ≥ 4.5:1）。
+  static const sidebarClassicDarkFills = <int, Color>{
+    0xFF4A90D9: Color(0xFF1C3B57),
+    0xFF50C878: Color(0xFF193D2D),
+    0xFFF5A623: Color(0xFF463218),
+    0xFFE74C3C: Color(0xFF47212B),
+    0xFF9B59B6: Color(0xFF32244D),
+    0xFF34495E: Color(0xFF27303D),
+    0xFF1ABC9C: Color(0xFF193C3E),
+    0xFFE67E22: Color(0xFF48261B),
+  };
+
+  /// 暗色同色系亮描边与线性图标色。
+  static const sidebarClassicDarkAccents = <int, Color>{
+    0xFF4A90D9: Color(0xFF6BB8FF),
+    0xFF50C878: Color(0xFF69DBA4),
+    0xFFF5A623: Color(0xFFF7BD63),
+    0xFFE74C3C: Color(0xFFF58DA0),
+    0xFF9B59B6: Color(0xFFBE9EF7),
+    0xFF34495E: Color(0xFF94A3B8),
+    0xFF1ABC9C: Color(0xFF66D6D9),
+    0xFFE67E22: Color(0xFFF59A78),
   };
 
   static Color sidebarClassicFillFor(Color c) {
     final exact = sidebarClassicFills[c.toARGB32()];
     if (exact != null) return exact;
-    return Color.lerp(Colors.white, c, 0.34)!;
+    return Color.lerp(Colors.white, c, 0.14)!;
   }
 
   static Color sidebarClassicIconBgFor(Color c) {
     final exact = sidebarClassicIconBgs[c.toARGB32()];
     if (exact != null) return exact;
-    return Color.lerp(Colors.white, c, 0.54)!;
+    return Color.lerp(Colors.white, c, 0.30)!;
+  }
+
+  static Color sidebarClassicLightAccentFor(Color c) {
+    final exact = sidebarClassicLightAccents[c.toARGB32()];
+    if (exact != null) return exact;
+    final hsl = HSLColor.fromColor(c);
+    return hsl.withLightness(hsl.lightness.clamp(0.28, 0.42)).toColor();
+  }
+
+  static Color sidebarClassicLightTextFor(Color c) {
+    final exact = sidebarClassicLightTexts[c.toARGB32()];
+    if (exact != null) return exact;
+    final hsl = HSLColor.fromColor(c);
+    return hsl
+        .withSaturation((hsl.saturation * 0.72).clamp(0.20, 0.68))
+        .withLightness(0.18)
+        .toColor();
+  }
+
+  static Color sidebarClassicDarkFillFor(Color c) {
+    final exact = sidebarClassicDarkFills[c.toARGB32()];
+    if (exact != null) return exact;
+    final hsl = HSLColor.fromColor(c);
+    return hsl
+        .withSaturation((hsl.saturation * 0.48).clamp(0.16, 0.46))
+        .withLightness(0.22)
+        .toColor();
+  }
+
+  static Color sidebarClassicDarkAccentFor(Color c) {
+    final exact = sidebarClassicDarkAccents[c.toARGB32()];
+    if (exact != null) return exact;
+    final hsl = HSLColor.fromColor(c);
+    return hsl
+        .withSaturation((hsl.saturation * 0.85).clamp(0.35, 0.88))
+        .withLightness(0.72)
+        .toColor();
   }
 
   /// 统一解析分类叠层卡片与激活胶囊的亮/暗双主题视觉配方。
@@ -243,100 +355,130 @@ class AppColors {
     switch (style) {
       case DeckColorStyle.sidebarClassic:
         final textColor = dark
-            ? (accent == null ? scheme.onSurface : onPrimary)
-            : const Color(0xFF1A1C1E);
+            ? const Color(0xFFF8FAFC)
+            : (accent == null
+                  ? sidebarAllLightText
+                  : sidebarClassicLightTextFor(accent));
         final fill = accent == null
             ? (dark
                   ? (isUnassigned
-                        ? scheme.surfaceContainerHigh
-                        : scheme.surfaceContainer)
+                        ? sidebarUnassignedDarkFill
+                        : sidebarAllDarkFill)
                   : (isUnassigned ? sidebarUnassignedFill : sidebarAllFill))
-            : (dark ? darkFillFor(accent) : sidebarClassicFillFor(accent));
+            : (dark
+                  ? sidebarClassicDarkFillFor(accent)
+                  : sidebarClassicFillFor(accent));
         final iconBg = accent == null
             ? (dark
-                  ? Colors.white.withValues(alpha: 0.14)
+                  ? Colors.white.withValues(alpha: 0.12)
                   : (isUnassigned ? sidebarUnassignedIconBg : sidebarAllIconBg))
             : (dark
-                  ? Colors.white.withValues(alpha: 0.18)
+                  ? Colors.white.withValues(alpha: 0.12)
                   : sidebarClassicIconBgFor(accent));
-        final border = selected
-            ? (dark ? Colors.white : sidebarSelectedBorder)
+        final iconColor = accent == null
+            ? (dark ? sidebarAllDarkAccent : sidebarSelectedBorder)
             : (dark
-                  ? scheme.outlineVariant.withValues(alpha: 0.30)
-                  : Colors.white.withValues(alpha: 0.45));
+                  ? sidebarClassicDarkAccentFor(accent)
+                  : sidebarClassicLightAccentFor(accent));
+        final border = selected
+            ? iconColor
+            : (dark
+                  ? Colors.white.withValues(alpha: 0.10)
+                  : Colors.white.withValues(alpha: 0.82));
         return (
           fill: fill,
           border: border,
-          borderWidth: selected ? 1.6 : 0.8,
+          borderWidth: selected ? 1.6 : 1.0,
           iconBg: iconBg,
           iconShape: BoxShape.circle,
-          iconColor: textColor,
+          iconColor: iconColor,
           textColor: textColor,
         );
       case DeckColorStyle.softPastel:
         final textColor = accent == null
             ? scheme.onSurface
-            : (dark ? onPrimary : const Color(0xFF1A1C1E));
+            : (dark
+                  ? const Color(0xFFF8FAFC)
+                  : sidebarClassicLightTextFor(accent));
         final fill = accent == null
             ? (dark
                   ? (isUnassigned
-                        ? scheme.surfaceContainerHigh
-                        : scheme.surfaceContainer)
+                        ? sidebarUnassignedDarkFill
+                        : sidebarAllDarkFill)
                   : (isUnassigned ? const Color(0xFFF0F2F6) : Colors.white))
             : (dark
-                  ? darkFillFor(accent)
-                  : Color.lerp(Colors.white, accent, 0.24)!);
+                  ? sidebarClassicDarkFillFor(accent)
+                  : Color.lerp(Colors.white, accent, 0.18)!);
         final iconBg = dark
-            ? Colors.white.withValues(alpha: 0.14)
-            : Colors.white.withValues(alpha: 0.78);
+            ? Colors.white.withValues(alpha: 0.12)
+            : Colors.white.withValues(alpha: 0.80);
+        final iconColor = accent == null
+            ? textColor
+            : (dark
+                  ? sidebarClassicDarkAccentFor(accent)
+                  : sidebarClassicLightAccentFor(accent));
         final border = selected
-            ? (dark ? Colors.white : const Color(0xFF1A1C1E))
+            ? (dark
+                  ? (accent == null
+                        ? Colors.white
+                        : sidebarClassicDarkAccentFor(accent))
+                  : (accent == null
+                        ? const Color(0xFF1A1C1E)
+                        : sidebarClassicLightAccentFor(accent)))
             : scheme.outlineVariant.withValues(alpha: dark ? 0.35 : 0.45);
         return (
           fill: fill,
           border: border,
-          borderWidth: selected ? 1.8 : 0.8,
+          borderWidth: selected ? 1.6 : 0.9,
           iconBg: iconBg,
           iconShape: BoxShape.rectangle,
-          iconColor: textColor,
+          iconColor: iconColor,
           textColor: textColor,
         );
       case DeckColorStyle.accentBorder:
         final textColor = accent == null
             ? scheme.onSurface
-            : (dark ? onPrimary : const Color(0xFF1A1C1E));
+            : (dark
+                  ? const Color(0xFFF8FAFC)
+                  : sidebarClassicLightTextFor(accent));
         final fill = accent == null
             ? (dark
                   ? (isUnassigned
-                        ? scheme.surfaceContainerHigh
-                        : scheme.surfaceContainer)
+                        ? sidebarUnassignedDarkFill
+                        : sidebarAllDarkFill)
                   : (isUnassigned ? const Color(0xFFF0F2F6) : Colors.white))
             : (dark
-                  ? darkFillFor(accent)
-                  : Color.lerp(Colors.white, accent, 0.22)!);
+                  ? sidebarClassicDarkFillFor(accent)
+                  : Color.lerp(Colors.white, accent, 0.16)!);
         final iconBg = dark
-            ? Colors.white.withValues(alpha: 0.14)
-            : (accent != null
-                  ? Colors.white.withValues(alpha: 0.85)
-                  : Colors.white.withValues(alpha: 0.78));
-        final iconColor = (!dark && accent != null)
-            ? selectedBorderFor(accent, dark: false)
-            : textColor;
+            ? Colors.white.withValues(alpha: 0.12)
+            : Colors.white.withValues(alpha: 0.86);
+        final iconColor = accent == null
+            ? textColor
+            : (dark
+                  ? sidebarClassicDarkAccentFor(accent)
+                  : sidebarClassicLightAccentFor(accent));
         final border = selected
             ? (dark
-                  ? Colors.white
-                  : (accent != null
-                        ? selectedBorderFor(accent, dark: false)
-                        : const Color(0xFF1A1C1E)))
-            : (accent != null && !dark
-                  ? Color.lerp(Colors.white, accent, 0.48)!
+                  ? (accent == null
+                        ? Colors.white
+                        : sidebarClassicDarkAccentFor(accent))
+                  : (accent == null
+                        ? const Color(0xFF1A1C1E)
+                        : sidebarClassicLightAccentFor(accent)))
+            : (accent != null
+                  ? (dark
+                        ? sidebarClassicDarkAccentFor(
+                            accent,
+                          ).withValues(alpha: 0.42)
+                        : Color.lerp(Colors.white, accent, 0.46)!)
                   : scheme.outlineVariant.withValues(
                       alpha: dark ? 0.35 : 0.45,
                     ));
         return (
           fill: fill,
           border: border,
-          borderWidth: selected ? 1.8 : 0.9,
+          borderWidth: selected ? 1.6 : 1.0,
           iconBg: iconBg,
           iconShape: BoxShape.rectangle,
           iconColor: iconColor,

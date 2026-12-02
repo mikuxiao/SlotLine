@@ -18,7 +18,7 @@ class ItemMetaBadges extends StatelessWidget {
   final bool showSchedule;
 
   bool get _hasAny =>
-      meta.priority != ItemPriority.none ||
+      meta.priority.isImportant ||
       meta.repeatRule != RepeatRule.none ||
       meta.reminder != ReminderOption.none ||
       (showSchedule && (meta.plannedStart != null || meta.dueDate != null)) ||
@@ -33,12 +33,15 @@ class ItemMetaBadges extends StatelessWidget {
     if (!_hasAny) return const SizedBox.shrink();
 
     final badges = <Widget>[];
-    if (meta.priority != ItemPriority.none && meta.priority.accentColor != null) {
+    if (meta.priority.isImportant && meta.priority.accentColor != null) {
       badges.add(
-        _BadgeItem(
-          icon: Icons.flag_rounded,
-          text: meta.priority.label,
-          color: meta.priority.accentColor!,
+        Tooltip(
+          message: meta.priority.label,
+          child: Icon(
+            meta.priority.flagIcon,
+            size: 13,
+            color: meta.priority.accentColor!,
+          ),
         ),
       );
     }

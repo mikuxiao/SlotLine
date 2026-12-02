@@ -116,12 +116,21 @@ class AppSegmentedControl<T> extends StatelessWidget {
         emptySelectionAllowed: emptySelectionAllowed,
         style: ButtonStyle(
           minimumSize: WidgetStatePropertyAll(Size(target, target)),
+          padding: const WidgetStatePropertyAll(
+            EdgeInsets.symmetric(horizontal: 8),
+          ),
           tapTargetSize: MaterialTapTargetSize.padded,
           visualDensity: VisualDensity.standard,
         ),
         segments: options
             .map(
-              (o) => ButtonSegment<T>(value: o.value, label: Text(o.label)),
+              (o) => ButtonSegment<T>(
+                value: o.value,
+                label: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(o.label, maxLines: 1, softWrap: false),
+                ),
+              ),
             )
             .toList(growable: false),
         selected: active,

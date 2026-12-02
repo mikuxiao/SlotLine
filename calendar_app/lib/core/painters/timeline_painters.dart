@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../constants/app_constants.dart';
@@ -139,6 +141,7 @@ class TimelineLabelsPainter extends CustomPainter {
     required this.showNowCapsule,
     required this.capsuleColor,
     required this.capsuleTextColor,
+    this.textScaler = TextScaler.noScaling,
     this.startHour = 0,
     this.endHour = 24,
   });
@@ -149,6 +152,7 @@ class TimelineLabelsPainter extends CustomPainter {
   final bool showNowCapsule;
   final Color capsuleColor;
   final Color capsuleTextColor;
+  final TextScaler textScaler;
   final int startHour;
   final int endHour;
 
@@ -192,8 +196,9 @@ class TimelineLabelsPainter extends CustomPainter {
         style: AppTextStyles.axisCapsule.copyWith(color: capsuleTextColor),
       ),
       textDirection: TextDirection.ltr,
+      textScaler: textScaler,
     )..layout();
-    const height = 16.0;
+    final height = math.max(AppConstants.nowCapsuleHeight, painter.height + 4.0);
     // 画布外层已有 4dp 横向 padding，left 9dp 要减回去
     final rect = Rect.fromLTWH(
       AppConstants.nowCapsuleLeft - 4,
@@ -202,7 +207,7 @@ class TimelineLabelsPainter extends CustomPainter {
       height,
     );
     canvas.drawRRect(
-      RRect.fromRectAndRadius(rect, const Radius.circular(8)),
+      RRect.fromRectAndRadius(rect, Radius.circular(height / 2)),
       Paint()..color = capsuleColor,
     );
     painter.paint(
@@ -222,6 +227,7 @@ class TimelineLabelsPainter extends CustomPainter {
       text: TextSpan(text: text, style: style),
       textDirection: TextDirection.ltr,
       textAlign: TextAlign.right,
+      textScaler: textScaler,
     )..layout(minWidth: width, maxWidth: width);
     painter.paint(canvas, Offset(0, centerY - painter.height / 2));
   }
@@ -237,6 +243,7 @@ class TimelineLabelsPainter extends CustomPainter {
       oldDelegate.heightPerMinute != heightPerMinute ||
       oldDelegate.now != now ||
       oldDelegate.showNowCapsule != showNowCapsule ||
+      oldDelegate.textScaler != textScaler ||
       oldDelegate.startHour != startHour ||
       oldDelegate.endHour != endHour;
 }

@@ -1,11 +1,9 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_slidable/flutter_slidable.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/constants/colors.dart';
@@ -21,42 +19,79 @@ import '../../../providers/item_meta_provider.dart';
 import '../../../providers/providers.dart';
 import '../../../providers/settings_provider.dart';
 import '../pages/item_editor_page.dart';
-import 'inline_input_card.dart';
+import 'event_block.dart';
 import 'item_meta_badges.dart';
+import 'more_menu_panel.dart';
+import 'node_category_deck.dart' show periodSlotIconAt;
 
-/// 视图二：「时段」轴视图
-/// - 新建任务默认无时间、无时长（仅显式设置时才在卡片两侧展示），创建后为统一高度的日程块；
-/// - 使用 `flutter_slidable` 仅对右侧卡片启用右滑完成/恢复，左侧时刻保持固定不动；
-/// - 软键盘上方编辑条提供可选时刻、`±1 / ±5 / ±20` 分钟时长步进器与备注输入。
+/// 视图二：「清单」统一节点流（形态 A）：
+/// - 时间段（带时间范围）与触发器（无时间段）共处同一根 `52dp` 引导细线自由混排；
+/// - 同一节点内，凡带显式时刻的日程严格按时间升序排在前，无时刻日程排在后；
+/// - 每个未折叠节点底部常驻与卡片等宽的虚线新建热区，零跳变原位录入；
+/// - 显式时刻标签支持点击一键跳转定位到刻度轴对应位置。
 class PeriodTimelineView extends ConsumerStatefulWidget {
   const PeriodTimelineView({
     super.key,
     required this.day,
     required this.events,
     required this.now,
+    this.onJumpToTimeline,
   });
 
   final DateTime day;
   final List<Event> events;
   final DateTime now;
+  final ValueChanged<Event>? onJumpToTimeline;
 
   @override
   ConsumerState<PeriodTimelineView> createState() => _PeriodTimelineViewState();
 }
 
-class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
+class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView>
+    with WidgetsBindingObserver {
   static const int _emptyRowCount = 1;
-  static const double _cardRadius = AppConstants.cardRadius;
+  static const double _cardRadius = AppConstants.blockRadius;
+  static const Object _quickAddTapGroupId = Object();
 
   final _textController = TextEditingController();
-  final _focusNode = FocusNode();
+  final Map<String, FocusNode> _focusNodes = <String, FocusNode>{};
   final _activeQuickAddKey = GlobalKey();
 
-  String? _editingSlotId;
+  String? _editingNodeKey;
   int _editingEmptyIndex = 0;
   String? _editingEventId;
+  DateTime? _lastFocusRequestAt;
+  DateTime? _lastDismissedByTapOutsideAt;
+  double _lastViewInsetBottom = 0.0;
 
-  bool get _isEditing => _editingSlotId != null || _editingEventId != null;
+  bool get _isEditing => _editingNodeKey != null || _editingEventId != null;
+
+  FocusNode _focusNodeFor(String key) =>
+      _focusNodes.putIfAbsent(key, () => FocusNode(debugLabel: 'period:$key'));
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    if (!mounted) return;
+    final bottom = View.maybeOf(context)?.viewInsets.bottom ?? 0.0;
+    final wasOpen = _lastViewInsetBottom > 0.0;
+    _lastViewInsetBottom = bottom;
+    if (wasOpen && bottom == 0.0 && _isEditing) {
+      final lastReq = _lastFocusRequestAt;
+      final elapsed = lastReq == null
+          ? const Duration(seconds: 10)
+          : DateTime.now().difference(lastReq);
+      if (elapsed > const Duration(milliseconds: 450)) {
+        unawaited(_commitEditor(continueNext: false));
+      }
+    }
+  }
 
   @override
   void didUpdateWidget(covariant PeriodTimelineView oldWidget) {
@@ -68,9 +103,13 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _syncEditingFlag(false);
     _textController.dispose();
-    _focusNode.dispose();
+    for (final node in _focusNodes.values) {
+      node.dispose();
+    }
+    _focusNodes.clear();
     super.dispose();
   }
 
@@ -83,23 +122,52 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
     });
   }
 
+  void _unfocusAll() {
+    for (final node in _focusNodes.values) {
+      if (node.hasFocus) {
+        node.unfocus();
+      }
+    }
+    FocusManager.instance.primaryFocus?.unfocus();
+  }
+
   void _clearEditingState() {
-    _editingSlotId = null;
+    _editingNodeKey = null;
     _editingEmptyIndex = 0;
     _editingEventId = null;
     _textController.clear();
+    _unfocusAll();
     _syncEditingFlag(false);
   }
 
-  void _startEditNew(PeriodSlot slot, int emptyIndex) {
+  void _handleTapOutside(PointerDownEvent _) {
+    if (_isEditing) {
+      _lastDismissedByTapOutsideAt = DateTime.now();
+      unawaited(_commitEditor(continueNext: false));
+    }
+  }
+
+  void _startEditNew(UnifiedFlowNode node, int emptyIndex) {
+    final prevEventId = _editingEventId;
+    final prevNodeKey = _editingNodeKey;
+    final prevDraft = _textController.text.trim();
+
+    if (prevDraft.isNotEmpty) {
+      if (prevEventId != null) {
+        unawaited(_saveDraftForEvent(prevEventId, prevDraft));
+      } else if (prevNodeKey != null && prevNodeKey != node.nodeKey) {
+        unawaited(_saveDraftForNode(prevNodeKey, prevDraft));
+      }
+    }
+
     setState(() {
       _editingEventId = null;
-      _editingSlotId = slot.id;
+      _editingNodeKey = node.nodeKey;
       _editingEmptyIndex = emptyIndex;
       _textController.clear();
     });
     _syncEditingFlag(true);
-    _requestFocus(ensureVisible: true);
+    _requestFocus(node.nodeKey, ensureVisible: true);
   }
 
   Future<void> _openEventEditor(Event event) async {
@@ -110,10 +178,19 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
     await showEventEditorPage(context, event);
   }
 
-  void _requestFocus({bool ensureVisible = false}) {
+  void _requestFocus(String focusKey, {bool ensureVisible = false}) {
+    _lastFocusRequestAt = DateTime.now();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      _focusNode.requestFocus();
+      final isQuickAddMatch =
+          _editingEventId == null && _editingNodeKey == focusKey;
+      final isInlineEditMatch =
+          _editingEventId != null && 'edit:$_editingEventId' == focusKey;
+      if (!isQuickAddMatch && !isInlineEditMatch) return;
+
+      final fn = _focusNodeFor(focusKey);
+      fn.requestFocus();
+      unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.show'));
       if (ensureVisible) {
         final scrollDuration = AppMotion.resolve(context, AppMotion.medium);
         Future<void>.delayed(const Duration(milliseconds: 120), () {
@@ -133,80 +210,149 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
     });
   }
 
-  Future<void> _commitEditor({required bool continueNext}) async {
-    final slotId = _editingSlotId;
-    if (slotId == null) return;
+  Future<void> _saveDraftForEvent(String eventId, String rawText) async {
+    if (rawText.isEmpty) return;
+    final target = widget.events.where((e) => e.id == eventId).firstOrNull;
+    if (target == null || rawText == target.title) return;
+    final repo = ref.read(eventRepositoryProvider);
+    final updated = target.copyWith(
+      title: rawText,
+      updatedAt: DateTime.now(),
+    );
+    await repo.updateEvent(updated);
+  }
 
-    final rawText = _textController.text.trim();
-    final existingId = _editingEventId;
+  Future<void> _saveDraftForNode(String nodeKey, String rawText) async {
+    if (rawText.isEmpty) return;
     final repo = ref.read(eventRepositoryProvider);
     final settings = ref.read(settingsProvider);
+    final axisNotifier = ref.read(eventAxisProvider.notifier);
     final axisState = ref.read(eventAxisProvider);
+    final allNodes = axisNotifier.resolveUnifiedFlowNodes(widget.day);
+    final targetNode = allNodes.where((n) => n.nodeKey == nodeKey).firstOrNull;
+    if (targetNode == null) return;
+
     final slots = axisState.activePeriodSlots;
-    final slot =
-        slots.where((s) => s.id == slotId).firstOrNull ??
-        EventAxisState.defaultPeriodSlots.first;
+    final grouped = EventAxisNotifier.groupEventsByUnifiedNodes(
+      widget.events,
+      allNodes,
+      axisState,
+    );
+    final existingCount =
+        (grouped[targetNode.nodeKey] ?? const <Event>[]).length;
+
+    final ({DateTime start, DateTime end}) range;
+    if (targetNode.isPeriod) {
+      range = EventAxisNotifier.buildSlotEventRange(
+        widget.day,
+        targetNode.periodSlot!,
+        settings.defaultDurationMinutes,
+        existingCountInSlot: existingCount,
+      );
+    } else {
+      final trig = targetNode.triggerNode!;
+      final linkedSlot =
+          (trig.periodSlotId != null && trig.periodSlotId!.isNotEmpty)
+          ? slots.where((s) => s.id == trig.periodSlotId).firstOrNull
+          : null;
+      if (linkedSlot != null) {
+        range = EventAxisNotifier.buildSlotEventRange(
+          widget.day,
+          linkedSlot,
+          settings.defaultDurationMinutes,
+          existingCountInSlot: existingCount,
+        );
+      } else {
+        final trigNodes = allNodes
+            .where((n) => n.isTrigger)
+            .toList(growable: false);
+        final rawIdx = trigNodes.indexWhere((n) => n.id == trig.id);
+        final trigIdx = rawIdx < 0 ? 0 : rawIdx;
+        range = EventAxisNotifier.buildChainEventRange(
+          widget.day,
+          trigIdx,
+          math.max(1, trigNodes.length),
+          existingCount,
+          settings.defaultDurationMinutes,
+        );
+      }
+    }
+
+    final created = Event.create(
+      title: rawText,
+      startTime: range.start,
+      endTime: range.end,
+      color: targetNode.isTrigger
+          ? targetNode.colorArgb
+          : settings.defaultEventColor,
+    );
+    await repo.createEvent(created);
+    if (targetNode.isTrigger) {
+      axisNotifier.bindEventToNode(
+        widget.day,
+        targetNode.triggerNode!.id,
+        created.id,
+      );
+    }
+  }
+
+  Future<void> _commitEditor({required bool continueNext}) async {
+    final nodeKey = _editingNodeKey;
+    final existingId = _editingEventId;
+    if (nodeKey == null && existingId == null) return;
+
+    final rawText = _textController.text.trim();
 
     if (existingId != null) {
-      final target = widget.events
-          .where((e) => e.id == existingId)
-          .firstOrNull;
-      if (target != null) {
-        if (rawText.isEmpty) {
+      if (rawText.isEmpty) {
+        final target = widget.events
+            .where((e) => e.id == existingId)
+            .firstOrNull;
+        if (mounted) {
+          if (continueNext && nodeKey != null) {
+            setState(() {
+              _editingEventId = null;
+              _editingEmptyIndex = 0;
+              _textController.clear();
+            });
+            _requestFocus(nodeKey);
+          } else {
+            setState(_clearEditingState);
+          }
+        }
+        if (target != null) {
           await _deleteEvent(target);
-        } else if (rawText != target.title) {
-          final updated = target.copyWith(
-            title: rawText,
-            updatedAt: DateTime.now(),
-          );
-          await repo.updateEvent(updated);
+        }
+        return;
+      }
+
+      if (mounted) {
+        if (continueNext && nodeKey != null) {
+          setState(() {
+            _editingEventId = null;
+            _editingEmptyIndex = 0;
+            _textController.clear();
+          });
+          _requestFocus(nodeKey);
+        } else {
+          setState(_clearEditingState);
         }
       }
-      if (!mounted) return;
-      if (continueNext) {
-        setState(() {
-          _editingEventId = null;
-          _editingEmptyIndex = 0;
-          _textController.clear();
-        });
-        _requestFocus();
-      } else {
-        setState(_clearEditingState);
-      }
+      await _saveDraftForEvent(existingId, rawText);
       return;
     }
 
-    if (rawText.isNotEmpty) {
-      final slotCount = widget.events
-          .where(
-            (e) =>
-                EventAxisNotifier.matchPeriodSlot(e.startTime, slots).id ==
-                slot.id,
-          )
-          .length;
-      final range = EventAxisNotifier.buildSlotEventRange(
-        widget.day,
-        slot,
-        settings.defaultDurationMinutes,
-        existingCountInSlot: slotCount,
-      );
-      final created = Event.create(
-        title: rawText,
-        startTime: range.start,
-        endTime: range.end,
-        color: settings.defaultEventColor,
-      );
-      await repo.createEvent(created);
-    }
-
-    if (!mounted) return;
     if (continueNext && rawText.isNotEmpty) {
       setState(() {
         _textController.clear();
       });
-      _requestFocus();
+      _requestFocus(nodeKey!);
     } else {
       setState(_clearEditingState);
+    }
+
+    if (rawText.isNotEmpty && nodeKey != null) {
+      await _saveDraftForNode(nodeKey, rawText);
     }
   }
 
@@ -220,7 +366,7 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
     axis.unbindEvent(widget.day, event.id);
     undo.push(UndoAction(before: event));
     bus.emit(ShowSnackEvent(message: '已删除「${event.title}」', canUndo: true));
-    if (mounted) {
+    if (mounted && _editingEventId == event.id) {
       setState(_clearEditingState);
     }
   }
@@ -228,38 +374,55 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
   @override
   Widget build(BuildContext context) {
     final axisState = ref.watch(eventAxisProvider);
-    final activeSlotId = ref.watch(activePeriodSlotIdProvider);
+    final axisNotifier = ref.read(eventAxisProvider.notifier);
+    final activeNodeKey = ref.watch(activeUnifiedNodeKeyProvider);
     final tokens = context.timelineTokens;
     final scheme = Theme.of(context).colorScheme;
     final dark = context.isDark;
     final minTarget = UiScale.minTouchTargetOf(context);
     final isToday = TimeUtils.isSameDay(widget.day, widget.now);
     final allSlots = axisState.activePeriodSlots;
-    final currentSlot = EventAxisNotifier.matchPeriodSlot(widget.now, allSlots);
+    final currentSlot = EventAxisNotifier.matchPeriodSlotOrNull(
+      widget.now,
+      allSlots,
+    );
 
-    final focusedSlot = activeSlotId == null
+    final allNodes = axisNotifier.resolveUnifiedFlowNodes(widget.day);
+    final focusedNode = activeNodeKey == null
         ? null
-        : allSlots.where((s) => s.id == activeSlotId).firstOrNull;
-    final visibleSlots =
-        focusedSlot != null ? <PeriodSlot>[focusedSlot] : allSlots;
-    final isSingleCategory = visibleSlots.length == 1;
-    final singleSlot = isSingleCategory ? visibleSlots.first : null;
+        : allNodes.where((n) => n.nodeKey == activeNodeKey).firstOrNull;
+    final visibleNodes =
+        focusedNode != null ? <UnifiedFlowNode>[focusedNode] : allNodes;
+    final isSingleCategory = visibleNodes.length == 1;
+    final singleNode = isSingleCategory ? visibleNodes.first : null;
 
-    final grouped = <String, List<Event>>{
-      for (final slot in allSlots) slot.id: <Event>[],
+    final grouped = EventAxisNotifier.groupEventsByUnifiedNodes(
+      widget.events,
+      allNodes,
+      axisState,
+    );
+
+    // 当全部时段已归档（allSlots 为空）且非单节点聚焦时，收集尚未归入活跃触发器的日程，避免已有日程在清单中隐身。
+    final assignedIds = <String>{
+      for (final list in grouped.values)
+        for (final ev in list) ev.id,
     };
-    for (final event in widget.events) {
-      final matched = EventAxisNotifier.matchPeriodSlot(
-        event.startTime,
-        allSlots,
-      );
-      grouped[matched.id]?.add(event);
-    }
+    final unassignedEvents = (allSlots.isEmpty && focusedNode == null)
+        ? EventAxisNotifier.sortNodeEvents(
+            widget.events
+                .where((e) => !assignedIds.contains(e.id))
+                .toList(growable: false),
+            axisState,
+          )
+        : const <Event>[];
+    final archivedCount =
+        axisState.archivedPeriodSlots.length +
+        axisNotifier.resolveDay(widget.day).archivedNodes.length;
 
-    // 全局首个未完成事件，用于突出「下一步」推进指示
+    // 全局首个未完成事件，用于突出「下一步」推进指示（按节点顺序及时间升序计算）
     String? firstActiveEventId;
-    for (final slot in visibleSlots) {
-      for (final ev in grouped[slot.id] ?? const <Event>[]) {
+    for (final node in visibleNodes) {
+      for (final ev in grouped[node.nodeKey] ?? const <Event>[]) {
         if (!axisState.doneEventIds.contains(ev.id)) {
           firstActiveEventId = ev.id;
           break;
@@ -267,13 +430,19 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
       }
       if (firstActiveEventId != null) break;
     }
+    if (firstActiveEventId == null) {
+      for (final ev in unassignedEvents) {
+        if (!axisState.doneEventIds.contains(ev.id)) {
+          firstActiveEventId = ev.id;
+          break;
+        }
+      }
+    }
 
     final guideLineColor = dark
         ? scheme.outlineVariant.withValues(alpha: 0.55)
         : AppColors.timelineGuideLine;
-    final scaffoldBg = dark
-        ? Theme.of(context).scaffoldBackgroundColor
-        : AppColors.listCanvas;
+    final scaffoldBg = Theme.of(context).scaffoldBackgroundColor;
 
     return ColoredBox(
       color: scaffoldBg,
@@ -282,10 +451,34 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
         onTap: () {
           if (_isEditing) unawaited(_commitEditor(continueNext: false));
         },
-        child: SlidableAutoCloseBehavior(
-          child: CustomScrollView(
-            key: const Key('periodTimelineList'),
-            slivers: <Widget>[
+        child: CustomScrollView(
+          key: const Key('periodTimelineList'),
+          slivers: <Widget>[
+            if (visibleNodes.isEmpty && unassignedEvents.isEmpty)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: Center(
+                  child: _buildEmptyNodesGuide(
+                    context: context,
+                    archivedCount: archivedCount,
+                    minTarget: minTarget,
+                    scheme: scheme,
+                  ),
+                ),
+              )
+            else ...<Widget>[
+              if (visibleNodes.isEmpty)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: AppConstants.sm),
+                    child: _buildEmptyNodesGuide(
+                      context: context,
+                      archivedCount: archivedCount,
+                      minTarget: minTarget,
+                      scheme: scheme,
+                    ),
+                  ),
+                ),
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(
                   0,
@@ -295,17 +488,41 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
                 ),
                 sliver: SliverList.list(
                   children: <Widget>[
-                    for (int i = 0; i < visibleSlots.length; i++)
-                      _buildPeriodSection(
+                    for (int i = 0; i < visibleNodes.length; i++)
+                      _buildNodeSection(
                         context: context,
-                        slot: visibleSlots[i],
+                        node: visibleNodes[i],
                         isFirst: i == 0,
-                        isLast: i == visibleSlots.length - 1,
-                        borderlessQuickAdd: isSingleCategory,
-                        items: grouped[visibleSlots[i].id] ?? const <Event>[],
+                        isLast:
+                            i == visibleNodes.length - 1 &&
+                            unassignedEvents.isEmpty,
+                        items:
+                            grouped[visibleNodes[i].nodeKey] ??
+                            const <Event>[],
                         firstActiveEventId: firstActiveEventId,
                         isCurrentPeriod:
-                            isToday && currentSlot.id == visibleSlots[i].id,
+                            isToday &&
+                            visibleNodes[i].isPeriod &&
+                            currentSlot != null &&
+                            currentSlot.id == visibleNodes[i].periodSlot!.id,
+                        collapsed: visibleNodes[i].isPeriod
+                            ? axisState.collapsedPeriodSlotIds.contains(
+                                visibleNodes[i].periodSlot!.id,
+                              )
+                            : visibleNodes[i].triggerNode!.collapsed,
+                        axisState: axisState,
+                        minTarget: minTarget,
+                        tokens: tokens,
+                        scheme: scheme,
+                        guideLineColor: guideLineColor,
+                        scaffoldBg: scaffoldBg,
+                      ),
+                    if (unassignedEvents.isNotEmpty)
+                      _buildUnassignedSection(
+                        context: context,
+                        items: unassignedEvents,
+                        isFirst: visibleNodes.isEmpty,
+                        firstActiveEventId: firstActiveEventId,
                         axisState: axisState,
                         minTarget: minTarget,
                         tokens: tokens,
@@ -316,42 +533,115 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
                   ],
                 ),
               ),
-              if (singleSlot != null)
-                SliverFillRemaining(
-                  hasScrollBody: false,
-                  fillOverscroll: true,
-                  child: GestureDetector(
-                    key: const Key('periodSingleBlankHotzone'),
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () {
-                      if (_isEditing) {
-                        unawaited(_commitEditor(continueNext: false));
-                      } else {
-                        _startEditNew(singleSlot, 0);
-                      }
-                    },
-                    child: const SizedBox(
-                      width: double.infinity,
-                      height: AppConstants.xl * 3,
-                    ),
+            ],
+            if (singleNode != null)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                fillOverscroll: true,
+                child: GestureDetector(
+                  key: const Key('periodSingleBlankHotzone'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    final dismissedAt = _lastDismissedByTapOutsideAt;
+                    if (dismissedAt != null &&
+                        DateTime.now().difference(dismissedAt) <
+                            const Duration(milliseconds: 300)) {
+                      return;
+                    }
+                    if (_isEditing) {
+                      unawaited(_commitEditor(continueNext: false));
+                    } else {
+                      _startEditNew(singleNode, 0);
+                    }
+                  },
+                  child: const SizedBox(
+                    width: double.infinity,
+                    height: AppConstants.xl * 3,
                   ),
                 ),
-            ],
-          ),
+              ),
+          ],
         ),
       ),
     );
   }
 
-  Widget _buildPeriodSection({
+  Widget _buildEmptyNodesGuide({
     required BuildContext context,
-    required PeriodSlot slot,
-    required bool isFirst,
-    required bool isLast,
-    required bool borderlessQuickAdd,
+    required int archivedCount,
+    required double minTarget,
+    required ColorScheme scheme,
+  }) {
+    final theme = Theme.of(context);
+    return Padding(
+      key: const Key('periodEmptyNodesGuide'),
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppConstants.xl,
+        vertical: AppConstants.lg,
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 320),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Container(
+              width: 56,
+              height: 56,
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHigh,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                Icons.layers_outlined,
+                size: 28,
+                color: scheme.primary,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              '暂无活跃时间段与节点',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w600,
+                color: scheme.onSurface,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              archivedCount > 0
+                  ? '当前所有节点已归档（共 $archivedCount 个）。你可以一键恢复，或从屏幕左侧右滑新建时间段与触发器。'
+                  : '从屏幕左侧向右滑动，或点击左上角节点入口，即可创建新的时间段或触发器节点。',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                height: 1.45,
+              ),
+            ),
+            if (archivedCount > 0) ...<Widget>[
+              const SizedBox(height: 16),
+              FilledButton.tonalIcon(
+                key: const Key('periodOpenArchivedBtn'),
+                style: FilledButton.styleFrom(
+                  minimumSize: Size(minTarget, minTarget),
+                ),
+                onPressed: () => unawaited(
+                  showArchivedNodesSheet(context, selectedDate: widget.day),
+                ),
+                icon: const Icon(Icons.unarchive_outlined, size: 18),
+                label: Text('查看已归档节点（$archivedCount）'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildUnassignedSection({
+    required BuildContext context,
     required List<Event> items,
+    required bool isFirst,
     required String? firstActiveEventId,
-    required bool isCurrentPeriod,
     required EventAxisState axisState,
     required double minTarget,
     required TimelineTokens tokens,
@@ -361,20 +651,18 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
   }) {
     final cardHeight = math.max(AppConstants.cardMinHeight, minTarget);
     final dark = context.isDark;
-    final doneInSlot = items
-        .where((e) => axisState.doneEventIds.contains(e.id))
-        .length;
-    final allSlotDone = items.isNotEmpty && doneInSlot == items.length;
-    final dotColor = allSlotDone ? const Color(0xFF10B981) : Color(slot.colorArgb);
     const axisCenterX = AppConstants.timeAxisWidth / 2;
     final headerTopPad = isFirst ? 8.0 : 20.0;
     const headerHeight = 28.0;
     final dotCenterY = headerTopPad + headerHeight / 2;
+    final doneCount = items
+        .where((e) => axisState.doneEventIds.contains(e.id))
+        .length;
 
     return Column(
+      key: const Key('periodUnassignedSection'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        // 时间刻度节点 + 贯穿右侧 1dp 细线 + 右侧完成进度统计
         Stack(
           children: <Widget>[
             Positioned(
@@ -395,115 +683,71 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
                       width: AppConstants.timeAxisWidth,
                       child: Center(
                         child: Container(
-                          key: isCurrentPeriod
-                              ? Key('periodNowDot-${slot.id}')
-                              : null,
                           width: 9,
                           height: 9,
                           decoration: BoxDecoration(
-                            color: dotColor,
+                            color: scheme.outline,
                             shape: BoxShape.circle,
                             border: Border.all(color: scaffoldBg, width: 1.5),
-                            boxShadow: isCurrentPeriod
-                                ? <BoxShadow>[
-                                    BoxShadow(
-                                      color: dotColor.withValues(
-                                        alpha: dark ? 0.35 : 0.24,
-                                      ),
-                                      spreadRadius: 3,
-                                    ),
-                                  ]
-                                : null,
                           ),
                         ),
                       ),
                     ),
                     Expanded(
                       child: LayoutBuilder(
-                        builder: (BuildContext context, BoxConstraints constraints) {
-                          final bool hasCounter = items.isNotEmpty;
+                        builder: (context, constraints) {
                           final double textScale = MediaQuery.textScalerOf(
                             context,
                           ).scale(1.0).clamp(1.0, 2.0);
-                          final double reservedRight = hasCounter
-                              ? (36.0 + 34.0 * textScale)
-                              : AppConstants.lg;
+                          final double reservedRight =
+                              36.0 + 34.0 * textScale + 28.0;
                           final double maxTitleWidth = math.max(
                             0.0,
                             constraints.maxWidth - reservedRight,
                           );
                           return Row(
-                            crossAxisAlignment: CrossAxisAlignment.center,
                             children: <Widget>[
                               ConstrainedBox(
                                 constraints: BoxConstraints(
                                   maxWidth: maxTitleWidth,
                                 ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  crossAxisAlignment: CrossAxisAlignment.center,
-                                  children: <Widget>[
-                                    Flexible(
-                                      child: Text(
-                                        slot.label,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: AppTextStyles.folderTitle
-                                            .copyWith(
-                                              fontWeight: FontWeight.w600,
-                                              color: dark
-                                                  ? scheme.onSurface
-                                                  : AppColors.textPrimary,
-                                            ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Flexible(
-                                      flex: 2,
-                                      child: Text(
-                                        slot.rangeLabel,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: AppTextStyles.metaText.copyWith(
-                                          color: dark
-                                              ? tokens.axisLabel
-                                              : AppColors.textSecondary,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
+                                child: Text(
+                                  '未归入节点的日程',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppTextStyles.folderTitle.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                    color: dark
+                                        ? scheme.onSurface
+                                        : AppColors.textPrimary,
+                                  ),
                                 ),
                               ),
-                              if (hasCounter) ...<Widget>[
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: Container(
-                                    height: 1,
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Container(
+                                  height: 1,
+                                  color: dark
+                                      ? guideLineColor
+                                      : AppColors.divider.withValues(
+                                          alpha: 0.75,
+                                        ),
+                                ),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.only(
+                                  left: 10,
+                                  right: AppConstants.lg,
+                                ),
+                                child: Text(
+                                  '$doneCount/${items.length}',
+                                  style: AppTextStyles.metaText.copyWith(
                                     color: dark
-                                        ? guideLineColor
-                                        : AppColors.divider.withValues(
-                                            alpha: 0.75,
-                                          ),
+                                        ? tokens.axisLabel
+                                        : AppColors.textSecondary,
                                   ),
                                 ),
-                                Padding(
-                                  padding: const EdgeInsets.only(
-                                    left: 10,
-                                    right: AppConstants.lg,
-                                  ),
-                                  child: Text(
-                                    '$doneInSlot/${items.length}',
-                                    maxLines: 1,
-                                    style: AppTextStyles.metaText.copyWith(
-                                      color: allSlotDone
-                                          ? const Color(0xFF10B981)
-                                          : (dark
-                                                ? tokens.axisLabel
-                                                : AppColors.textSecondary),
-                                    ),
-                                  ),
-                                ),
-                              ],
+                              ),
                             ],
                           );
                         },
@@ -515,53 +759,316 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
             ),
           ],
         ),
-        for (final event in items)
-          _editingEventId == event.id
-              ? _buildEditingRow(
-                  key: ValueKey<String>('periodEdit-${event.id}'),
-                  timeLabel: axisState.explicitTimedEventIds.contains(event.id)
-                      ? TimeUtils.hhmm(event.startTime)
-                      : '',
-                  rowHeight: cardHeight,
-                  minTarget: minTarget,
-                  tokens: tokens,
-                  scheme: scheme,
-                  guideLineColor: guideLineColor,
-                  scaffoldBg: scaffoldBg,
-                  onDelete: () => unawaited(_deleteEvent(event)),
-                )
-              : _buildUnifiedBlockRow(
-                  event: event,
-                  done: axisState.doneEventIds.contains(event.id),
-                  isNextActive: event.id == firstActiveEventId,
-                  hasExplicitTime: axisState.explicitTimedEventIds.contains(
-                    event.id,
-                  ),
-                  explicitDurationMinutes:
-                      axisState.explicitDurationMinutes[event.id],
-                  blockHeight: cardHeight,
-                  minTarget: minTarget,
-                  tokens: tokens,
-                  scheme: scheme,
-                  guideLineColor: guideLineColor,
-                  scaffoldBg: scaffoldBg,
-                ),
-        for (int k = 0; k < _emptyRowCount; k++)
-          _buildQuickAddRow(
-            slot: slot,
-            emptyIndex: k,
-            isActive:
-                _editingEventId == null &&
-                _editingSlotId == slot.id &&
-                _editingEmptyIndex == k,
-            borderlessIdle: borderlessQuickAdd,
-            rowHeight: cardHeight,
+        for (int idx = 0; idx < items.length; idx++)
+          _buildUnifiedBlockRow(
+            event: items[idx],
+            done: axisState.doneEventIds.contains(items[idx].id),
+            isNextActive: items[idx].id == firstActiveEventId,
+            hasExplicitTime: axisState.explicitTimedEventIds.contains(
+              items[idx].id,
+            ),
+            explicitDurationMinutes:
+                axisState.explicitDurationMinutes[items[idx].id],
+            triggerTitle: null,
+            blockHeight: cardHeight,
+            minTarget: minTarget,
             tokens: tokens,
             scheme: scheme,
             guideLineColor: guideLineColor,
             scaffoldBg: scaffoldBg,
-            showBottomGuide: !(isLast && k == _emptyRowCount - 1),
+            showBottomGuide: idx < items.length - 1,
           ),
+      ],
+    );
+  }
+
+  Widget _buildNodeSection({
+    required BuildContext context,
+    required UnifiedFlowNode node,
+    required bool isFirst,
+    required bool isLast,
+    required List<Event> items,
+    required String? firstActiveEventId,
+    required bool isCurrentPeriod,
+    required bool collapsed,
+    required EventAxisState axisState,
+    required double minTarget,
+    required TimelineTokens tokens,
+    required ColorScheme scheme,
+    required Color guideLineColor,
+    required Color scaffoldBg,
+  }) {
+    final cardHeight = math.max(AppConstants.cardMinHeight, minTarget);
+    final dark = context.isDark;
+    final doneInNode = items
+        .where((e) => axisState.doneEventIds.contains(e.id))
+        .length;
+    final allNodeDone = items.isNotEmpty && doneInNode == items.length;
+    final dotColor = allNodeDone
+        ? const Color(0xFF10B981)
+        : Color(node.colorArgb);
+    const axisCenterX = AppConstants.timeAxisWidth / 2;
+    final headerTopPad = isFirst ? 8.0 : 20.0;
+    const headerHeight = 28.0;
+    final dotCenterY = headerTopPad + headerHeight / 2;
+    final animDuration = AppMotion.resolve(context, AppMotion.fast);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        // 时间段 / 触发器节点头 + 贯穿右侧 1dp 细线 + 完成进度统计 + 折叠指示
+        GestureDetector(
+          key: ValueKey<String>('nodeHeader-${node.nodeKey}'),
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            unawaited(HapticFeedback.selectionClick());
+            final axis = ref.read(eventAxisProvider.notifier);
+            if (node.isPeriod) {
+              axis.togglePeriodSlotCollapsed(node.periodSlot!.id);
+            } else {
+              axis.toggleCollapsed(widget.day, node.triggerNode!.id);
+            }
+          },
+          child: Stack(
+            children: <Widget>[
+              Positioned(
+                left: axisCenterX - 0.5,
+                top: isFirst ? dotCenterY : 0,
+                bottom: (isLast && collapsed) ? null : 0,
+                height: (isLast && collapsed) ? dotCenterY : null,
+                width: 1,
+                child: ColoredBox(color: guideLineColor),
+              ),
+              Padding(
+                padding: EdgeInsets.only(top: headerTopPad, bottom: 4),
+                child: SizedBox(
+                  height: headerHeight,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: <Widget>[
+                      SizedBox(
+                        width: AppConstants.timeAxisWidth,
+                        child: Center(
+                          child: Container(
+                            key: isCurrentPeriod
+                                ? Key('periodNowDot-${node.id}')
+                                : null,
+                            width: 9,
+                            height: 9,
+                            decoration: BoxDecoration(
+                              color: dotColor,
+                              shape: BoxShape.circle,
+                              border: Border.all(color: scaffoldBg, width: 1.5),
+                              boxShadow: isCurrentPeriod
+                                  ? <BoxShadow>[
+                                      BoxShadow(
+                                        color: dotColor.withValues(
+                                          alpha: dark ? 0.35 : 0.24,
+                                        ),
+                                        spreadRadius: 3,
+                                      ),
+                                    ]
+                                  : null,
+                            ),
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: LayoutBuilder(
+                          builder: (BuildContext context, BoxConstraints constraints) {
+                            final bool hasCounter = items.isNotEmpty;
+                            final double textScale = MediaQuery.textScalerOf(
+                              context,
+                            ).scale(1.0).clamp(1.0, 2.0);
+                            final double reservedRight =
+                                (hasCounter ? (36.0 + 34.0 * textScale) : 16.0) +
+                                28.0;
+                            final double maxTitleWidth = math.max(
+                              0.0,
+                              constraints.maxWidth - reservedRight,
+                            );
+                            return Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: <Widget>[
+                                ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxWidth: maxTitleWidth,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.center,
+                                    children: <Widget>[
+                                      if (node.isTrigger) ...<Widget>[
+                                        Icon(
+                                          periodSlotIconAt(node.iconIndex),
+                                          size: 15,
+                                          color: Color(node.colorArgb),
+                                        ),
+                                        const SizedBox(width: 2),
+                                      ],
+                                      Flexible(
+                                        child: Text(
+                                          node.title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: AppTextStyles.folderTitle
+                                              .copyWith(
+                                                fontWeight: FontWeight.w600,
+                                                color: dark
+                                                    ? scheme.onSurface
+                                                    : AppColors.textPrimary,
+                                              ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      if (node.isPeriod)
+                                        Flexible(
+                                          flex: 2,
+                                          child: Text(
+                                            node.rangeLabel!,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: AppTextStyles.metaText
+                                                .copyWith(
+                                                  color: dark
+                                                      ? tokens.axisLabel
+                                                      : AppColors.textSecondary,
+                                                ),
+                                          ),
+                                        )
+                                      else
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 1.5,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: dark
+                                                ? scheme.surfaceContainerHigh
+                                                : const Color(0xFFE9EEF4),
+                                            borderRadius: BorderRadius.circular(
+                                              5,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            '无时段',
+                                            style: AppTextStyles.axisTick
+                                                .copyWith(
+                                                  fontWeight: FontWeight.w600,
+                                                  color: dark
+                                                      ? tokens.axisLabel
+                                                      : AppColors.textSecondary,
+                                                ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Container(
+                                    height: 1,
+                                    color: dark
+                                        ? guideLineColor
+                                        : AppColors.divider.withValues(
+                                            alpha: 0.75,
+                                          ),
+                                  ),
+                                ),
+                                if (hasCounter)
+                                  Padding(
+                                    padding: const EdgeInsets.only(left: 10),
+                                    child: Text(
+                                      '$doneInNode/${items.length}',
+                                      maxLines: 1,
+                                      style: AppTextStyles.metaText.copyWith(
+                                        color: allNodeDone
+                                            ? const Color(0xFF10B981)
+                                            : (dark
+                                                  ? tokens.axisLabel
+                                                  : AppColors.textSecondary),
+                                      ),
+                                    ),
+                                  ),
+                                Padding(
+                                  padding: const EdgeInsets.only(
+                                    left: 4,
+                                    right: AppConstants.lg,
+                                  ),
+                                  child: AnimatedRotation(
+                                    duration: animDuration,
+                                    turns: collapsed ? -0.25 : 0.0,
+                                    child: Icon(
+                                      Icons.expand_more_rounded,
+                                      size: 18,
+                                      color: dark
+                                          ? tokens.axisLabel
+                                          : AppColors.textMuted,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (!collapsed) ...<Widget>[
+          for (final event in items)
+            _editingEventId == event.id
+                ? _buildEditingRow(
+                    key: ValueKey<String>('periodEdit-${event.id}'),
+                    timeLabel: axisState.explicitTimedEventIds.contains(event.id)
+                        ? TimeUtils.hhmm(event.startTime)
+                        : '',
+                    rowHeight: cardHeight,
+                    minTarget: minTarget,
+                    tokens: tokens,
+                    scheme: scheme,
+                    guideLineColor: guideLineColor,
+                    scaffoldBg: scaffoldBg,
+                    onDelete: () => unawaited(_deleteEvent(event)),
+                  )
+                : _buildUnifiedBlockRow(
+                    event: event,
+                    done: axisState.doneEventIds.contains(event.id),
+                    isNextActive: event.id == firstActiveEventId,
+                    hasExplicitTime: axisState.explicitTimedEventIds.contains(
+                      event.id,
+                    ),
+                    explicitDurationMinutes:
+                        axisState.explicitDurationMinutes[event.id],
+                    triggerTitle: null,
+                    blockHeight: cardHeight,
+                    minTarget: minTarget,
+                    tokens: tokens,
+                    scheme: scheme,
+                    guideLineColor: guideLineColor,
+                    scaffoldBg: scaffoldBg,
+                  ),
+          for (int k = 0; k < _emptyRowCount; k++)
+            _buildQuickAddRow(
+              node: node,
+              emptyIndex: k,
+              isActive:
+                  _editingEventId == null &&
+                  _editingNodeKey == node.nodeKey &&
+                  _editingEmptyIndex == k,
+              rowHeight: cardHeight,
+              tokens: tokens,
+              scheme: scheme,
+              guideLineColor: guideLineColor,
+              scaffoldBg: scaffoldBg,
+              showBottomGuide: !(isLast && k == _emptyRowCount - 1),
+            ),
+        ],
       ],
     );
   }
@@ -570,6 +1077,7 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
     Key? key,
     String? timeLabel,
     Color? timeColor,
+    VoidCallback? onTapTime,
     required TimelineTokens tokens,
     required Color guideLineColor,
     required Color scaffoldBg,
@@ -579,6 +1087,24 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
   }) {
     const axisCenterX = AppConstants.timeAxisWidth / 2;
     final hasTime = timeLabel != null && timeLabel.isNotEmpty;
+
+    final timePill = Container(
+      color: scaffoldBg,
+      padding: const EdgeInsets.symmetric(
+        horizontal: 4,
+        vertical: 3,
+      ),
+      child: Text(
+        timeLabel ?? '',
+        textAlign: TextAlign.center,
+        style: AppTextStyles.axisTick.copyWith(
+          color: timeColor ?? tokens.axisLabel,
+          fontWeight: FontWeight.w600,
+          decoration: onTapTime != null ? TextDecoration.underline : null,
+          decorationStyle: TextDecorationStyle.dotted,
+        ),
+      ),
+    );
 
     return Stack(
       key: key,
@@ -604,21 +1130,25 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
                 width: AppConstants.timeAxisWidth,
                 child: hasTime
                     ? Center(
-                        child: Container(
-                          color: scaffoldBg,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 3,
-                            vertical: 2,
-                          ),
-                          child: Text(
-                            timeLabel,
-                            textAlign: TextAlign.center,
-                            style: AppTextStyles.axisTick.copyWith(
-                              color: timeColor ?? tokens.axisLabel,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
+                        child: onTapTime != null
+                            ? Tooltip(
+                                message: '在刻度轴定位到 $timeLabel',
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(6),
+                                  onTap: () {
+                                    unawaited(HapticFeedback.selectionClick());
+                                    onTapTime();
+                                  },
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 6,
+                                      horizontal: 2,
+                                    ),
+                                    child: timePill,
+                                  ),
+                                ),
+                              )
+                            : timePill,
                       )
                     : const SizedBox.shrink(),
               ),
@@ -636,12 +1166,14 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
     required bool isNextActive,
     required bool hasExplicitTime,
     required int? explicitDurationMinutes,
+    String? triggerTitle,
     required double blockHeight,
     required double minTarget,
     required TimelineTokens tokens,
     required ColorScheme scheme,
     required Color guideLineColor,
     required Color scaffoldBg,
+    bool showBottomGuide = true,
   }) {
     final dark = context.isDark;
     final duration = AppMotion.resolve(context, AppMotion.fast);
@@ -651,23 +1183,29 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
       0.0,
       AppConstants.lg - (minTarget - circleSize) / 2,
     );
-    final primaryAccent = dark ? scheme.primary : AppColors.primary;
+    final base = Color(event.color);
+    final selectedAccent = EventBlockStyle.selectedBorder(base, dark: dark);
 
-    final fill = dark ? scheme.surfaceContainerLow : AppColors.cardSurface;
-    final titleColor = done
-        ? (dark
-              ? scheme.onSurfaceVariant.withValues(alpha: 0.55)
-              : AppColors.textMuted)
-        : (dark ? scheme.onSurface : AppColors.textPrimary);
-    final metaColor = done
-        ? titleColor
-        : (dark ? scheme.onSurfaceVariant : AppColors.textSecondary);
-    final circleBorderColor = isNextActive
-        ? primaryAccent
-        : (dark ? scheme.onSurfaceVariant : AppColors.textMuted);
-    final doneCircleFill = isNextActive
-        ? primaryAccent
-        : (dark ? Colors.white.withValues(alpha: 0.28) : AppColors.textMuted);
+    final Color fill;
+    final Color stripe;
+    final double stripeWidth;
+    final Color titleColor;
+    final Color metaColor;
+    if (done) {
+      fill = dark ? scheme.surfaceContainerLow : const Color(0xFFF1F5F9);
+      stripe = dark ? scheme.outlineVariant : const Color(0xFFCBD5E1);
+      stripeWidth = AppConstants.blockStripeWidth;
+      titleColor = dark
+          ? scheme.onSurfaceVariant.withValues(alpha: 0.55)
+          : const Color(0xFF94A3B8);
+      metaColor = titleColor;
+    } else {
+      fill = EventBlockStyle.fill(base, dark: dark);
+      stripe = EventBlockStyle.stripe(base, dark: dark);
+      stripeWidth = isNextActive ? 4.0 : AppConstants.blockStripeWidth;
+      titleColor = EventBlockStyle.titleColor(base, dark: dark);
+      metaColor = EventBlockStyle.metaColor(base, dark: dark);
+    }
 
     final meta = ref.watch(
       itemMetaProvider.select((s) => s.metaFor(ItemRef.forEvent(event.id))),
@@ -681,222 +1219,220 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
         key: ValueKey<String>('periodItem-${event.id}'),
         borderRadius: BorderRadius.circular(_cardRadius),
         onTap: () => unawaited(_openEventEditor(event)),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: blockHeight),
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(btnInset, 6, AppConstants.lg, 6),
-            child: Row(
-              children: <Widget>[
-                IconButton(
-                  key: ValueKey<String>('periodCheck-${event.id}'),
-                  tooltip: done ? '标记为未完成' : '标记为已完成',
-                  style: IconButton.styleFrom(
-                    minimumSize: Size(minTarget, minTarget),
-                    padding: EdgeInsets.zero,
-                  ),
-                  onPressed: () => ref
-                      .read(eventAxisProvider.notifier)
-                      .toggleEventDone(event.id),
-                  icon: AnimatedContainer(
-                    duration: duration,
-                    curve: AppMotion.emphasized,
-                    width: circleSize,
-                    height: circleSize,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: done ? doneCircleFill : Colors.transparent,
-                      border: Border.all(
-                        color: done ? Colors.transparent : circleBorderColor,
-                        width: isNextActive ? 1.8 : 1.5,
+        child: Stack(
+          children: <Widget>[
+            Positioned(
+              left: 0,
+              top: 0,
+              bottom: 0,
+              width: stripeWidth,
+              child: ColoredBox(color: stripe),
+            ),
+            ConstrainedBox(
+              constraints: BoxConstraints(minHeight: blockHeight),
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(btnInset, 6, AppConstants.lg, 6),
+                child: Row(
+                  children: <Widget>[
+                    IconButton(
+                      key: ValueKey<String>('periodCheck-${event.id}'),
+                      tooltip: done ? '标记为未完成' : '标记为已完成',
+                      style: IconButton.styleFrom(
+                        minimumSize: Size(minTarget, minTarget),
+                        padding: EdgeInsets.zero,
+                      ),
+                      onPressed: () {
+                        unawaited(HapticFeedback.lightImpact());
+                        ref
+                            .read(eventAxisProvider.notifier)
+                            .toggleEventDone(event.id);
+                      },
+                      icon: AnimatedContainer(
+                        duration: duration,
+                        curve: AppMotion.emphasized,
+                        width: circleSize,
+                        height: circleSize,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: done
+                              ? (dark
+                                    ? Colors.white.withValues(alpha: 0.22)
+                                    : const Color(0xFFCBD5E1))
+                              : (isNextActive && !dark
+                                    ? Colors.white
+                                    : Colors.transparent),
+                          border: Border.all(
+                            color: done
+                                ? Colors.transparent
+                                : (isNextActive
+                                      ? selectedAccent
+                                      : titleColor.withValues(alpha: 0.52)),
+                            width: isNextActive ? 1.8 : 1.5,
+                          ),
+                        ),
+                        child: done
+                            ? const Icon(
+                                Icons.check_rounded,
+                                size: 13,
+                                color: Colors.white,
+                              )
+                            : null,
                       ),
                     ),
-                    child: done
-                        ? const Icon(
-                            Icons.check_rounded,
-                            size: 13,
-                            color: Colors.white,
-                          )
-                        : null,
-                  ),
-                ),
-                Expanded(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Row(
+                    Expanded(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
-                          Flexible(
-                            child: Text(
-                              event.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: AppTextStyles.todoBody.copyWith(
-                                color: titleColor,
-                                fontWeight: (isNextActive && !done)
-                                    ? FontWeight.w500
-                                    : FontWeight.w400,
-                                decoration: done
-                                    ? TextDecoration.lineThrough
-                                    : null,
-                                decorationColor: titleColor,
-                              ),
-                            ),
-                          ),
-                          if (isNextActive && !done) ...<Widget>[
-                            const SizedBox(width: 8),
-                            Container(
-                              key: Key('periodNextBadge-${event.id}'),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 3,
-                              ),
-                              decoration: BoxDecoration(
-                                color: dark
-                                    ? scheme.primaryContainer
-                                    : AppColors.primaryContainer,
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text(
-                                '下一步',
-                                style: AppTextStyles.statusBadge.copyWith(
-                                  color: dark
-                                      ? scheme.onPrimaryContainer
-                                      : AppColors.primary,
+                          Row(
+                            children: <Widget>[
+                              Flexible(
+                                child: Text(
+                                  event.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppTextStyles.blockTitle.copyWith(
+                                    color: titleColor,
+                                    fontWeight: done
+                                        ? FontWeight.w400
+                                        : (isNextActive
+                                              ? FontWeight.w600
+                                              : FontWeight.w500),
+                                    decoration: done
+                                        ? TextDecoration.lineThrough
+                                        : null,
+                                    decorationColor: titleColor,
+                                  ),
                                 ),
                               ),
+                              if (isNextActive && !done) ...<Widget>[
+                                const SizedBox(width: 8),
+                                Container(
+                                  key: Key('periodNextBadge-${event.id}'),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: selectedAccent,
+                                    borderRadius: BorderRadius.circular(5),
+                                  ),
+                                  child: Text(
+                                    '下一步',
+                                    style: AppTextStyles.statusBadge.copyWith(
+                                      color: dark
+                                          ? const Color(0xFF111827)
+                                          : Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          if (notesText.isNotEmpty ||
+                              (triggerTitle != null &&
+                                  triggerTitle.isNotEmpty)) ...<Widget>[
+                            const SizedBox(height: 2),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 2,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: <Widget>[
+                                if (triggerTitle != null &&
+                                    triggerTitle.isNotEmpty)
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: <Widget>[
+                                      Icon(
+                                        Icons.bolt_rounded,
+                                        size: 12,
+                                        color: metaColor,
+                                      ),
+                                      const SizedBox(width: 2),
+                                      Text(
+                                        triggerTitle,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: AppTextStyles.metaText.copyWith(
+                                          fontSize: 12,
+                                          color: metaColor,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                if (notesText.isNotEmpty)
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: <Widget>[
+                                      Icon(
+                                        Icons.notes_rounded,
+                                        size: 12,
+                                        color: metaColor,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      ConstrainedBox(
+                                        constraints: const BoxConstraints(
+                                          maxWidth: 180,
+                                        ),
+                                        child: Text(
+                                          notesText,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: AppTextStyles.metaText
+                                              .copyWith(
+                                                fontSize: 12,
+                                                color: metaColor,
+                                              ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                              ],
                             ),
                           ],
+                          ItemMetaBadges(meta: meta, color: metaColor),
                         ],
                       ),
-                      if (notesText.isNotEmpty) ...<Widget>[
-                        const SizedBox(height: 2),
-                        Row(
-                          children: <Widget>[
-                            Icon(
-                              Icons.notes_rounded,
-                              size: 12,
-                              color: metaColor,
-                            ),
-                            const SizedBox(width: 4),
-                            Expanded(
-                              child: Text(
-                                notesText,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: AppTextStyles.metaText.copyWith(
-                                  fontSize: 12,
-                                  color: metaColor,
-                                ),
-                              ),
-                            ),
-                          ],
+                    ),
+                    if (explicitDurationMinutes != null) ...<Widget>[
+                      const SizedBox(width: 6),
+                      Text(
+                        TimeUtils.durationLabel(
+                          Duration(minutes: explicitDurationMinutes),
                         ),
-                      ],
-                      ItemMetaBadges(meta: meta, color: metaColor),
+                        style: AppTextStyles.metaText.copyWith(
+                          fontSize: 12,
+                          color: metaColor,
+                        ),
+                      ),
                     ],
-                  ),
+                  ],
                 ),
-                if (explicitDurationMinutes != null) ...<Widget>[
-                  const SizedBox(width: 6),
-                  Text(
-                    TimeUtils.durationLabel(
-                      Duration(minutes: explicitDurationMinutes),
-                    ),
-                    style: AppTextStyles.metaText.copyWith(
-                      fontSize: 12,
-                      color: metaColor,
-                    ),
-                  ),
-                ],
-              ],
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );
 
     return _buildTrackSlot(
       timeLabel: hasExplicitTime ? TimeUtils.hhmm(event.startTime) : '',
+      onTapTime: hasExplicitTime && widget.onJumpToTimeline != null
+          ? () => widget.onJumpToTimeline!(event)
+          : null,
       tokens: tokens,
       guideLineColor: guideLineColor,
       scaffoldBg: scaffoldBg,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(_cardRadius),
-        child: Slidable(
-          key: ValueKey<String>('periodSwipe-${event.id}'),
-          groupTag: 'period_timeline_items',
-          dragStartBehavior: DragStartBehavior.down,
-          startActionPane: ActionPane(
-            motion: const BehindMotion(),
-            extentRatio: 0.25,
-            dismissible: DismissiblePane(
-              dismissThreshold: 0.48,
-              closeOnCancel: true,
-              confirmDismiss: () async {
-                unawaited(HapticFeedback.lightImpact());
-                ref
-                    .read(eventAxisProvider.notifier)
-                    .setEventDone(event.id, !done);
-                return false;
-              },
-              onDismissed: () {},
-            ),
-            children: <Widget>[
-              CustomSlidableAction(
-                onPressed: (_) {
-                  unawaited(HapticFeedback.lightImpact());
-                  ref
-                      .read(eventAxisProvider.notifier)
-                      .setEventDone(event.id, !done);
-                },
-                backgroundColor: done
-                    ? scheme.surfaceContainerHigh
-                    : scheme.primaryContainer,
-                foregroundColor: done
-                    ? scheme.onSurfaceVariant
-                    : scheme.onPrimaryContainer,
-                borderRadius: BorderRadius.circular(_cardRadius),
-                padding: EdgeInsets.zero,
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Icon(
-                        done
-                            ? Icons.replay_rounded
-                            : Icons.check_circle_rounded,
-                        size: 18,
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        done ? '恢复' : '完成',
-                        style: Theme.of(context).textTheme.labelMedium
-                            ?.copyWith(
-                              fontWeight: FontWeight.w600,
-                              color: done
-                                  ? scheme.onSurfaceVariant
-                                  : scheme.onPrimaryContainer,
-                            ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-          child: card,
-        ),
-      ),
+      showBottomGuide: showBottomGuide,
+      halfLineStopHeight: (blockHeight + AppConstants.cardGap) / 2,
+      child: card,
     );
   }
 
   Widget _buildQuickAddRow({
-    required PeriodSlot slot,
+    required UnifiedFlowNode node,
     required int emptyIndex,
     required bool isActive,
-    bool borderlessIdle = false,
     required double rowHeight,
     required TimelineTokens tokens,
     required ColorScheme scheme,
@@ -906,7 +1442,6 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
   }) {
     final dark = context.isDark;
     final animDuration = AppMotion.resolve(context, AppMotion.fast);
-    final isBorderlessIdle = borderlessIdle && !isActive;
     final minTarget = UiScale.minTouchTargetOf(context);
     const circleSize = AppConstants.checkCircleSize;
     final btnInset = math.max(
@@ -931,6 +1466,10 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
     final textStyle = AppTextStyles.todoBody.copyWith(
       color: dark ? scheme.onSurface : AppColors.textPrimary,
     );
+    final hintLabel = node.isPeriod
+        ? '点击写下${node.title}安排…'
+        : '在「${node.title}」添加动作…';
+    final inputHint = node.isPeriod ? '写下${node.title}安排…' : '输入动作…';
 
     final innerContent = SizedBox(
       height: rowHeight,
@@ -972,42 +1511,47 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
             SizedBox(width: alignedTextGap),
             Expanded(
               child: isActive
-                  ? TextField(
-                      key: const Key('periodInlineInput'),
-                      controller: _textController,
-                      focusNode: _focusNode,
-                      maxLines: 1,
-                      minLines: 1,
-                      textAlignVertical: TextAlignVertical.center,
-                      textInputAction: TextInputAction.done,
-                      cursorColor: primaryAccent,
-                      style: textStyle,
-                      decoration: InputDecoration(
-                        hintText: '写下${slot.label}安排…',
-                        hintStyle: textStyle.copyWith(
-                          color: subtleHintColor,
-                        ),
-                        isDense: true,
-                        filled: false,
-                        contentPadding: EdgeInsets.zero,
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
+                  ? KeyedSubtree(
+                      key: ValueKey<String>(
+                        'periodInlineInput-${node.nodeKey}-$emptyIndex',
                       ),
-                      onSubmitted: (_) =>
-                          unawaited(_commitEditor(continueNext: false)),
+                      child: TextField(
+                        key: const Key('periodInlineInput'),
+                        controller: _textController,
+                        focusNode: _focusNodeFor(node.nodeKey),
+                        autofocus: true,
+                        groupId: _quickAddTapGroupId,
+                        onTap: () => _requestFocus(node.nodeKey),
+                        onTapOutside: _handleTapOutside,
+                        maxLines: 1,
+                        minLines: 1,
+                        textAlignVertical: TextAlignVertical.center,
+                        textInputAction: TextInputAction.done,
+                        cursorColor: primaryAccent,
+                        style: textStyle,
+                        decoration: InputDecoration(
+                          hintText: inputHint,
+                          hintStyle: textStyle.copyWith(
+                            color: subtleHintColor,
+                          ),
+                          isDense: true,
+                          filled: false,
+                          contentPadding: EdgeInsets.zero,
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                        ),
+                        onSubmitted: (_) =>
+                            unawaited(_commitEditor(continueNext: false)),
+                      ),
                     )
                   : Text(
-                      isBorderlessIdle ? '添加动作…' : '点击写下${slot.label}安排…',
+                      hintLabel,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: isBorderlessIdle
-                          ? AppTextStyles.todoBody.copyWith(
-                              color: subtleHintColor,
-                            )
-                          : Theme.of(context).textTheme.labelMedium?.copyWith(
-                              color: subtleHintColor,
-                            ),
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        color: subtleHintColor,
+                      ),
                     ),
             ),
             if (isActive) ...<Widget>[
@@ -1055,61 +1599,59 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
       ),
     );
 
-    final trackSlot = _buildTrackSlot(
+    return _buildTrackSlot(
       key: isActive
           ? _activeQuickAddKey
-          : ValueKey<String>('periodQuickAdd-${slot.id}-$emptyIndex'),
+          : ValueKey<String>('periodQuickAdd-${node.nodeKey}-$emptyIndex'),
       tokens: tokens,
       guideLineColor: guideLineColor,
       scaffoldBg: scaffoldBg,
       showBottomGuide: showBottomGuide,
       halfLineStopHeight: (rowHeight + AppConstants.cardGap) / 2,
-      child: AnimatedContainer(
-        duration: animDuration,
-        curve: AppMotion.emphasized,
-        height: rowHeight,
-        decoration: BoxDecoration(
-          color: isActive
-              ? activeFill
-              : (isBorderlessIdle ? Colors.transparent : idleFill),
-          borderRadius: BorderRadius.circular(_cardRadius),
-          border: isActive
-              ? Border.all(color: primaryAccent, width: 1.5)
-              : null,
-        ),
-        child: CustomPaint(
-          painter: (isActive || isBorderlessIdle)
-              ? null
-              : _DashedRRectPainter(
-                  color: dashColor,
-                  radius: _cardRadius,
-                  strokeWidth: 1.2,
-                ),
-          child: isActive
-              ? innerContent
-              : Material(
-                  color: Colors.transparent,
-                  borderRadius: BorderRadius.circular(_cardRadius),
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    key: ValueKey<String>('periodEmpty-${slot.id}-$emptyIndex'),
-                    borderRadius: BorderRadius.circular(_cardRadius),
-                    onTap: () => _startEditNew(slot, emptyIndex),
-                    child: innerContent,
+      child: TapRegion(
+        groupId: _quickAddTapGroupId,
+        child: AnimatedContainer(
+          duration: animDuration,
+          curve: AppMotion.emphasized,
+          height: rowHeight,
+          decoration: BoxDecoration(
+            color: isActive ? activeFill : idleFill,
+            borderRadius: BorderRadius.circular(_cardRadius),
+            border: isActive
+                ? Border.all(color: primaryAccent, width: 1.5)
+                : null,
+          ),
+          child: CustomPaint(
+            painter: isActive
+                ? null
+                : _DashedRRectPainter(
+                    color: dashColor,
+                    radius: _cardRadius,
+                    strokeWidth: 1.2,
                   ),
-                ),
+            child: isActive
+                ? GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _requestFocus(node.nodeKey),
+                    child: innerContent,
+                  )
+                : Material(
+                    color: Colors.transparent,
+                    borderRadius: BorderRadius.circular(_cardRadius),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      key: ValueKey<String>(
+                        'periodEmpty-${node.nodeKey}-$emptyIndex',
+                      ),
+                      borderRadius: BorderRadius.circular(_cardRadius),
+                      onTap: () => _startEditNew(node, emptyIndex),
+                      child: innerContent,
+                    ),
+                  ),
+          ),
         ),
       ),
     );
-
-    if (isBorderlessIdle) {
-      return GestureDetector(
-        behavior: HitTestBehavior.translucent,
-        onTap: () => _startEditNew(slot, emptyIndex),
-        child: trackSlot,
-      );
-    }
-    return trackSlot;
   }
 
   Widget _buildEditingRow({
@@ -1131,15 +1673,11 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
       0.0,
       AppConstants.lg - (minTarget - circleSize) / 2,
     );
-    final baseColor = Color(
-      _editingEventId != null
-          ? (widget.events
-                    .where((e) => e.id == _editingEventId)
-                    .firstOrNull
-                    ?.color ??
-                ref.read(settingsProvider).defaultEventColor)
-          : ref.read(settingsProvider).defaultEventColor,
-    );
+    final editFocusKey = 'edit:${_editingEventId ?? ""}';
+    final compact = rowHeight < AppConstants.blockRangeHeight;
+    final editTextStyle =
+        (compact ? AppTextStyles.blockTitleSmall : AppTextStyles.blockTitle)
+            .copyWith(color: tokens.blockTitle);
 
     return _buildTrackSlot(
       key: key,
@@ -1150,63 +1688,114 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView> {
       scaffoldBg: scaffoldBg,
       showBottomGuide: showBottomGuide,
       halfLineStopHeight: (rowHeight + AppConstants.cardGap) / 2,
-      child: InlineEventCardFrame(
-        fieldKey: const Key('periodInlineInput'),
-        baseColor: baseColor,
-        fillColor: dark ? scheme.surfaceContainerLow : AppColors.cardSurface,
-        focusRingColor: primaryAccent,
-        borderWidth: 1.5,
-        showStripe: false,
-        controller: _textController,
-        focusNode: _focusNode,
-        hintText: '写下安排…',
-        borderRadius: _cardRadius,
-        expand: false,
-        minHeight: rowHeight,
-        contentPadding: EdgeInsets.fromLTRB(btnInset, 0, AppConstants.md, 0),
-        leading: SizedBox(
-          width: minTarget,
-          height: rowHeight,
-          child: Center(
-            child: Container(
-              width: circleSize,
-              height: circleSize,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: primaryAccent,
-                  width: 1.8,
+      child: TapRegion(
+        groupId: _quickAddTapGroupId,
+        child: Container(
+          decoration: BoxDecoration(
+            color: dark ? scheme.surfaceContainerLow : AppColors.cardSurface,
+            borderRadius: BorderRadius.circular(_cardRadius),
+          ),
+          foregroundDecoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(_cardRadius),
+            border: Border.all(
+              color: primaryAccent,
+              width: 1.5,
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: rowHeight),
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(btnInset, 0, AppConstants.md, 0),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Row(
+                  children: <Widget>[
+                    SizedBox(
+                      width: minTarget,
+                      height: rowHeight,
+                      child: Center(
+                        child: Container(
+                          width: circleSize,
+                          height: circleSize,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: primaryAccent,
+                              width: 1.8,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: TextField(
+                        key: const Key('periodInlineInput'),
+                        controller: _textController,
+                        focusNode: _focusNodeFor(editFocusKey),
+                        autofocus: true,
+                        groupId: _quickAddTapGroupId,
+                        onTap: () => _requestFocus(editFocusKey),
+                        onTapOutside: _handleTapOutside,
+                        maxLines: 1,
+                        minLines: 1,
+                        textAlignVertical: TextAlignVertical.center,
+                        textInputAction: TextInputAction.done,
+                        onSubmitted: (_) =>
+                            unawaited(_commitEditor(continueNext: false)),
+                        cursorColor: primaryAccent,
+                        style: editTextStyle,
+                        decoration: InputDecoration(
+                          hintText: '写下安排…',
+                          hintStyle: editTextStyle.copyWith(
+                            fontWeight: FontWeight.w400,
+                            color: dark
+                                ? tokens.selectedCellText.withValues(alpha: 0.72)
+                                : tokens.axisLabel,
+                          ),
+                          isDense: true,
+                          filled: false,
+                          contentPadding: EdgeInsets.zero,
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                        ),
+                      ),
+                    ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        if (onDelete != null)
+                          TextButton(
+                            key: const Key('periodDeleteBtn'),
+                            style: TextButton.styleFrom(
+                              minimumSize: Size(minTarget, rowHeight),
+                              foregroundColor: scheme.error,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                              ),
+                            ),
+                            onPressed: onDelete,
+                            child: const Text('删除'),
+                          ),
+                        TextButton(
+                          key: const Key('periodInlineDone'),
+                          style: TextButton.styleFrom(
+                            minimumSize: Size(minTarget, rowHeight),
+                            foregroundColor: primaryAccent,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                          ),
+                          onPressed: () =>
+                              unawaited(_commitEditor(continueNext: false)),
+                          child: const Text('完成'),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
             ),
           ),
-        ),
-        onSubmitted: (_) => unawaited(_commitEditor(continueNext: false)),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            if (onDelete != null)
-              TextButton(
-                key: const Key('periodDeleteBtn'),
-                style: TextButton.styleFrom(
-                  minimumSize: Size(minTarget, rowHeight),
-                  foregroundColor: scheme.error,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                ),
-                onPressed: onDelete,
-                child: const Text('删除'),
-              ),
-            TextButton(
-              key: const Key('periodInlineDone'),
-              style: TextButton.styleFrom(
-                minimumSize: Size(minTarget, rowHeight),
-                foregroundColor: primaryAccent,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-              ),
-              onPressed: () => unawaited(_commitEditor(continueNext: false)),
-              child: const Text('完成'),
-            ),
-          ],
         ),
       ),
     );

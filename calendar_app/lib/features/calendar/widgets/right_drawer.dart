@@ -17,16 +17,23 @@ import '../../../data/models/event_model.dart';
 import '../../../providers/event_axis_provider.dart';
 import '../../../providers/events_provider.dart';
 import '../../../providers/file_shelf_provider.dart';
+import '../../../providers/providers.dart';
+import '../../../providers/settings_provider.dart';
 import 'event_block.dart';
-import 'node_category_deck.dart';
+import 'node_editor_sheet.dart';
 
-/// 右侧独立侧边栏（endDrawer）：采用与左侧 [SideDrawer] 一致的视觉语言与基础列表框架，
-/// 仅通过右下角 [RightDrawerButton] 打开，不抢右边缘换日手势。
-/// 在「行为链」视图下作为当天的「待归入日程」收件箱（支持单分类直入与多分类展开选）。
+/// 右侧独立侧边栏（endDrawer）：
+/// - 在「刻度轴」与「清单·按时段」模式下展示「今日待排程」：把未定时刻待办一键排入或自选时刻落位到刻度轴；
+/// - 在「清单·按触发点」模式下展示「待归入日程」收件箱（支持单点直入与多点展开）。
 class RightDrawer extends ConsumerStatefulWidget {
-  const RightDrawer({super.key, this.items = const <Widget>[]});
+  const RightDrawer({
+    super.key,
+    this.items = const <Widget>[],
+    this.onJumpToTimeline,
+  });
 
   final List<Widget> items;
+  final ValueChanged<Event>? onJumpToTimeline;
 
   @override
   ConsumerState<RightDrawer> createState() => _RightDrawerState();
@@ -38,6 +45,12 @@ class _RightDrawerState extends ConsumerState<RightDrawer> {
   String? _lastSyncedDateKey;
   bool _didInitFocusSync = false;
   ({DateTime day, String eventId, String nodeTitle})? _pendingUndo;
+  ({
+    Event before,
+    bool hadExplicitTime,
+    int? prevDuration,
+    DateTime scheduledStart,
+  })? _pendingScheduleUndo;
   Timer? _undoTimer;
 
   @override
@@ -55,6 +68,7 @@ class _RightDrawerState extends ConsumerState<RightDrawer> {
     _lastSyncedDateKey = dateKey;
     _expandedEventId = null;
     _pendingUndo = null;
+    _pendingScheduleUndo = null;
     _undoTimer?.cancel();
     final focusedId = ref.read(activeChainNodeIdProvider);
     if (focusedId != null && activeNodes.any((n) => n.id == focusedId)) {
@@ -84,6 +98,7 @@ class _RightDrawerState extends ConsumerState<RightDrawer> {
         eventId: event.id,
         nodeTitle: targetNode.title,
       );
+      _pendingScheduleUndo = null;
     });
     _undoTimer = Timer(AppConstants.undoSnackbarDuration, () {
       if (mounted && _pendingUndo?.eventId == event.id) {
@@ -102,20 +117,113 @@ class _RightDrawerState extends ConsumerState<RightDrawer> {
     setState(() => _pendingUndo = null);
   }
 
+  Future<void> _scheduleEventToRange(
+    Event event,
+    DateTime start,
+    DateTime end,
+  ) async {
+    unawaited(HapticFeedback.lightImpact());
+    final axis = ref.read(eventAxisProvider.notifier);
+    final repo = ref.read(eventRepositoryProvider);
+    final hadExplicit = axis.hasExplicitTime(event.id);
+    final prevDuration = axis.explicitDurationOf(event.id);
+
+    await repo.reschedule(event.id, start, end);
+    axis.setExplicitTime(event.id, true);
+    axis.setExplicitDuration(event.id, end.difference(start).inMinutes);
+    if (!mounted) return;
+
+    _undoTimer?.cancel();
+    setState(() {
+      _pendingUndo = null;
+      _pendingScheduleUndo = (
+        before: event,
+        hadExplicitTime: hadExplicit,
+        prevDuration: prevDuration,
+        scheduledStart: start,
+      );
+    });
+    _undoTimer = Timer(AppConstants.undoSnackbarDuration, () {
+      if (mounted && _pendingScheduleUndo?.before.id == event.id) {
+        setState(() => _pendingScheduleUndo = null);
+      }
+    });
+  }
+
+  Future<void> _undoLastSchedule() async {
+    final pending = _pendingScheduleUndo;
+    if (pending == null) return;
+    _undoTimer?.cancel();
+    final repo = ref.read(eventRepositoryProvider);
+    final axis = ref.read(eventAxisProvider.notifier);
+    await repo.reschedule(
+      pending.before.id,
+      pending.before.startTime,
+      pending.before.endTime,
+    );
+    axis.setExplicitTime(pending.before.id, pending.hadExplicitTime);
+    axis.setExplicitDuration(pending.before.id, pending.prevDuration);
+    if (mounted) {
+      setState(() => _pendingScheduleUndo = null);
+    }
+  }
+
+  Future<void> _pickAndScheduleTime(
+    BuildContext context,
+    DateTime day,
+    Event event,
+    ({DateTime start, DateTime end}) suggested,
+  ) async {
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(suggested.start),
+      helpText: '选择排入时刻',
+      cancelText: '取消',
+      confirmText: '排入',
+      builder: (ctx, child) => MediaQuery(
+        data: MediaQuery.of(ctx).copyWith(alwaysUse24HourFormat: true),
+        child: child!,
+      ),
+    );
+    if (!mounted || picked == null) return;
+    final duration = suggested.end.difference(suggested.start).inMinutes;
+    final range = clampSameDayRange(day, picked.hour, picked.minute, duration);
+    await _scheduleEventToRange(event, range.start, range.end);
+  }
+
   Future<void> _createTriggerAndMaybeBind(
     BuildContext context,
     DateTime day, {
     Event? eventToBind,
     bool lockCreated = false,
   }) async {
-    final created = await showTriggerNodeDialog(context, ref, day: day);
-    if (!mounted || created == null || !context.mounted) return;
-    if (eventToBind != null) {
-      _assignEvent(context, day, eventToBind, created);
+    final result = await showNodeEditorSheet(
+      context: context,
+      ref: ref,
+      day: day,
+    );
+    if (!mounted ||
+        result == null ||
+        result.action != NodeEditorAction.saved ||
+        !context.mounted) {
       return;
     }
-    if (lockCreated) {
-      setState(() => _lockedTargetNodeId = created.id);
+    final created = result.triggerNode;
+    if (created != null) {
+      if (eventToBind != null) {
+        _assignEvent(context, day, eventToBind, created);
+        return;
+      }
+      if (lockCreated) {
+        setState(() => _lockedTargetNodeId = created.id);
+      }
+    } else if (result.periodSlot != null && eventToBind != null) {
+      final range = EventAxisNotifier.buildSlotEventRange(
+        day,
+        result.periodSlot!,
+        ref.read(settingsProvider).defaultDurationMinutes,
+      );
+      await _scheduleEventToRange(eventToBind, range.start, range.end);
     }
   }
 
@@ -128,10 +236,25 @@ class _RightDrawerState extends ConsumerState<RightDrawer> {
         mainTab == MainNavTab.timeline &&
         viewMode == TimelineViewMode.chain &&
         widget.items.isEmpty;
+    final isScheduleInboxMode =
+        mainTab == MainNavTab.timeline &&
+        (viewMode == TimelineViewMode.timeline || viewMode.isChecklist) &&
+        widget.items.isEmpty;
 
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final target = UiScale.minTouchTargetOf(context);
+
+    if (isScheduleInboxMode) {
+      return _buildScheduleInboxDrawer(
+        context: context,
+        day: day,
+        viewMode: viewMode,
+        theme: theme,
+        scheme: scheme,
+        target: target,
+      );
+    }
 
     if (!isChainInboxMode) {
       return _buildDefaultDrawer(
@@ -312,6 +435,402 @@ class _RightDrawerState extends ConsumerState<RightDrawer> {
                               foregroundColor: scheme.inversePrimary,
                             ),
                             onPressed: _undoLastAssign,
+                            child: const Text('撤销'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildScheduleInboxDrawer({
+    required BuildContext context,
+    required DateTime day,
+    required TimelineViewMode viewMode,
+    required ThemeData theme,
+    required ColorScheme scheme,
+    required double target,
+  }) {
+    final events = ref.watch(eventsProvider(day)).value ?? const <Event>[];
+    final axisState = ref.watch(eventAxisProvider);
+    final settings = ref.watch(settingsProvider);
+    final now = ref.watch(currentTimeProvider);
+    final scheduledEvents = EventAxisNotifier.scheduledEventsForDay(
+      events,
+      axisState,
+    );
+    final unscheduledEvents = EventAxisNotifier.unscheduledEventsForDay(
+      events,
+      axisState,
+    );
+    final slots = axisState.activePeriodSlots;
+    final dayData = ref.read(eventAxisProvider.notifier).resolveDay(day);
+    final tokens = context.timelineTokens;
+    final dark = context.isDark;
+
+    return Drawer(
+      key: const Key('rightDrawer'),
+      child: SafeArea(
+        bottom: false,
+        child: Column(
+          children: <Widget>[
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(
+                  AppConstants.lg,
+                  AppConstants.md,
+                  AppConstants.lg,
+                  AppConstants.xl,
+                ),
+                children: <Widget>[
+                  AppSurfaceCard(
+                    padding: const EdgeInsets.fromLTRB(
+                      AppConstants.md,
+                      AppConstants.sm,
+                      AppConstants.xs,
+                      AppConstants.sm,
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text('今日待排程', style: theme.textTheme.titleLarge),
+                              const SizedBox(height: 2),
+                              Text(
+                                '${day.month}月${day.day}日 · ${unscheduledEvents.isEmpty ? '全部已排入刻度轴' : '${unscheduledEvents.length} 条未定时刻'}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  fontFeatures: AppTextStyles.tabularFigures,
+                                  color: tokens.axisLabel,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          key: const Key('closeRightDrawer'),
+                          tooltip: '关闭列表',
+                          style: IconButton.styleFrom(
+                            minimumSize: Size(target, target),
+                          ),
+                          onPressed: () => Scaffold.of(context).closeEndDrawer(),
+                          icon: const Icon(Icons.close_rounded),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: AppConstants.lg),
+                  AppSectionHeader(
+                    unscheduledEvents.isEmpty
+                        ? '排程状态'
+                        : '待排入刻度轴（${unscheduledEvents.length}）',
+                  ),
+                  if (unscheduledEvents.isEmpty)
+                    AppSurfaceCard(
+                      key: const Key('rightDrawerAllScheduledEmpty'),
+                      color: scheme.surfaceContainerLowest,
+                      padding: const EdgeInsets.all(AppConstants.lg),
+                      child: Column(
+                        children: <Widget>[
+                          const Icon(
+                            Icons.event_available_rounded,
+                            size: 32,
+                            color: Color(0xFF10B981),
+                          ),
+                          const SizedBox(height: AppConstants.sm),
+                          Text(
+                            '今日任务均已排入刻度轴',
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: AppConstants.xs),
+                          Text(
+                            '在清单中随手记的无时间待办会汇总在这里，方便随时排入刻度轴具体时刻。',
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: tokens.axisLabel,
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    for (final ev in unscheduledEvents) ...<Widget>[
+                      Builder(
+                        builder: (ctx) {
+                          final suggested =
+                              EventAxisNotifier.suggestScheduleRange(
+                                day,
+                                ev,
+                                scheduledEvents,
+                                slots,
+                                settings.defaultDurationMinutes,
+                                now,
+                              );
+                          final done = axisState.doneEventIds.contains(ev.id);
+                          final slot = EventAxisNotifier.matchPeriodSlot(
+                            ev.startTime,
+                            slots,
+                          );
+                          final trigger =
+                              EventAxisNotifier.findTriggerNodeForEvent(
+                                ev.id,
+                                dayData,
+                              );
+                          final base = Color(ev.color);
+                          final fill = done
+                              ? (dark
+                                    ? scheme.surfaceContainerLow
+                                    : const Color(0xFFF1F5F9))
+                              : EventBlockStyle.fill(base, dark: dark);
+                          final stripe = done
+                              ? (dark
+                                    ? scheme.outlineVariant
+                                    : const Color(0xFFCBD5E1))
+                              : EventBlockStyle.stripe(base, dark: dark);
+                          final titleColor = done
+                              ? (dark
+                                    ? scheme.onSurfaceVariant.withValues(
+                                        alpha: 0.55,
+                                      )
+                                    : const Color(0xFF94A3B8))
+                              : EventBlockStyle.titleColor(base, dark: dark);
+                          final metaColor = done
+                              ? titleColor
+                              : EventBlockStyle.metaColor(base, dark: dark);
+                          final suggestedTime = TimeUtils.hhmm(suggested.start);
+
+                          return Padding(
+                            padding: const EdgeInsets.only(
+                              bottom: AppConstants.sm,
+                            ),
+                            child: Material(
+                              key: ValueKey<String>(
+                                'rightDrawerUnscheduled-${ev.id}',
+                              ),
+                              color: fill,
+                              borderRadius: BorderRadius.circular(
+                                AppConstants.blockRadius,
+                              ),
+                              clipBehavior: Clip.antiAlias,
+                              child: Stack(
+                                children: <Widget>[
+                                  Positioned(
+                                    left: 0,
+                                    top: 0,
+                                    bottom: 0,
+                                    width: AppConstants.blockStripeWidth,
+                                    child: ColoredBox(color: stripe),
+                                  ),
+                                  Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      6,
+                                      6,
+                                      8,
+                                      6,
+                                    ),
+                                    child: Row(
+                                      children: <Widget>[
+                                        IconButton(
+                                          tooltip: done ? '标记未完成' : '标记完成',
+                                          style: IconButton.styleFrom(
+                                            minimumSize: Size(target, target),
+                                            padding: EdgeInsets.zero,
+                                          ),
+                                          onPressed: () {
+                                            unawaited(
+                                              HapticFeedback.lightImpact(),
+                                            );
+                                            ref
+                                                .read(
+                                                  eventAxisProvider.notifier,
+                                                )
+                                                .toggleEventDone(ev.id);
+                                          },
+                                          icon: Container(
+                                            width: 19,
+                                            height: 19,
+                                            decoration: BoxDecoration(
+                                              shape: BoxShape.circle,
+                                              color: done
+                                                  ? (dark
+                                                        ? Colors.white
+                                                              .withValues(
+                                                                alpha: 0.22,
+                                                              )
+                                                        : const Color(
+                                                            0xFFCBD5E1,
+                                                          ))
+                                                  : Colors.transparent,
+                                              border: Border.all(
+                                                color: done
+                                                    ? Colors.transparent
+                                                    : titleColor.withValues(
+                                                        alpha: 0.52,
+                                                      ),
+                                                width: 1.5,
+                                              ),
+                                            ),
+                                            child: done
+                                                ? const Icon(
+                                                    Icons.check_rounded,
+                                                    size: 13,
+                                                    color: Colors.white,
+                                                  )
+                                                : null,
+                                          ),
+                                        ),
+                                        Expanded(
+                                          child: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: <Widget>[
+                                              Text(
+                                                ev.title,
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: AppTextStyles.blockTitle
+                                                    .copyWith(
+                                                      color: titleColor,
+                                                      decoration: done
+                                                          ? TextDecoration
+                                                                .lineThrough
+                                                          : null,
+                                                      decorationColor:
+                                                          titleColor,
+                                                    ),
+                                              ),
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                [
+                                                  slot.label,
+                                                  if (trigger != null)
+                                                    '⚡${trigger.title}',
+                                                ].join(' · '),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: AppTextStyles.axisTick
+                                                    .copyWith(color: metaColor),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        const SizedBox(width: 4),
+                                        FilledButton.tonal(
+                                          key: ValueKey<String>(
+                                            'quickSchedule-${ev.id}',
+                                          ),
+                                          style: FilledButton.styleFrom(
+                                            minimumSize: Size(target, 36),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 10,
+                                            ),
+                                            tapTargetSize: MaterialTapTargetSize
+                                                .shrinkWrap,
+                                          ),
+                                          onPressed: () async {
+                                            await _scheduleEventToRange(
+                                              ev,
+                                              suggested.start,
+                                              suggested.end,
+                                            );
+                                            if (viewMode ==
+                                                    TimelineViewMode.timeline &&
+                                                widget.onJumpToTimeline !=
+                                                    null) {
+                                              widget.onJumpToTimeline!(
+                                                ev.copyWith(
+                                                  startTime: suggested.start,
+                                                  endTime: suggested.end,
+                                                ),
+                                              );
+                                            }
+                                          },
+                                          child: Text('排入 $suggestedTime'),
+                                        ),
+                                        IconButton(
+                                          key: ValueKey<String>(
+                                            'pickTimeSchedule-${ev.id}',
+                                          ),
+                                          tooltip: '自选排入时间',
+                                          style: IconButton.styleFrom(
+                                            minimumSize: Size(target, target),
+                                          ),
+                                          onPressed: () => unawaited(
+                                            _pickAndScheduleTime(
+                                              context,
+                                              day,
+                                              ev,
+                                              suggested,
+                                            ),
+                                          ),
+                                          icon: Icon(
+                                            Icons.schedule_rounded,
+                                            size: 18,
+                                            color: metaColor,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                ],
+              ),
+            ),
+            if (_pendingScheduleUndo != null)
+              SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppConstants.md,
+                    0,
+                    AppConstants.md,
+                    AppConstants.md,
+                  ),
+                  child: Material(
+                    key: const Key('rightDrawerScheduleUndoBanner'),
+                    color: scheme.inverseSurface,
+                    borderRadius: BorderRadius.circular(AppRadius.input),
+                    elevation: 3,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 4, 6, 4),
+                      child: Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Text(
+                              '已排入 ${TimeUtils.hhmm(_pendingScheduleUndo!.scheduledStart)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: scheme.onInverseSurface,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            key: const Key('rightDrawerScheduleUndoBtn'),
+                            style: TextButton.styleFrom(
+                              minimumSize: Size(target, target),
+                              foregroundColor: scheme.inversePrimary,
+                            ),
+                            onPressed: () => unawaited(_undoLastSchedule()),
                             child: const Text('撤销'),
                           ),
                         ],

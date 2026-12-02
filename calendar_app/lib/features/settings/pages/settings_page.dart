@@ -442,8 +442,8 @@ class SettingsPage extends ConsumerWidget {
                   child: SwitchListTile(
                     key: const Key('settingsTimelineSwipeDay'),
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('左右滑动切换日期'),
-                    subtitle: const Text('开启后可在时间轴左右滑动切换前一天或后一天'),
+                    title: const Text('页内左右滑动切换日期'),
+                    subtitle: const Text('默认开启，时间轴页内左右滑优先切天；关闭后内容区左滑切换至文件栏'),
                     value: settings.timelineSwipeDayEnabled,
                     onChanged: (next) => unawaited(
                       ref
@@ -475,6 +475,35 @@ class SettingsPage extends ConsumerWidget {
                     ref
                         .read(settingsProvider.notifier)
                         .update((s) => s.setThemeMode(next)),
+                  ),
+                ),
+                const SizedBox(height: AppConstants.md),
+                Text(
+                  '文字大小',
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: context.timelineTokens.axisLabel,
+                  ),
+                ),
+                const SizedBox(height: AppConstants.sm),
+                AppSegmentedControl<String>(
+                  key: const Key('settingsTextScaleMode'),
+                  options: const <AppSegmentOption<String>>[
+                    AppSegmentOption('跟随系统', 'system'),
+                    AppSegmentOption('标准', 'standard'),
+                    AppSegmentOption('偏大', 'large'),
+                  ],
+                  selected: settings.textScaleMode,
+                  onChanged: (next) => unawaited(
+                    ref
+                        .read(settingsProvider.notifier)
+                        .update((s) => s.setTextScaleMode(next)),
+                  ),
+                ),
+                const SizedBox(height: AppConstants.xs),
+                Text(
+                  '跟随系统时自动限幅，避免大字体挤占布局',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: context.timelineTokens.axisLabel,
                   ),
                 ),
                 const SizedBox(height: AppConstants.md),

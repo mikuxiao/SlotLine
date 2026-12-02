@@ -2,27 +2,35 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
 import '../core/constants/app_constants.dart';
+import '../core/constants/colors.dart';
 import '../data/models/event_axis_models.dart';
 import '../data/models/event_model.dart';
 import '../data/models/settings_model.dart';
 import 'providers.dart';
 
-/// 当前主视图模式（刻度时间轴 / 时段 / 行为链），持久化至 SharedPreferences。
+/// 当前主视图模式（刻度轴 / 统一清单），持久化至 SharedPreferences。
 class TimelineViewModeNotifier extends Notifier<TimelineViewMode> {
   static const _prefKey = '${AppSettings.keyPrefix}timelineViewMode';
+
+  static TimelineViewMode _normalize(TimelineViewMode mode) =>
+      mode.isChecklist ? TimelineViewMode.period : TimelineViewMode.timeline;
 
   @override
   TimelineViewMode build() {
     final prefs = ref.watch(sharedPreferencesProvider);
-    return TimelineViewMode.fromStorageKey(prefs.getString(_prefKey));
+    return _normalize(TimelineViewMode.fromStorageKey(prefs.getString(_prefKey)));
   }
 
   Future<void> setMode(TimelineViewMode mode) async {
-    if (state == mode) return;
-    state = mode;
+    final normalized = _normalize(mode);
+    if (normalized.isChecklist) {
+      await ref.read(lastChecklistModeProvider.notifier).setMode(normalized);
+    }
+    if (state == normalized) return;
+    state = normalized;
     await ref
         .read(sharedPreferencesProvider)
-        .setString(_prefKey, mode.storageKey);
+        .setString(_prefKey, normalized.storageKey);
   }
 }
 
@@ -30,6 +38,35 @@ final timelineViewModeProvider =
     NotifierProvider<TimelineViewModeNotifier, TimelineViewMode>(
       TimelineViewModeNotifier.new,
     );
+
+/// 记住「日程清单」模式，统一收敛为 [TimelineViewMode.period]。
+class LastChecklistModeNotifier extends Notifier<TimelineViewMode> {
+  static const _prefKey = '${AppSettings.keyPrefix}lastChecklistMode';
+
+  @override
+  TimelineViewMode build() {
+    final prefs = ref.watch(sharedPreferencesProvider);
+    final parsed = TimelineViewMode.fromStorageKey(prefs.getString(_prefKey));
+    return parsed.isChecklist ? TimelineViewMode.period : TimelineViewMode.period;
+  }
+
+  Future<void> setMode(TimelineViewMode mode) async {
+    const normalized = TimelineViewMode.period;
+    if (state == normalized) return;
+    state = normalized;
+    await ref
+        .read(sharedPreferencesProvider)
+        .setString(_prefKey, normalized.storageKey);
+  }
+}
+
+final lastChecklistModeProvider =
+    NotifierProvider<LastChecklistModeNotifier, TimelineViewMode>(
+      LastChecklistModeNotifier.new,
+    );
+
+/// 从清单视图跳转回刻度轴时的待定位分钟数（消费后置 null）。
+final pendingTimelineJumpMinuteProvider = StateProvider<int?>((ref) => null);
 
 /// 顶部周条显隐控制（可在「更多」面板切换），默认显示以保证既有交互完整。
 class WeekStripVisibleNotifier extends Notifier<bool> {
@@ -59,10 +96,13 @@ final axisInlineEditingProvider = StateProvider<bool>((ref) => false);
 /// 当前激活的节点分类 ID：`null` 代表「全部日程」，[NodeCategory.uncategorizedId] 代表「未归类」。
 final activeNodeCategoryProvider = StateProvider<String?>((ref) => null);
 
-/// 当前在「时段」视图聚焦的时段 ID：`null` 代表展示全部时段。
+/// 当前在「清单」统一节点流聚焦的节点 key（`'p:<slotId>'` 或 `'t:<nodeId>'`）；`null` 代表展示全部节点。
+final activeUnifiedNodeKeyProvider = StateProvider<String?>((ref) => null);
+
+/// 当前在「时段」视图聚焦的时段 ID：`null` 代表展示全部时段（兼容保留）。
 final activePeriodSlotIdProvider = StateProvider<String?>((ref) => null);
 
-/// 当前在「行为链」视图聚焦的触发点节点 ID：`null` 代表全部触发点，非空代表单个 [TriggerNode.id]。
+/// 当前在「行为链」视图聚焦的触发点节点 ID：`null` 代表全部触发点（兼容保留）。
 final activeChainNodeIdProvider = StateProvider<String?>((ref) => null);
 
 /// 「更多」面板内迷你日历展开/收起态。
@@ -101,6 +141,34 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
   void _save(EventAxisState next) {
     state = next;
     ref.read(sharedPreferencesProvider).setString(_prefKey, next.toJsonString());
+  }
+
+  static bool _stringListEquals(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (int i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  static List<String> _prependUsedTitle(
+    List<String> current,
+    String rawTitle,
+  ) {
+    final trimmed = rawTitle.trim();
+    if (trimmed.isEmpty) return current;
+    final next = EventAxisState.normalizeUsedNodeTitles(<String>[
+      trimmed,
+      ...current,
+    ]);
+    return _stringListEquals(next, current) ? current : next;
+  }
+
+  /// 记录用过的节点名称（去重前置持久化，最多保留 [EventAxisState.maxUsedNodeTitles] 条）。
+  void recordUsedNodeTitle(String title) {
+    final next = _prependUsedTitle(state.usedNodeTitles, title);
+    if (identical(next, state.usedNodeTitles)) return;
+    _save(state.copyWith(usedNodeTitles: next));
   }
 
   bool isDone(String eventId) => state.doneEventIds.contains(eventId);
@@ -152,10 +220,8 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     return _inheritFromPrevious(key) ?? ChainDayData(dateKey: key);
   }
 
-  static final _inheritedIdPrefix = RegExp(r'^inh:\d{4}-\d{2}-\d{2}:');
-
   static String _inheritedNodeId(String targetKey, String sourceNodeId) {
-    final baseId = sourceNodeId.replaceFirst(_inheritedIdPrefix, '');
+    final baseId = stripInheritedTriggerPrefix(sourceNodeId);
     return 'inh:$targetKey:$baseId';
   }
 
@@ -178,6 +244,8 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
                   id: _inheritedNodeId(targetKey, n.id),
                   title: n.title,
                   colorArgb: n.colorArgb,
+                  iconIndex: n.iconIndex,
+                  periodSlotId: n.periodSlotId,
                 ),
               )
               .toList(growable: false),
@@ -205,32 +273,64 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     _save(state.copyWith(chainDays: nextDays));
   }
 
-  /// 添加新触发点节点（可选指定插入索引与卡片颜色），返回新建的节点实例。
+  /// 添加新触发点节点（可选指定插入索引、卡片颜色、图标索引与关联时段），返回新建的节点实例。
   TriggerNode addTrigger(
     DateTime day,
     String title, {
     int? index,
     int? colorArgb,
+    int iconIndex = TriggerNode.defaultIconIndex,
+    String? periodSlotId,
+    bool inferPeriod = true,
   }) {
+    final trimmed = title.trim();
     final current = _ensureDayData(day);
+    final resolvedPeriodId = periodSlotId != null
+        ? (periodSlotId.isEmpty ? null : periodSlotId)
+        : (inferPeriod
+              ? inferPeriodSlotIdForTrigger(trimmed, state.activePeriodSlots)
+              : null);
     final node = TriggerNode(
       id: _uuid.v4(),
-      title: title.trim(),
+      title: trimmed,
       colorArgb: colorArgb,
+      iconIndex: iconIndex,
+      periodSlotId: resolvedPeriodId,
     );
     final nextNodes = List<TriggerNode>.from(current.nodes);
     final insertAt = (index ?? nextNodes.length).clamp(0, nextNodes.length);
     nextNodes.insert(insertAt, node);
-    _updateDay(day, current.copyWith(nodes: nextNodes));
+    final nextOrder = state.unifiedNodeOrder.isEmpty
+        ? state.unifiedNodeOrder
+        : _insertKeyIntoOrder(
+            state.unifiedNodeOrder,
+            UnifiedFlowNode.trigger(node).orderKey,
+            periodSlotId: resolvedPeriodId,
+            title: trimmed,
+            afterPeriod: _prefersAfterPeriod(trimmed),
+          );
+    final key = formatAxisDateKey(day);
+    final nextDays = Map<String, ChainDayData>.from(state.chainDays)
+      ..[key] = current.copyWith(nodes: nextNodes);
+    _save(
+      state.copyWith(
+        chainDays: nextDays,
+        unifiedNodeOrder: nextOrder,
+        usedNodeTitles: _prependUsedTitle(state.usedNodeTitles, trimmed),
+      ),
+    );
     return node;
   }
 
-  /// 更新触发点名称及可选节点颜色。
+  /// 更新触发点名称及可选节点颜色、图标索引与关联时段。
   void updateTrigger(
     DateTime day,
     String nodeId, {
     required String title,
     int? colorArgb,
+    int? iconIndex,
+    String? periodSlotId,
+    bool clearPeriodSlotId = false,
   }) {
     final trimmed = title.trim();
     if (trimmed.isEmpty) return;
@@ -238,11 +338,25 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     final nextNodes = current.nodes
         .map(
           (n) => n.id == nodeId
-              ? n.copyWith(title: trimmed, colorArgb: colorArgb ?? n.colorArgb)
+              ? n.copyWith(
+                  title: trimmed,
+                  colorArgb: colorArgb ?? n.colorArgb,
+                  iconIndex: iconIndex ?? n.iconIndex,
+                  periodSlotId: periodSlotId,
+                  clearPeriodSlotId: clearPeriodSlotId,
+                )
               : n,
         )
         .toList(growable: false);
-    _updateDay(day, current.copyWith(nodes: nextNodes));
+    final key = formatAxisDateKey(day);
+    final nextDays = Map<String, ChainDayData>.from(state.chainDays)
+      ..[key] = current.copyWith(nodes: nextNodes);
+    _save(
+      state.copyWith(
+        chainDays: nextDays,
+        usedNodeTitles: _prependUsedTitle(state.usedNodeTitles, trimmed),
+      ),
+    );
   }
 
   /// 新增自定义时段节点，并按开始时刻自动排序。
@@ -266,7 +380,30 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     );
     final next = <PeriodSlot>[...state.periodSlots, slot]
       ..sort((a, b) => a.startMinutes.compareTo(b.startMinutes));
-    _save(state.copyWith(periodSlots: next));
+    var nextOrder = state.unifiedNodeOrder;
+    if (nextOrder.isNotEmpty) {
+      final orderCopy = List<String>.from(nextOrder);
+      final newKey = UnifiedFlowNode.period(slot).orderKey;
+      if (!orderCopy.contains(newKey)) {
+        final activeSorted = next.where((p) => !p.archived).toList(growable: false);
+        final idxInActive = activeSorted.indexWhere((p) => p.id == slot.id);
+        var insertAt = orderCopy.length;
+        if (idxInActive >= 0 && idxInActive + 1 < activeSorted.length) {
+          final nextSlotKey = 'p:${activeSorted[idxInActive + 1].id}';
+          final pos = orderCopy.indexOf(nextSlotKey);
+          if (pos >= 0) insertAt = pos;
+        }
+        orderCopy.insert(insertAt, newKey);
+      }
+      nextOrder = orderCopy;
+    }
+    _save(
+      state.copyWith(
+        periodSlots: next,
+        unifiedNodeOrder: nextOrder,
+        usedNodeTitles: _prependUsedTitle(state.usedNodeTitles, trimmed),
+      ),
+    );
     return slot;
   }
 
@@ -296,19 +433,234 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
               : p,
         )
         .toList(growable: false);
-    _save(state.copyWith(periodSlots: next));
+    _save(
+      state.copyWith(
+        periodSlots: next,
+        usedNodeTitles: _prependUsedTitle(state.usedNodeTitles, trimmed),
+      ),
+    );
   }
 
-  /// 删除指定时段（至少保留 1 个活跃时段以免空屏；允许直接删除已归档时段）。
+  /// 将已有时间段节点平滑转换为无时间段触发器，平稳迁移当日已分组日程，避免丢失绑定。
+  TriggerNode? convertPeriodSlotToTrigger(
+    DateTime day,
+    String slotId, {
+    required String title,
+    required int colorArgb,
+    required int iconIndex,
+    List<Event> dayEvents = const <Event>[],
+  }) {
+    final existingSlot =
+        state.periodSlots.where((p) => p.id == slotId).firstOrNull;
+    if (existingSlot == null) return null;
+
+    final trimmed = title.trim().isEmpty ? existingSlot.label : title.trim();
+    final currentNodes = resolveUnifiedFlowNodes(day);
+    final grouped = groupEventsByUnifiedNodes(dayEvents, currentNodes, state);
+    final migratedEventIds = (grouped['p:$slotId'] ?? const <Event>[])
+        .map((e) => e.id)
+        .toList(growable: false);
+
+    final baseOrder = state.unifiedNodeOrder.isNotEmpty
+        ? List<String>.from(state.unifiedNodeOrder)
+        : currentNodes.map((n) => n.orderKey).toList(growable: true);
+
+    final newTrigger = TriggerNode(
+      id: _uuid.v4(),
+      title: trimmed,
+      collapsed: state.collapsedPeriodSlotIds.contains(slotId),
+      colorArgb: colorArgb,
+      iconIndex: iconIndex,
+      eventIds: migratedEventIds,
+    );
+
+    final dayData = _ensureDayData(day);
+    final dayKey = formatAxisDateKey(day);
+    final nextDays = Map<String, ChainDayData>.from(state.chainDays);
+    for (final entry in nextDays.entries.toList(growable: false)) {
+      var changed = false;
+      final cleanedNodes = entry.value.nodes
+          .map((n) {
+            if (n.periodSlotId != slotId) return n;
+            changed = true;
+            return n.copyWith(clearPeriodSlotId: true);
+          })
+          .toList(growable: false);
+      if (changed) {
+        nextDays[entry.key] = entry.value.copyWith(nodes: cleanedNodes);
+      }
+    }
+
+    final targetDayData = nextDays[dayKey] ?? dayData;
+    nextDays[dayKey] = targetDayData.copyWith(
+      nodes: <TriggerNode>[...targetDayData.nodes, newTrigger],
+    );
+
+    final oldKey = 'p:$slotId';
+    final newKey = UnifiedFlowNode.trigger(newTrigger).orderKey;
+    final replaceIdx = baseOrder.indexOf(oldKey);
+    if (replaceIdx >= 0) {
+      baseOrder[replaceIdx] = newKey;
+    } else if (!baseOrder.contains(newKey)) {
+      baseOrder.add(newKey);
+    }
+
+    final nextPeriods = state.periodSlots
+        .where((p) => p.id != slotId)
+        .toList(growable: false);
+    final nextCollapsed = Set<String>.from(state.collapsedPeriodSlotIds)
+      ..remove(slotId);
+
+    _save(
+      state.copyWith(
+        periodSlots: nextPeriods,
+        chainDays: nextDays,
+        unifiedNodeOrder: baseOrder,
+        collapsedPeriodSlotIds: nextCollapsed,
+        usedNodeTitles: _prependUsedTitle(state.usedNodeTitles, trimmed),
+      ),
+    );
+    return newTrigger;
+  }
+
+  /// 将已有无时间段触发器平滑转换为带时间段节点，并在必要时将未定时刻的已绑日程迁入新时段。
+  Future<PeriodSlot?> convertTriggerToPeriodSlot(
+    DateTime day,
+    String nodeId, {
+    required String label,
+    required int startMinutes,
+    required int endMinutes,
+    required int colorArgb,
+    required int iconIndex,
+    List<Event> dayEvents = const <Event>[],
+    Future<void> Function(String eventId, DateTime start, DateTime end)?
+        rescheduleEvent,
+    int defaultDurationMinutes = AppConstants.defaultDurationMinutes,
+  }) async {
+    final dayData = _ensureDayData(day);
+    final trigger = dayData.nodes.where((n) => n.id == nodeId).firstOrNull;
+    if (trigger == null) return null;
+
+    final trimmed = label.trim().isEmpty ? trigger.title : label.trim();
+    final safeStart = startMinutes.clamp(0, AppConstants.minutesPerDay - 30);
+    final safeEnd = endMinutes.clamp(safeStart + 30, AppConstants.minutesPerDay);
+    final baseOrder = state.unifiedNodeOrder.isNotEmpty
+        ? List<String>.from(state.unifiedNodeOrder)
+        : resolveUnifiedFlowNodes(day).map((n) => n.orderKey).toList();
+
+    final newSlot = PeriodSlot(
+      id: _uuid.v4(),
+      label: trimmed,
+      startMinutes: safeStart,
+      endMinutes: safeEnd,
+      colorArgb: colorArgb,
+      iconIndex: iconIndex,
+    );
+
+    final nextPeriods = <PeriodSlot>[...state.periodSlots, newSlot]
+      ..sort((a, b) => a.startMinutes.compareTo(b.startMinutes));
+    final dayKey = formatAxisDateKey(day);
+    final nextNodes = dayData.nodes
+        .where((n) => n.id != nodeId)
+        .toList(growable: false);
+    final nextDays = Map<String, ChainDayData>.from(state.chainDays)
+      ..[dayKey] = dayData.copyWith(nodes: nextNodes);
+
+    final oldKey = UnifiedFlowNode.trigger(trigger).orderKey;
+    final newKey = UnifiedFlowNode.period(newSlot).orderKey;
+    final replaceIdx = baseOrder.indexOf(oldKey);
+    if (replaceIdx >= 0) {
+      baseOrder[replaceIdx] = newKey;
+    } else if (!baseOrder.contains(newKey)) {
+      baseOrder.add(newKey);
+    }
+
+    final nextCollapsed = Set<String>.from(state.collapsedPeriodSlotIds);
+    if (trigger.collapsed) {
+      nextCollapsed.add(newSlot.id);
+    }
+
+    _save(
+      state.copyWith(
+        periodSlots: nextPeriods,
+        chainDays: nextDays,
+        unifiedNodeOrder: baseOrder,
+        collapsedPeriodSlotIds: nextCollapsed,
+        usedNodeTitles: _prependUsedTitle(state.usedNodeTitles, trimmed),
+      ),
+    );
+
+    if (rescheduleEvent != null &&
+        trigger.eventIds.isNotEmpty &&
+        dayEvents.isNotEmpty) {
+      final eventsById = <String, Event>{
+        for (final ev in dayEvents) ev.id: ev,
+      };
+      final nextActiveSlots = nextPeriods
+          .where((p) => !p.archived)
+          .toList(growable: false);
+      final dayStart = DateTime(day.year, day.month, day.day);
+      var slotInsertCount = 0;
+
+      for (final evId in trigger.eventIds) {
+        final ev = eventsById[evId];
+        if (ev == null) continue;
+        if (state.explicitTimedEventIds.contains(ev.id)) continue;
+        if (matchPeriodSlotOrNull(ev.startTime, nextActiveSlots)?.id ==
+            newSlot.id) {
+          continue;
+        }
+        final rawDuration = ev.duration.inMinutes;
+        final duration = rawDuration >= AppConstants.minEventMinutes
+            ? rawDuration.clamp(AppConstants.minEventMinutes, 120)
+            : defaultDurationMinutes;
+        var range = buildSlotEventRange(
+          day,
+          newSlot,
+          duration,
+          existingCountInSlot: slotInsertCount++,
+        );
+        if (matchPeriodSlotOrNull(range.start, nextActiveSlots)?.id !=
+            newSlot.id) {
+          for (
+            int m = safeStart;
+            m <= safeEnd - AppConstants.minEventMinutes;
+            m += 15
+          ) {
+            final probe = dayStart.add(Duration(minutes: m));
+            if (matchPeriodSlotOrNull(probe, nextActiveSlots)?.id ==
+                newSlot.id) {
+              range = clampSameDayRange(day, m ~/ 60, m % 60, duration);
+              break;
+            }
+          }
+        }
+        await rescheduleEvent(ev.id, range.start, range.end);
+      }
+    }
+
+    return newSlot;
+  }
+
+  /// 删除指定时段（允许删除最后一个活跃时段及已归档时段）。
   bool deletePeriodSlot(String slotId) {
-    final target = state.periodSlots.where((p) => p.id == slotId).firstOrNull;
-    if (target == null) return false;
-    final activeCount = state.periodSlots.where((p) => !p.archived).length;
-    if (!target.archived && activeCount <= 1) return false;
+    final exists = state.periodSlots.any((p) => p.id == slotId);
+    if (!exists) return false;
     final next = state.periodSlots
         .where((p) => p.id != slotId)
         .toList(growable: false);
-    _save(state.copyWith(periodSlots: next));
+    final nextUnifiedOrder = state.unifiedNodeOrder
+        .where((k) => k != 'p:$slotId')
+        .toList(growable: false);
+    final nextCollapsed = Set<String>.from(state.collapsedPeriodSlotIds)
+      ..remove(slotId);
+    _save(
+      state.copyWith(
+        periodSlots: next,
+        unifiedNodeOrder: nextUnifiedOrder,
+        collapsedPeriodSlotIds: nextCollapsed,
+      ),
+    );
     return true;
   }
 
@@ -338,14 +690,10 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     _save(state.copyWith(periodSlots: <PeriodSlot>[...active, ...archived]));
   }
 
-  /// 归档或恢复指定时段（至少保留 1 个活跃时段，归档失败返回 false）。
+  /// 归档或恢复指定时段（允许归档最后一个时段）。
   bool setPeriodSlotArchived(String slotId, bool archived) {
     final target = state.periodSlots.where((p) => p.id == slotId).firstOrNull;
     if (target == null) return false;
-    if (archived && !target.archived) {
-      final activeCount = state.periodSlots.where((p) => !p.archived).length;
-      if (activeCount <= 1) return false;
-    }
     if (target.archived == archived) return true;
     final next = state.periodSlots
         .map((p) => p.id == slotId ? p.copyWith(archived: archived) : p)
@@ -362,13 +710,16 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     _save(state.copyWith(periodSlots: next));
   }
 
-  /// 根据事件开始时间匹配对应的动态时段（重叠时优先时间跨度更精准者）。
-  static PeriodSlot matchPeriodSlot(DateTime time, List<PeriodSlot> slots) {
-    final list = slots.isEmpty ? EventAxisState.defaultPeriodSlots : slots;
+  /// 根据事件开始时间匹配对应的动态时段（列表为空时返回 null；重叠时优先时间跨度更精准者）。
+  static PeriodSlot? matchPeriodSlotOrNull(
+    DateTime time,
+    List<PeriodSlot> slots,
+  ) {
+    if (slots.isEmpty) return null;
     final mins = time.hour * 60 + time.minute;
     PeriodSlot? matched;
     var bestSpan = AppConstants.minutesPerDay + 1;
-    for (final slot in list) {
+    for (final slot in slots) {
       if (mins >= slot.startMinutes && mins < slot.endMinutes) {
         final span = slot.endMinutes - slot.startMinutes;
         if (span < bestSpan) {
@@ -378,11 +729,18 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
       }
     }
     if (matched != null) return matched;
-    final sorted = List<PeriodSlot>.from(list)
+    final sorted = List<PeriodSlot>.from(slots)
       ..sort((a, b) => a.startMinutes.compareTo(b.startMinutes));
     if (mins < sorted.first.startMinutes) return sorted.first;
     return sorted.last;
   }
+
+  /// 根据事件开始时间匹配对应的动态时段（列表为空时回退默认时段，供排程建议安全计算时间范围）。
+  static PeriodSlot matchPeriodSlot(DateTime time, List<PeriodSlot> slots) =>
+      matchPeriodSlotOrNull(
+        time,
+        slots.isEmpty ? EventAxisState.defaultPeriodSlots : slots,
+      )!;
 
   /// 为指定动态时段计算新建事件的合理同日时间区间。
   static ({DateTime start, DateTime end}) buildSlotEventRange(
@@ -419,7 +777,15 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     final nextNodes = current.nodes
         .map((n) => n.id == nodeId ? n.copyWith(title: trimmed) : n)
         .toList(growable: false);
-    _updateDay(day, current.copyWith(nodes: nextNodes));
+    final key = formatAxisDateKey(day);
+    final nextDays = Map<String, ChainDayData>.from(state.chainDays)
+      ..[key] = current.copyWith(nodes: nextNodes);
+    _save(
+      state.copyWith(
+        chainDays: nextDays,
+        usedNodeTitles: _prependUsedTitle(state.usedNodeTitles, trimmed),
+      ),
+    );
   }
 
   TriggerNode? deleteTrigger(DateTime day, String nodeId) {
@@ -782,26 +1148,261 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     _updateDay(day, current.copyWith(nodes: nextNodes));
   }
 
-  ChainTemplate? saveCurrentAsTemplate(DateTime day, String name) {
+  void _saveTemplatesWithHistory(
+    List<ChainTemplate> nextTemplates,
+    String summary,
+  ) {
+    final entry = TemplateHistoryEntry(
+      id: _uuid.v4(),
+      timestampMs: DateTime.now().millisecondsSinceEpoch,
+      summary: summary,
+      snapshot: state.templates,
+    );
+    final nextHistory = <TemplateHistoryEntry>[entry, ...state.templateHistory]
+        .take(EventAxisState.maxTemplateHistory)
+        .toList(growable: false);
+    _save(
+      state.copyWith(templates: nextTemplates, templateHistory: nextHistory),
+    );
+  }
+
+  /// 将指定日期的当前活跃节点流存为新模板，自动记录修改历史。
+  ChainTemplate? saveCurrentAsTemplate(
+    DateTime day,
+    String name, {
+    String note = '',
+  }) {
     final trimmed = name.trim();
     if (trimmed.isEmpty) return null;
-    final nodes = resolveDay(day).activeNodes;
-    if (nodes.isEmpty) return null;
+    final unifiedNodes = resolveUnifiedFlowNodes(day);
+    if (unifiedNodes.isEmpty) return null;
+
+    final tplNodes = <ChainTemplateNode>[
+      for (final item in unifiedNodes)
+        item.isPeriod
+            ? ChainTemplateNode(
+                title: item.periodSlot!.label,
+                colorArgb: item.periodSlot!.colorArgb,
+                iconIndex: item.periodSlot!.iconIndex,
+                startMinutes: item.periodSlot!.startMinutes,
+                endMinutes: item.periodSlot!.endMinutes,
+              )
+            : ChainTemplateNode(
+                title: item.triggerNode!.title,
+                colorArgb:
+                    item.triggerNode!.colorArgb ??
+                    AppColors.nodePaletteArgb[0],
+                iconIndex: item.triggerNode!.iconIndex,
+              ),
+    ];
     final tpl = ChainTemplate(
       id: _uuid.v4(),
       name: trimmed,
+      note: note.trim(),
       builtin: false,
-      triggers: nodes.map((n) => n.title).toList(growable: false),
+      nodes: tplNodes,
     );
-    _save(state.copyWith(templates: <ChainTemplate>[tpl, ...state.templates]));
+    _saveTemplatesWithHistory(
+      <ChainTemplate>[tpl, ...state.templates],
+      '将今日存为新模板「$trimmed」',
+    );
     return tpl;
   }
 
-  void deleteTemplate(String templateId) {
+  /// 原位修改模板名称并记录历史。
+  bool renameTemplate(String templateId, String newName) {
+    final trimmed = newName.trim();
+    if (trimmed.isEmpty) return false;
+    final idx = state.templates.indexWhere((t) => t.id == templateId);
+    if (idx < 0) return false;
+    final target = state.templates[idx];
+    if (target.name == trimmed) return false;
+
+    final next = List<ChainTemplate>.from(state.templates);
+    next[idx] = target.copyWith(name: trimmed);
+    _saveTemplatesWithHistory(
+      next,
+      '修改模板名「${target.name}」→「$trimmed」',
+    );
+    return true;
+  }
+
+  /// 原位修改模板备注并记录历史。
+  bool updateTemplateNote(String templateId, String newNote) {
+    final trimmed = newNote.trim();
+    final idx = state.templates.indexWhere((t) => t.id == templateId);
+    if (idx < 0) return false;
+    final target = state.templates[idx];
+    if (target.note == trimmed) return false;
+
+    final next = List<ChainTemplate>.from(state.templates);
+    next[idx] = target.copyWith(note: trimmed);
+    _saveTemplatesWithHistory(
+      next,
+      trimmed.isEmpty ? '清空「${target.name}」模板备注' : '更新「${target.name}」模板备注',
+    );
+    return true;
+  }
+
+  /// 拖拽调整模板列表顺序并持久化（适配 `ReorderableListView.onReorderItem` 已修正索引）。
+  void reorderTemplates(int oldIndex, int newIndex) {
+    if (oldIndex < 0 || oldIndex >= state.templates.length) return;
+    final targetIndex = newIndex.clamp(0, state.templates.length - 1);
+    if (targetIndex == oldIndex) return;
+
+    final next = List<ChainTemplate>.from(state.templates);
+    final moved = next.removeAt(oldIndex);
+    next.insert(targetIndex, moved);
+    _saveTemplatesWithHistory(next, '调整模板顺序（「${moved.name}」）');
+  }
+
+  /// 删除任意模板（含预设模板），自动记录历史快照以便一键撤回。
+  bool deleteTemplate(String templateId) {
+    final idx = state.templates.indexWhere((t) => t.id == templateId);
+    if (idx < 0) return false;
+    final removed = state.templates[idx];
     final next = state.templates
-        .where((t) => t.id != templateId || t.builtin)
+        .where((t) => t.id != templateId)
         .toList(growable: false);
-    _save(state.copyWith(templates: next));
+    _saveTemplatesWithHistory(next, '删除模板「${removed.name}」');
+    return true;
+  }
+
+  /// 在模板被全部删除后，一键补回缺失的内置预设并记入历史。
+  void restoreBuiltinTemplates() {
+    final existingIds = state.templates.map((t) => t.id).toSet();
+    final missing = EventAxisState.builtinTemplates
+        .where((t) => !existingIds.contains(t.id))
+        .toList(growable: false);
+    if (missing.isEmpty) return;
+    _saveTemplatesWithHistory(
+      <ChainTemplate>[...state.templates, ...missing],
+      '恢复默认内置模板',
+    );
+  }
+
+  /// 向指定模板末尾新增一个结构化节点并记录历史。
+  bool addTemplateNode(String templateId, ChainTemplateNode node) {
+    final trimmed = node.title.trim();
+    if (trimmed.isEmpty) return false;
+    final idx = state.templates.indexWhere((t) => t.id == templateId);
+    if (idx < 0) return false;
+    final target = state.templates[idx];
+    final cleanNode = node.copyWith(title: trimmed);
+
+    final next = List<ChainTemplate>.from(state.templates);
+    next[idx] = target.copyWith(
+      nodes: <ChainTemplateNode>[...target.nodes, cleanNode],
+    );
+    _saveTemplatesWithHistory(
+      next,
+      '在「${target.name}」新增节点「${cleanNode.title}」',
+    );
+    return true;
+  }
+
+  /// 更新指定模板中某个下标位置的节点并记录历史。
+  bool updateTemplateNode(
+    String templateId,
+    int nodeIndex,
+    ChainTemplateNode node,
+  ) {
+    final trimmed = node.title.trim();
+    if (trimmed.isEmpty) return false;
+    final idx = state.templates.indexWhere((t) => t.id == templateId);
+    if (idx < 0) return false;
+    final target = state.templates[idx];
+    if (nodeIndex < 0 || nodeIndex >= target.nodes.length) return false;
+
+    final oldNode = target.nodes[nodeIndex];
+    final cleanNode = node.copyWith(title: trimmed);
+    final nextNodes = List<ChainTemplateNode>.from(target.nodes);
+    nextNodes[nodeIndex] = cleanNode;
+
+    final nextTemplates = List<ChainTemplate>.from(state.templates);
+    nextTemplates[idx] = target.copyWith(nodes: nextNodes);
+    final summary = oldNode.title != cleanNode.title
+        ? '修改「${target.name}」节点「${oldNode.title}」→「${cleanNode.title}」'
+        : '更新「${target.name}」节点「${cleanNode.title}」';
+    _saveTemplatesWithHistory(nextTemplates, summary);
+    return true;
+  }
+
+  /// 删除指定模板中的某条节点并记录历史。
+  bool deleteTemplateNode(String templateId, int nodeIndex) {
+    final idx = state.templates.indexWhere((t) => t.id == templateId);
+    if (idx < 0) return false;
+    final target = state.templates[idx];
+    if (nodeIndex < 0 || nodeIndex >= target.nodes.length) return false;
+
+    final nextNodes = List<ChainTemplateNode>.from(target.nodes);
+    final removed = nextNodes.removeAt(nodeIndex);
+    final nextTemplates = List<ChainTemplate>.from(state.templates);
+    nextTemplates[idx] = target.copyWith(nodes: nextNodes);
+    _saveTemplatesWithHistory(
+      nextTemplates,
+      '从「${target.name}」删除节点「${removed.title}」',
+    );
+    return true;
+  }
+
+  /// 拖拽调整模板内节点顺序并记录历史（适配 `onReorderItem` 已修正索引）。
+  bool reorderTemplateNodes(String templateId, int oldIndex, int newIndex) {
+    final idx = state.templates.indexWhere((t) => t.id == templateId);
+    if (idx < 0) return false;
+    final target = state.templates[idx];
+    if (oldIndex < 0 || oldIndex >= target.nodes.length) return false;
+    final targetIndex = newIndex.clamp(0, target.nodes.length - 1);
+    if (targetIndex == oldIndex) return false;
+
+    final nextNodes = List<ChainTemplateNode>.from(target.nodes);
+    final moved = nextNodes.removeAt(oldIndex);
+    nextNodes.insert(targetIndex, moved);
+    final nextTemplates = List<ChainTemplate>.from(state.templates);
+    nextTemplates[idx] = target.copyWith(nodes: nextNodes);
+    _saveTemplatesWithHistory(
+      nextTemplates,
+      '调整「${target.name}」节点顺序（「${moved.title}」）',
+    );
+    return true;
+  }
+
+  /// 撤回至某条历史记录操作之前的模板快照。
+  TemplateHistoryEntry? restoreTemplateHistory(String historyId) {
+    final idx = state.templateHistory.indexWhere((h) => h.id == historyId);
+    if (idx < 0) return null;
+    final entry = state.templateHistory[idx];
+    final remainingHistory = state.templateHistory
+        .sublist(idx + 1)
+        .toList(growable: false);
+    _save(
+      state.copyWith(
+        templates: entry.snapshot,
+        templateHistory: remainingHistory,
+      ),
+    );
+    return entry;
+  }
+
+  /// 记住「替换 / 追加确认框不再提示」偏好。
+  void setSkipTemplateApplyConfirm(bool skip) {
+    if (state.skipTemplateApplyConfirm == skip) return;
+    _save(state.copyWith(skipTemplateApplyConfirm: skip));
+  }
+
+  /// 根据模板节点的起止分钟匹配最合适的活跃时段 ID。
+  static String? _matchPeriodSlotIdForRange(
+    int startMinutes,
+    int endMinutes,
+    List<PeriodSlot> slots,
+  ) {
+    if (slots.isEmpty) return null;
+    final mid = ((startMinutes + endMinutes) ~/ 2).clamp(
+      0,
+      AppConstants.minutesPerDay - 1,
+    );
+    final probe = DateTime(2000, 1, 1, mid ~/ 60, mid % 60);
+    return matchPeriodSlotOrNull(probe, slots)?.id;
   }
 
   /// 套用模板到指定日期，返回修改前的旧骨架快照（用于 3 秒撤销）。
@@ -816,8 +1417,24 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     if (tpl == null) return null;
     final key = formatAxisDateKey(day);
     final previousSnapshot = state.chainDays[key];
-    final newNodes = tpl.triggers
-        .map((title) => TriggerNode(id: _uuid.v4(), title: title))
+    final activeSlots = state.activePeriodSlots;
+    final newNodes = tpl.nodes
+        .map(
+          (n) => TriggerNode(
+            id: _uuid.v4(),
+            title: n.title,
+            colorArgb: n.colorArgb,
+            iconIndex: n.iconIndex,
+            periodSlotId: n.hasTimeRange
+                ? (_matchPeriodSlotIdForRange(
+                        n.startMinutes!,
+                        n.endMinutes!,
+                        activeSlots,
+                      ) ??
+                      inferPeriodSlotIdForTrigger(n.title, activeSlots))
+                : inferPeriodSlotIdForTrigger(n.title, activeSlots),
+          ),
+        )
         .toList(growable: false);
 
     final nextData = replace || previousSnapshot == null
@@ -859,6 +1476,370 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
       baseMinute,
       durationMinutes.clamp(AppConstants.minEventMinutes, 120),
     );
+  }
+
+  /// 根据触发点名称关键词推断默认所属时段 ID（无活跃时段时返回 null）。
+  static String? inferPeriodSlotIdForTrigger(
+    String title,
+    List<PeriodSlot> slots,
+  ) {
+    if (slots.isEmpty) return null;
+    final sorted = List<PeriodSlot>.from(slots)
+      ..sort((a, b) => a.startMinutes.compareTo(b.startMinutes));
+    final text = title.trim();
+    if (text.isEmpty) return null;
+
+    PeriodSlot? pickByBucket(int bucket) {
+      if (bucket == 0) {
+        return sorted.where((s) => s.id == 'period-morning').firstOrNull ??
+            sorted.where((s) => s.startMinutes < 720).firstOrNull ??
+            sorted.first;
+      }
+      if (bucket == 1) {
+        return sorted.where((s) => s.id == 'period-afternoon').firstOrNull ??
+            sorted
+                .where((s) => s.startMinutes >= 720 && s.startMinutes < 1080)
+                .firstOrNull ??
+            sorted[(sorted.length / 2).floor().clamp(0, sorted.length - 1)];
+      }
+      return sorted.where((s) => s.id == 'period-evening').firstOrNull ??
+          sorted.where((s) => s.startMinutes >= 1080).firstOrNull ??
+          sorted.last;
+    }
+
+    const morningHints = <String>[
+      '早',
+      '起床',
+      '晨',
+      '上午',
+      '工位',
+      '书房',
+      '自然醒',
+      '早午',
+    ];
+    const afternoonHints = <String>['午饭', '午休', '下午', '深潜', '出门', '午后'];
+    const eveningHints = <String>['晚', '回家', '洗澡', '睡前', '复盘', '夜'];
+
+    if (morningHints.any(text.contains)) return pickByBucket(0)?.id;
+    if (afternoonHints.any(text.contains)) return pickByBucket(1)?.id;
+    if (eveningHints.any(text.contains)) return pickByBucket(2)?.id;
+    return null;
+  }
+
+  /// 过滤出真正设定了具体时刻、可画在 24h 刻度轴上的日程。
+  static List<Event> scheduledEventsForDay(
+    List<Event> dayEvents,
+    EventAxisState axisState,
+  ) => dayEvents
+      .where((e) => axisState.explicitTimedEventIds.contains(e.id))
+      .toList(growable: false);
+
+  /// 过滤出尚未定具体时刻（等待排入刻度轴）的清单日程。
+  static List<Event> unscheduledEventsForDay(
+    List<Event> dayEvents,
+    EventAxisState axisState,
+  ) => dayEvents
+      .where((e) => !axisState.explicitTimedEventIds.contains(e.id))
+      .toList(growable: false);
+
+  /// 查找指定事件当日所属的行为链触发点节点。
+  static TriggerNode? findTriggerNodeForEvent(
+    String eventId,
+    ChainDayData dayData,
+  ) {
+    for (final node in dayData.activeNodes) {
+      if (node.eventIds.contains(eventId)) return node;
+    }
+    for (final node in dayData.nodes) {
+      if (node.eventIds.contains(eventId)) return node;
+    }
+    return null;
+  }
+
+  /// 为待排程任务计算一个尽量避开已有已排程块的智能建议时刻区间。
+  static ({DateTime start, DateTime end}) suggestScheduleRange(
+    DateTime day,
+    Event event,
+    List<Event> scheduledEvents,
+    List<PeriodSlot> slots,
+    int defaultDurationMinutes,
+    DateTime now,
+  ) {
+    final slot = matchPeriodSlot(event.startTime, slots);
+    final rawDuration = event.duration.inMinutes;
+    final duration =
+        (rawDuration >= AppConstants.minEventMinutes && rawDuration <= 180)
+        ? rawDuration
+        : defaultDurationMinutes.clamp(AppConstants.minEventMinutes, 120);
+    final slotStart = slot.startMinutes.clamp(
+      0,
+      AppConstants.minutesPerDay - AppConstants.minEventMinutes - 1,
+    );
+    final slotEnd = slot.endMinutes.clamp(
+      slotStart + duration,
+      AppConstants.minutesPerDay - 1,
+    );
+
+    final dayStart = DateTime(day.year, day.month, day.day);
+    final isToday =
+        day.year == now.year && day.month == now.month && day.day == now.day;
+    var candidateStart = slotStart;
+    if (isToday) {
+      final nowMins = now.hour * 60 + now.minute;
+      final roundedNextHalf = ((nowMins + 29) ~/ 30) * 30;
+      if (roundedNextHalf >= slotStart &&
+          roundedNextHalf + duration <= slotEnd) {
+        candidateStart = roundedNextHalf;
+      }
+    }
+
+    bool overlaps(int startMin, int endMin) {
+      final s = dayStart.add(Duration(minutes: startMin));
+      final e = dayStart.add(Duration(minutes: endMin));
+      for (final other in scheduledEvents) {
+        if (other.id == event.id) continue;
+        if (other.startTime.isBefore(e) && other.endTime.isAfter(s)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    var chosenStart = candidateStart;
+    var foundFree = false;
+    for (int m = candidateStart; m + duration <= slotEnd; m += 30) {
+      if (!overlaps(m, m + duration)) {
+        chosenStart = m;
+        foundFree = true;
+        break;
+      }
+    }
+    if (!foundFree) {
+      for (int m = slotStart; m < candidateStart && m + duration <= slotEnd; m += 30) {
+        if (!overlaps(m, m + duration)) {
+          chosenStart = m;
+          foundFree = true;
+          break;
+        }
+      }
+    }
+    return clampSameDayRange(day, chosenStart ~/ 60, chosenStart % 60, duration);
+  }
+
+  void togglePeriodSlotCollapsed(String slotId) {
+    final next = Set<String>.from(state.collapsedPeriodSlotIds);
+    if (!next.add(slotId)) {
+      next.remove(slotId);
+    }
+    _save(state.copyWith(collapsedPeriodSlotIds: next));
+  }
+
+  static bool _prefersAfterPeriod(String title) {
+    const afterHints = <String>['睡前', '复盘', '夜', '晚饭', '洗澡'];
+    return afterHints.any(title.contains);
+  }
+
+  static List<String> _insertKeyIntoOrder(
+    List<String> order,
+    String key, {
+    String? periodSlotId,
+    required String title,
+    required bool afterPeriod,
+  }) {
+    final copy = List<String>.from(order);
+    if (copy.contains(key)) return copy;
+    if (periodSlotId != null && periodSlotId.isNotEmpty) {
+      final pIdx = copy.indexOf('p:$periodSlotId');
+      if (pIdx >= 0) {
+        copy.insert(afterPeriod ? pIdx + 1 : pIdx, key);
+        return copy;
+      }
+    }
+    copy.add(key);
+    return copy;
+  }
+
+  /// 解析当日统一节点流（时间段与触发器同一级别、可自由混排）。
+  List<UnifiedFlowNode> resolveUnifiedFlowNodes(DateTime day) {
+    final activePeriods = state.activePeriodSlots;
+    final activeTriggers = resolveDay(day).activeNodes;
+    final periodItems = <UnifiedFlowNode>[
+      for (final slot in activePeriods) UnifiedFlowNode.period(slot),
+    ];
+    final triggerItems = <UnifiedFlowNode>[
+      for (final node in activeTriggers) UnifiedFlowNode.trigger(node),
+    ];
+
+    final byOrderKey = <String, UnifiedFlowNode>{
+      for (final item in periodItems) item.orderKey: item,
+      for (final item in triggerItems) item.orderKey: item,
+    };
+
+    final result = <UnifiedFlowNode>[];
+    final placedKeys = <String>{};
+
+    if (state.unifiedNodeOrder.isNotEmpty) {
+      for (final key in state.unifiedNodeOrder) {
+        final item = byOrderKey[key];
+        if (item != null && placedKeys.add(item.orderKey)) {
+          result.add(item);
+        }
+      }
+    }
+
+    // 尚未登记顺序的新时段按 startMinutes 插入（无历史顺序时直接奠定基础骨架）
+    for (final pItem in periodItems) {
+      if (!placedKeys.add(pItem.orderKey)) continue;
+      final slot = pItem.periodSlot!;
+      var insertAt = result.length;
+      for (int i = 0; i < result.length; i++) {
+        final existingSlot = result[i].periodSlot;
+        if (existingSlot != null &&
+            existingSlot.startMinutes > slot.startMinutes) {
+          insertAt = i;
+          break;
+        }
+      }
+      result.insert(insertAt, pItem);
+    }
+
+    // 尚未登记顺序的触发器按所属时段插入自然动线位置
+    for (final tItem in triggerItems) {
+      if (!placedKeys.add(tItem.orderKey)) continue;
+      final trig = tItem.triggerNode!;
+      final inferredSlotId =
+          (trig.periodSlotId != null && trig.periodSlotId!.isNotEmpty)
+          ? trig.periodSlotId
+          : inferPeriodSlotIdForTrigger(trig.title, activePeriods);
+      if (inferredSlotId != null) {
+        final pIdx = result.indexWhere(
+          (n) => n.isPeriod && n.periodSlot!.id == inferredSlotId,
+        );
+        if (pIdx >= 0) {
+          final insertIdx = _prefersAfterPeriod(trig.title) ? pIdx + 1 : pIdx;
+          result.insert(insertIdx, tItem);
+          continue;
+        }
+      }
+      result.add(tItem);
+    }
+
+    return result;
+  }
+
+  /// 在统一节点流中调整任意时间段或触发器的前后顺序并持久化。
+  void reorderUnifiedNodes(DateTime day, int oldIndex, int newIndex) {
+    final current = resolveUnifiedFlowNodes(day);
+    if (oldIndex < 0 || oldIndex >= current.length) return;
+    final targetIndex = newIndex.clamp(0, current.length - 1);
+    if (targetIndex == oldIndex) return;
+
+    final moved = current.removeAt(oldIndex);
+    current.insert(targetIndex, moved);
+    final nextOrder = current.map((n) => n.orderKey).toList(growable: false);
+
+    // 同步维护各自底层列表的活跃顺序
+    final reorderedActivePeriods = <PeriodSlot>[
+      for (final n in current)
+        if (n.isPeriod) n.periodSlot!,
+    ];
+    final archivedPeriods = state.archivedPeriodSlots;
+    final nextPeriodSlots = <PeriodSlot>[
+      ...reorderedActivePeriods,
+      ...archivedPeriods,
+    ];
+
+    final dayData = _ensureDayData(day);
+    final reorderedActiveTriggers = <TriggerNode>[
+      for (final n in current)
+        if (n.isTrigger) n.triggerNode!,
+    ];
+    final archivedTriggers = dayData.archivedNodes;
+    final key = formatAxisDateKey(day);
+    final nextDays = Map<String, ChainDayData>.from(state.chainDays)
+      ..[key] = dayData.copyWith(
+        nodes: <TriggerNode>[...reorderedActiveTriggers, ...archivedTriggers],
+      );
+
+    _save(
+      state.copyWith(
+        unifiedNodeOrder: nextOrder,
+        periodSlots: nextPeriodSlots,
+        chainDays: nextDays,
+      ),
+    );
+  }
+
+  /// 节点内事件稳定排序：凡带显式时刻的日程严格按时间升序排在前，无时刻日程排在后并保持原有顺序。
+  static List<Event> sortNodeEvents(
+    List<Event> items,
+    EventAxisState axisState,
+  ) {
+    if (items.length <= 1) return List<Event>.from(items);
+    final indexed = <({Event event, int idx})>[
+      for (int i = 0; i < items.length; i++) (event: items[i], idx: i),
+    ];
+    indexed.sort((a, b) {
+      final aTimed = axisState.explicitTimedEventIds.contains(a.event.id);
+      final bTimed = axisState.explicitTimedEventIds.contains(b.event.id);
+      if (aTimed && bTimed) {
+        final aMin = a.event.startTime.hour * 60 + a.event.startTime.minute;
+        final bMin = b.event.startTime.hour * 60 + b.event.startTime.minute;
+        if (aMin != bMin) return aMin.compareTo(bMin);
+        final cmp = a.event.startTime.compareTo(b.event.startTime);
+        if (cmp != 0) return cmp;
+        return a.idx.compareTo(b.idx);
+      }
+      if (aTimed != bTimed) return aTimed ? -1 : 1;
+      return a.idx.compareTo(b.idx);
+    });
+    return <Event>[for (final entry in indexed) entry.event];
+  }
+
+  /// 将当日事件按统一节点流分组，并对每个节点执行时间升序排序：
+  /// 1. 已绑定到活跃触发器的事件归入对应触发器；
+  /// 2. 其余事件（含刻度轴新建的带时刻日程）按时间匹配归入时段节点。
+  static Map<String, List<Event>> groupEventsByUnifiedNodes(
+    List<Event> dayEvents,
+    List<UnifiedFlowNode> nodes,
+    EventAxisState axisState,
+  ) {
+    final grouped = <String, List<Event>>{
+      for (final node in nodes) node.nodeKey: <Event>[],
+    };
+    final eventsById = <String, Event>{
+      for (final ev in dayEvents) ev.id: ev,
+    };
+    final assignedIds = <String>{};
+
+    for (final node in nodes) {
+      if (!node.isTrigger) continue;
+      final trig = node.triggerNode!;
+      final bucket = grouped[node.nodeKey]!;
+      for (final evId in trig.eventIds) {
+        final ev = eventsById[evId];
+        if (ev != null && assignedIds.add(ev.id)) {
+          bucket.add(ev);
+        }
+      }
+    }
+
+    final activePeriods = <PeriodSlot>[
+      for (final node in nodes)
+        if (node.isPeriod) node.periodSlot!,
+    ];
+    if (activePeriods.isNotEmpty) {
+      for (final ev in dayEvents) {
+        if (assignedIds.contains(ev.id)) continue;
+        final matched = matchPeriodSlot(ev.startTime, activePeriods);
+        grouped['p:${matched.id}']?.add(ev);
+      }
+    }
+
+    for (final entry in grouped.entries.toList(growable: false)) {
+      grouped[entry.key] = sortNodeEvents(entry.value, axisState);
+    }
+    return grouped;
   }
 
   /// 为「行为链」节点内新建动作计算合理的时间位置，保证切回刻度时间轴或时段时自然分布。

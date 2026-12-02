@@ -24,6 +24,8 @@ import 'event_block.dart';
 import 'inline_input_card.dart';
 import 'item_meta_badges.dart';
 
+export 'template_library_sheet.dart' show showChainTemplatesSheet;
+
 /// 视图三：「行为链」贯穿细线专注视图（参照 `code_artifact.html` 方案 A）：
 /// - 左侧 `52dp` 时间/引导轴贯穿全部触发点节点与动作卡片，触发点头部采用圆点 + 标题 + 贯穿 1dp 横线 + 完成统计；
 /// - 触发点（阶段骨架）增删改排与模板库独占留在左侧弹性拉出面板（[InteractiveSwipeNodeDeck]），主页面不铺陈节点管理按钮；
@@ -38,11 +40,15 @@ class BehaviorChainView extends ConsumerStatefulWidget {
     required this.day,
     required this.events,
     this.onOpenDeck,
+    this.onJumpToTimeline,
+    this.onOpenInbox,
   });
 
   final DateTime day;
   final List<Event> events;
   final VoidCallback? onOpenDeck;
+  final ValueChanged<Event>? onJumpToTimeline;
+  final VoidCallback? onOpenInbox;
 
   @override
   ConsumerState<BehaviorChainView> createState() => _BehaviorChainViewState();
@@ -202,19 +208,47 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
         final nodeId = _editingNodeId;
         Event? created;
         if (nodeId != null && rawText.isNotEmpty) {
+          final axisState = ref.read(eventAxisProvider);
           final resolved = axis.resolveDay(widget.day);
           final activeNodes = resolved.activeNodes;
           final nodeIdx = activeNodes.indexWhere((n) => n.id == nodeId);
-          final existingInNode = nodeIdx >= 0
-              ? activeNodes[nodeIdx].eventIds.length
+          final targetNode = nodeIdx >= 0 ? activeNodes[nodeIdx] : null;
+          final existingInNode = targetNode != null
+              ? targetNode.eventIds.length
               : 0;
-          final range = EventAxisNotifier.buildChainEventRange(
-            widget.day,
-            nodeIdx < 0 ? 0 : nodeIdx,
-            activeNodes.length,
-            existingInNode,
-            settings.defaultDurationMinutes,
-          );
+          final activeSlots = axisState.activePeriodSlots;
+          final boundSlot = targetNode?.periodSlotId == null
+              ? null
+              : activeSlots
+                    .where((s) => s.id == targetNode!.periodSlotId)
+                    .firstOrNull;
+          final ({DateTime start, DateTime end}) range;
+          if (boundSlot != null) {
+            final slotCount = widget.events
+                .where(
+                  (e) =>
+                      EventAxisNotifier.matchPeriodSlot(
+                        e.startTime,
+                        activeSlots,
+                      ).id ==
+                      boundSlot.id,
+                )
+                .length;
+            range = EventAxisNotifier.buildSlotEventRange(
+              widget.day,
+              boundSlot,
+              settings.defaultDurationMinutes,
+              existingCountInSlot: slotCount,
+            );
+          } else {
+            range = EventAxisNotifier.buildChainEventRange(
+              widget.day,
+              nodeIdx < 0 ? 0 : nodeIdx,
+              activeNodes.length,
+              existingInNode,
+              settings.defaultDurationMinutes,
+            );
+          }
           created = Event.create(
             title: rawText,
             startTime: range.start,
@@ -457,6 +491,10 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
     final scaffoldBg = Theme.of(context).scaffoldBackgroundColor;
     final isSingleCategory = visibleNodes.length == 1;
     final singleNode = isSingleCategory ? visibleNodes.first : null;
+    final unboundCount = EventAxisNotifier.unboundEventsForDay(
+      widget.events,
+      dayData,
+    ).length;
 
     return Column(
       children: <Widget>[
@@ -518,6 +556,24 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
                             guideLineColor: guideLineColor,
                             scaffoldBg: scaffoldBg,
                           ),
+                      if (unboundCount > 0 &&
+                          focusedNode == null &&
+                          widget.onOpenInbox != null)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(
+                            AppConstants.lg,
+                            AppConstants.md,
+                            AppConstants.lg,
+                            AppConstants.xs,
+                          ),
+                          child: _buildUnboundBanner(
+                            unboundCount: unboundCount,
+                            minTarget: minTarget,
+                            scheme: scheme,
+                            textTheme: textTheme,
+                            tokens: tokens,
+                          ),
+                        ),
                     ],
                   ),
                 ),
@@ -602,9 +658,60 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
     );
   }
 
+  Widget _buildUnboundBanner({
+    required int unboundCount,
+    required double minTarget,
+    required ColorScheme scheme,
+    required TextTheme textTheme,
+    required TimelineTokens tokens,
+  }) {
+    return Material(
+      key: const Key('chainUnboundBanner'),
+      color: scheme.surfaceContainerLow,
+      borderRadius: BorderRadius.circular(_cardRadius),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: widget.onOpenInbox,
+        child: Container(
+          constraints: BoxConstraints(minHeight: minTarget),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(_cardRadius),
+            border: Border.all(
+              color: scheme.outlineVariant.withValues(alpha: 0.7),
+            ),
+          ),
+          child: Row(
+            children: <Widget>[
+              Icon(Icons.inbox_outlined, size: 18, color: scheme.primary),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  '还有 $unboundCount 条日程未归入触发点 · 点此整理',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurface,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: tokens.axisLabel,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildTrackHeader({
     required BuildContext context,
     required String title,
+    String? periodLabel,
     required Color dotColor,
     required bool isFirst,
     required bool isActiveNode,
@@ -684,14 +791,33 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
                                 constraints: BoxConstraints(
                                   maxWidth: maxTitleWidth,
                                 ),
-                                child: Text(
-                                  title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: AppTextStyles.blockTitle.copyWith(
-                                    fontWeight: FontWeight.w700,
-                                    color: scheme.onSurface,
-                                  ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: <Widget>[
+                                    Flexible(
+                                      child: Text(
+                                        title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: AppTextStyles.blockTitle.copyWith(
+                                          fontWeight: FontWeight.w700,
+                                          color: scheme.onSurface,
+                                        ),
+                                      ),
+                                    ),
+                                    if (periodLabel != null &&
+                                        periodLabel.isNotEmpty) ...<Widget>[
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        '· $periodLabel',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: AppTextStyles.metaText.copyWith(
+                                          color: tokens.axisLabel,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
                                 ),
                               ),
                               if (hasCounter) ...<Widget>[
@@ -735,6 +861,7 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
   Widget _buildTrackSlot({
     Key? key,
     String? timeLabel,
+    VoidCallback? onTapTime,
     required TimelineTokens tokens,
     required Color guideLineColor,
     required Color scaffoldBg,
@@ -744,6 +871,24 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
   }) {
     const axisCenterX = AppConstants.timeAxisWidth / 2;
     final hasTime = timeLabel != null && timeLabel.isNotEmpty;
+
+    final timePill = Container(
+      color: scaffoldBg,
+      padding: const EdgeInsets.symmetric(
+        horizontal: 4,
+        vertical: 3,
+      ),
+      child: Text(
+        timeLabel ?? '',
+        textAlign: TextAlign.center,
+        style: AppTextStyles.axisTick.copyWith(
+          color: tokens.axisLabel,
+          fontWeight: FontWeight.w600,
+          decoration: onTapTime != null ? TextDecoration.underline : null,
+          decorationStyle: TextDecorationStyle.dotted,
+        ),
+      ),
+    );
 
     return Stack(
       key: key,
@@ -769,21 +914,25 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
                 width: AppConstants.timeAxisWidth,
                 child: hasTime
                     ? Center(
-                        child: Container(
-                          color: scaffoldBg,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 3,
-                            vertical: 2,
-                          ),
-                          child: Text(
-                            timeLabel,
-                            textAlign: TextAlign.center,
-                            style: AppTextStyles.axisTick.copyWith(
-                              color: tokens.axisLabel,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
+                        child: onTapTime != null
+                            ? Tooltip(
+                                message: '在刻度轴定位到 $timeLabel',
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(6),
+                                  onTap: () {
+                                    unawaited(HapticFeedback.selectionClick());
+                                    onTapTime();
+                                  },
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 6,
+                                      horizontal: 2,
+                                    ),
+                                    child: timePill,
+                                  ),
+                                ),
+                              )
+                            : timePill,
                       )
                     : const SizedBox.shrink(),
               ),
@@ -820,6 +969,12 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
     final dotColor = allNodeDone ? const Color(0xFF10B981) : nodeBase;
     final topPad = isFirst ? 8.0 : 20.0;
     final isBatchThisNode = _batchNodeId == node.id;
+    final boundSlotLabel = node.periodSlotId == null
+        ? null
+        : axisState.activePeriodSlots
+              .where((s) => s.id == node.periodSlotId)
+              .firstOrNull
+              ?.label;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -827,6 +982,7 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
         _buildTrackHeader(
           context: context,
           title: node.title,
+          periodLabel: boundSlotLabel,
           dotColor: dotColor,
           isFirst: isFirst,
           isActiveNode: isActiveNode,
@@ -898,6 +1054,11 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
               timeLabel: axisState.explicitTimedEventIds.contains(ev.id)
                   ? TimeUtils.hhmm(ev.startTime)
                   : '',
+              onTapTime:
+                  axisState.explicitTimedEventIds.contains(ev.id) &&
+                      widget.onJumpToTimeline != null
+                  ? () => widget.onJumpToTimeline!(ev)
+                  : null,
               tokens: tokens,
               guideLineColor: guideLineColor,
               scaffoldBg: scaffoldBg,
@@ -1801,252 +1962,3 @@ class _ChainDashedRRectPainter extends CustomPainter {
       oldDelegate.strokeWidth != strokeWidth;
 }
 
-/// 专属「行为链模板库」底部弹层（从左侧「行为节点」面板呼出）。
-Future<void> showChainTemplatesSheet({
-  required BuildContext context,
-  required WidgetRef ref,
-  required DateTime day,
-  required void Function(String templateName, ChainDayData? previousSnapshot)
-  onApplied,
-}) {
-  return showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
-        ? AnimationStyle.noAnimation
-        : null,
-    builder: (sheetContext) => _ChainTemplatesSheet(
-      day: day,
-      onApplied: (name, snap) {
-        Navigator.of(sheetContext).pop();
-        onApplied(name, snap);
-      },
-    ),
-  );
-}
-
-class _ChainTemplatesSheet extends ConsumerStatefulWidget {
-  const _ChainTemplatesSheet({required this.day, required this.onApplied});
-
-  final DateTime day;
-  final void Function(String templateName, ChainDayData? previousSnapshot)
-  onApplied;
-
-  @override
-  ConsumerState<_ChainTemplatesSheet> createState() =>
-      _ChainTemplatesSheetState();
-}
-
-class _ChainTemplatesSheetState extends ConsumerState<_ChainTemplatesSheet> {
-  final _nameController = TextEditingController();
-
-  @override
-  void dispose() {
-    _nameController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final axisState = ref.watch(eventAxisProvider);
-    final axis = ref.read(eventAxisProvider.notifier);
-    final curNodes = axis.resolveDay(widget.day).activeNodes;
-    final minTarget = UiScale.minTouchTargetOf(context);
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-
-    return Padding(
-      padding: EdgeInsets.only(
-        bottom: MediaQuery.viewInsetsOf(context).bottom,
-      ),
-      child: DraggableScrollableSheet(
-        expand: false,
-        initialChildSize: 0.72,
-        minChildSize: 0.45,
-        maxChildSize: 0.92,
-        builder: (context, scrollController) => ListView(
-          controller: scrollController,
-          padding: const EdgeInsets.fromLTRB(
-            AppConstants.lg,
-            AppConstants.sm,
-            AppConstants.lg,
-            AppConstants.xl,
-          ),
-          children: <Widget>[
-            AppSheetHeader(
-              title: '行为链模板库',
-              onClose: () => Navigator.of(context).pop(),
-            ),
-            const SizedBox(height: AppConstants.sm),
-            AppSurfaceCard(
-              color: scheme.surfaceContainerLowest,
-              borderRadius: 12,
-              padding: const EdgeInsets.all(AppConstants.md),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  Text(
-                    '将 ${TimeUtils.monthDay(widget.day)} 的触发点骨架（${curNodes.length} 个节点）存为新模板',
-                    style: textTheme.labelMedium?.copyWith(
-                      color: context.timelineTokens.axisLabel,
-                    ),
-                  ),
-                  const SizedBox(height: AppConstants.sm),
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: TextField(
-                          key: const Key('newTemplateNameInput'),
-                          controller: _nameController,
-                          maxLength: 20,
-                          decoration: const InputDecoration(
-                            hintText: '输入模板名称，例如：考试周冲刺',
-                            counterText: '',
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: AppConstants.sm),
-                      FilledButton(
-                        key: const Key('saveTemplateBtn'),
-                        style: FilledButton.styleFrom(
-                          minimumSize: Size(minTarget, minTarget),
-                        ),
-                        onPressed: curNodes.isEmpty
-                            ? null
-                            : () {
-                                final saved = axis.saveCurrentAsTemplate(
-                                  widget.day,
-                                  _nameController.text,
-                                );
-                                if (saved != null) {
-                                  _nameController.clear();
-                                }
-                              },
-                        child: const Text('保存'),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: AppConstants.md),
-            for (final tpl in axisState.templates) ...<Widget>[
-              AppSurfaceCard(
-                key: ValueKey<String>('templateCard-${tpl.id}'),
-                color: scheme.surfaceContainerLowest,
-                borderRadius: 12,
-                padding: const EdgeInsets.all(AppConstants.md),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        Expanded(
-                          child: Row(
-                            children: <Widget>[
-                              Flexible(
-                                child: Text(
-                                  tpl.name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: textTheme.bodyMedium?.copyWith(
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: AppConstants.sm),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: scheme.surfaceContainerHigh,
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                                child: Text(
-                                  '${tpl.builtin ? '内置' : '自定义'} · ${tpl.triggers.length} 节点',
-                                  style: AppTextStyles.axisTick.copyWith(
-                                    color: context.timelineTokens.axisLabel,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        if (!tpl.builtin)
-                          TextButton(
-                            key: ValueKey<String>('deleteTpl-${tpl.id}'),
-                            style: TextButton.styleFrom(
-                              minimumSize: Size(minTarget, minTarget),
-                              foregroundColor: scheme.error,
-                            ),
-                            onPressed: () => axis.deleteTemplate(tpl.id),
-                            child: const Text('删除'),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: AppConstants.sm),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: <Widget>[
-                        for (final title in tpl.triggers)
-                          Chip(
-                            label: Text(title, style: textTheme.labelMedium),
-                            visualDensity: VisualDensity.compact,
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: AppConstants.sm),
-                    Row(
-                      children: <Widget>[
-                        Expanded(
-                          child: FilledButton.tonal(
-                            key: ValueKey<String>('applyReplace-${tpl.id}'),
-                            style: FilledButton.styleFrom(
-                              minimumSize: Size(minTarget, minTarget),
-                            ),
-                            onPressed: () {
-                              final snap = axis.applyTemplate(
-                                widget.day,
-                                tpl.id,
-                                replace: true,
-                              );
-                              widget.onApplied(tpl.name, snap);
-                            },
-                            child: const Text('替换当天骨架'),
-                          ),
-                        ),
-                        const SizedBox(width: AppConstants.sm),
-                        Expanded(
-                          child: OutlinedButton(
-                            key: ValueKey<String>('applyAppend-${tpl.id}'),
-                            style: OutlinedButton.styleFrom(
-                              minimumSize: Size(minTarget, minTarget),
-                            ),
-                            onPressed: () {
-                              final snap = axis.applyTemplate(
-                                widget.day,
-                                tpl.id,
-                                replace: false,
-                              );
-                              widget.onApplied(tpl.name, snap);
-                            },
-                            child: const Text('追加到末尾'),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: AppConstants.sm),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-}

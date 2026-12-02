@@ -3,12 +3,11 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
-/// 事项优先级（四档）。
+/// 事项优先级（三档：不重要 / 重要 / 非常重要）。
 enum ItemPriority {
-  none('none', '无', null),
-  low('low', '低', Color(0xFF3B82F6)),
-  medium('medium', '中', Color(0xFFF59E0B)),
-  high('high', '高', Color(0xFFEF4444));
+  none('none', '不重要', null),
+  medium('medium', '重要', Color(0xFFF59E0B)),
+  high('high', '非常重要', Color(0xFFEF4444));
 
   const ItemPriority(this.storageKey, this.label, this.accentColor);
 
@@ -16,10 +15,16 @@ enum ItemPriority {
   final String label;
   final Color? accentColor;
 
-  static ItemPriority fromStorageKey(String? raw) => values.firstWhere(
-    (e) => e.storageKey == raw,
-    orElse: () => ItemPriority.none,
-  );
+  bool get isImportant => this != ItemPriority.none;
+
+  IconData get flagIcon =>
+      this == ItemPriority.none ? Icons.flag_outlined : Icons.flag_rounded;
+
+  static ItemPriority fromStorageKey(String? raw) => switch (raw) {
+    'high' => ItemPriority.high,
+    'medium' => ItemPriority.medium,
+    _ => ItemPriority.none,
+  };
 }
 
 /// 重复周期规则。

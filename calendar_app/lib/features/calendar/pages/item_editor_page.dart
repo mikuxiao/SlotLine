@@ -14,6 +14,7 @@ import '../../../core/utils/media_picker.dart';
 import '../../../core/utils/time_utils.dart';
 import '../../../core/widgets/app_ui_kit.dart';
 import '../../../core/widgets/ui_scale.dart';
+import '../../../data/models/event_axis_models.dart';
 import '../../../data/models/event_model.dart';
 import '../../../data/models/file_shelf_models.dart';
 import '../../../data/models/item_meta_model.dart';
@@ -23,13 +24,15 @@ import '../../../providers/file_shelf_provider.dart';
 import '../../../providers/item_meta_provider.dart';
 import '../../../providers/providers.dart';
 import '../../../providers/settings_provider.dart';
+import '../widgets/node_category_deck.dart';
+import '../widgets/node_editor_sheet.dart';
 
 /// 方案 4：统一独立全屏编辑页（日程与文件栏待办共用）。
 ///
 /// - 吸顶固定顶栏：取消 / 标题 / 复制 / 保存；
 /// - 页面任意非横滚区域向左滑（右→左）达到阈值即自动保存并直接返回；
-/// - 完整支持 16 项字段：标题、备注、复制、分类(移动)、重复、提醒、颜色、时长、日期、时间、
-///   优先级、开始和截止、标签、前置、后续、添加链接、添加图片。
+/// - 四层内聚分类卡片（内容与标识 / 时间、分类与重复提醒 / 属性与关联 / 附件与删除），
+///   支持日程 ↔ 文件栏双向流转与时段/触发点一步快选及就地新建。
 Future<void> showEventEditorPage(BuildContext context, Event event) async {
   await Navigator.of(context).push<void>(
     MaterialPageRoute<void>(
@@ -99,7 +102,12 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
   late List<ItemLink> _links;
   late List<String> _imagePaths;
 
-  bool _timeAccordionOpen = true;
+  Event? _linkedEvent;
+
+  bool _colorPaletteOpen = false;
+  late bool _locationExpanded;
+  bool _timeAccordionOpen = false;
+  bool _tagEditorOpen = false;
   bool _addingLink = false;
   bool _saving = false;
   String? _error;
@@ -131,6 +139,7 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
       _titleCtrl = TextEditingController(text: ev.title);
       _locationCtrl = TextEditingController(text: ev.location ?? '');
       _notesCtrl = TextEditingController(text: ev.notes ?? '');
+      _locationExpanded = (ev.location ?? '').trim().isNotEmpty;
       _start = ev.startTime;
       _end = ev.endTime;
       _isAllDay = ev.isAllDay;
@@ -138,16 +147,17 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
       final axisNotifier = ref.read(eventAxisProvider.notifier);
       _hasExplicitTime = axisNotifier.hasExplicitTime(ev.id);
       final dayData = axisNotifier.resolveDay(ev.startTime);
-      _triggerNodeId = dayData.nodes
-          .where((n) => n.eventIds.contains(ev.id))
-          .firstOrNull
-          ?.id;
+      _triggerNodeId = EventAxisNotifier.findTriggerNodeForEvent(
+        ev.id,
+        dayData,
+      )?.id;
       _todoScheduleEnabled = true;
     } else {
       final todo = widget.todo!;
       _titleCtrl = TextEditingController(text: todo.title);
       _locationCtrl = TextEditingController(text: todo.location ?? '');
       _notesCtrl = TextEditingController(text: todo.notes ?? '');
+      _locationExpanded = (todo.location ?? '').trim().isNotEmpty;
       _colorArgb = todo.colorArgb;
       _folderId = todo.folderId;
       _isAllDay = false;
@@ -162,7 +172,17 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
           _start.add(
             Duration(minutes: ref.read(settingsProvider).defaultDurationMinutes),
           );
+      final linkedId = todo.linkedEventId;
+      if (linkedId != null && linkedId.isNotEmpty) {
+        unawaited(_loadLinkedEvent(linkedId));
+      }
     }
+  }
+
+  Future<void> _loadLinkedEvent(String eventId) async {
+    final ev = await ref.read(eventRepositoryProvider).getById(eventId);
+    if (!mounted || ev == null) return;
+    setState(() => _linkedEvent = ev);
   }
 
   @override
@@ -189,7 +209,39 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
     imagePaths: List<String>.unmodifiable(_imagePaths),
   );
 
+  int _effectiveDurationMinutes() {
+    final raw = _end.difference(_start).inMinutes;
+    return raw >= AppConstants.minEventMinutes
+        ? raw
+        : ref.read(settingsProvider).defaultDurationMinutes;
+  }
+
   void _changeTime(bool isStart, DateTime value) {
+    final prevStart = _start;
+    String? remappedNodeId = _triggerNodeId;
+    if (_isEvent &&
+        isStart &&
+        _triggerNodeId != null &&
+        !TimeUtils.isSameDay(prevStart, value)) {
+      final axisNotifier = ref.read(eventAxisProvider.notifier);
+      final oldTitle = axisNotifier
+          .resolveDay(prevStart)
+          .nodes
+          .where((n) => n.id == _triggerNodeId)
+          .firstOrNull
+          ?.title;
+      if (oldTitle == null) {
+        remappedNodeId = null;
+      } else {
+        remappedNodeId = axisNotifier
+            .resolveDay(value)
+            .activeNodes
+            .where((n) => n.title == oldTitle)
+            .firstOrNull
+            ?.id;
+      }
+    }
+
     setState(() {
       if (isStart) {
         final duration = _end.difference(_start);
@@ -199,9 +251,83 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
               ? duration
               : const Duration(minutes: AppConstants.defaultDurationMinutes),
         );
+        _triggerNodeId = remappedNodeId;
       } else {
         _end = value;
       }
+      _hasExplicitTime = true;
+      _error = null;
+    });
+  }
+
+  /// 切换日程归属时段：复用智能槽位计算，保留原时长且不强行改动显式时刻开关。
+  void _moveEventToSlot(PeriodSlot slot) {
+    final keepDuration = _effectiveDurationMinutes();
+    final range = EventAxisNotifier.buildSlotEventRange(
+      _start,
+      slot,
+      keepDuration,
+    );
+    final dayEnd = DateTime(_start.year, _start.month, _start.day, 23, 59);
+    var nextEnd = range.start.add(Duration(minutes: keepDuration));
+    if (nextEnd.isAfter(dayEnd)) {
+      nextEnd = dayEnd;
+    }
+    if (nextEnd.difference(range.start).inMinutes <
+        AppConstants.minEventMinutes) {
+      nextEnd = range.end;
+    }
+    setState(() {
+      _start = range.start;
+      _end = nextEnd;
+      _error = null;
+    });
+  }
+
+  /// 选中触发点并在「清单模式」下自动联动对应时段归组。
+  void _selectTriggerNode(TriggerNode? node) {
+    final targetSlotId = node?.periodSlotId;
+    if (node == null || targetSlotId == null || _hasExplicitTime) {
+      setState(() => _triggerNodeId = node?.id);
+      return;
+    }
+    final slots = ref.read(eventAxisProvider).activePeriodSlots;
+    final targetSlot = slots.where((s) => s.id == targetSlotId).firstOrNull;
+    final currentMatched = EventAxisNotifier.matchPeriodSlotOrNull(
+      _start,
+      slots,
+    );
+    if (targetSlot == null || currentMatched?.id == targetSlot.id) {
+      setState(() => _triggerNodeId = node.id);
+      return;
+    }
+    setState(() => _triggerNodeId = node.id);
+    _moveEventToSlot(targetSlot);
+  }
+
+  /// 切换「设定具体时刻」：从清单排入刻度轴时主动避让当日已排程块。
+  void _toggleExplicitTime(bool next) {
+    if (!next || _hasExplicitTime) {
+      setState(() => _hasExplicitTime = next);
+      return;
+    }
+    final dayEvents = ref.read(eventsProvider(_start)).value ?? const <Event>[];
+    final axisState = ref.read(eventAxisProvider);
+    final scheduled = EventAxisNotifier.scheduledEventsForDay(
+      dayEvents,
+      axisState,
+    );
+    final suggested = EventAxisNotifier.suggestScheduleRange(
+      _start,
+      widget.event!.copyWith(startTime: _start, endTime: _end),
+      scheduled,
+      axisState.activePeriodSlots,
+      ref.read(settingsProvider).defaultDurationMinutes,
+      DateTime.now(),
+    );
+    setState(() {
+      _start = suggested.start;
+      _end = suggested.end;
       _hasExplicitTime = true;
       _error = null;
     });
@@ -332,9 +458,8 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
       });
       return;
     }
-    if (result.supported) return; // 用户在系统相册取消选择
+    if (result.supported) return;
 
-    // 测试或桌面端未挂载原生图片通道时提供手动路径输入兜底。
     final entered = await showDialog<String>(
       context: context,
       builder: (_) => const _ManualImagePathDialog(),
@@ -345,6 +470,24 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
     });
   }
 
+  Future<void> _createTriggerInline() async {
+    final result = await showNodeEditorSheet(
+      context: context,
+      ref: ref,
+      day: _start,
+    );
+    if (!mounted ||
+        result == null ||
+        result.action != NodeEditorAction.saved) {
+      return;
+    }
+    if (result.triggerNode != null) {
+      _selectTriggerNode(result.triggerNode);
+    } else if (result.periodSlot != null) {
+      _moveEventToSlot(result.periodSlot!);
+    }
+  }
+
   Future<void> _pickCategoryOrMove() async {
     if (_isEvent) {
       await _pickEventClassificationSheet();
@@ -353,71 +496,89 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
     }
   }
 
+  ShelfTodo? _findLinkedTodoForCurrentEvent(FileShelfState shelfState) {
+    if (!_isEvent) return null;
+    final eventId = widget.event!.id;
+    return shelfState.todos
+        .where((t) => t.linkedEventId == eventId)
+        .firstOrNull;
+  }
+
+  String _formatFolderBreadcrumb(FileShelfState shelfState, String? folderId) {
+    final path = shelfState.breadcrumbPath(folderId);
+    if (path.isEmpty) return '文件栏（根目录）';
+    return path.map((f) => f.name).join(' / ');
+  }
+
   Future<void> _pickEventClassificationSheet() async {
     final axisState = ref.read(eventAxisProvider);
     final slots = axisState.activePeriodSlots;
-    final dayData = ref
-        .read(eventAxisProvider.notifier)
-        .resolveDay(_start);
+    final dayData = ref.read(eventAxisProvider.notifier).resolveDay(_start);
     final nodes = dayData.activeNodes;
     final target = UiScale.minTouchTargetOf(context);
-    final matchedSlot = EventAxisNotifier.matchPeriodSlot(_start, slots);
+    final matchedSlot = EventAxisNotifier.matchPeriodSlotOrNull(_start, slots);
 
-    await showModalBottomSheet<void>(
+    final action = await showModalBottomSheet<String>(
       context: context,
       useSafeArea: true,
-      builder: (sheetContext) => SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              AppSheetHeader(
-                title: '分类 / 归属时段与触发点',
-                onClose: () => Navigator.of(sheetContext).pop(),
-              ),
-              const SizedBox(height: 8),
-              const AppSectionHeader('移动到时段'),
-              for (final slot in slots)
-                ListTile(
-                  key: ValueKey<String>('editorMoveSlot-${slot.id}'),
-                  minTileHeight: target,
-                  leading: Icon(
-                    Icons.schedule_rounded,
-                    color: Color(slot.colorArgb),
-                  ),
-                  title: Text('${slot.label}（${slot.rangeLabel}）'),
-                  selected: matchedSlot.id == slot.id,
-                  onTap: () {
-                    Navigator.of(sheetContext).pop();
-                    final dur = _end.difference(_start);
-                    final safeMins = slot.startMinutes.clamp(
-                      0,
-                      AppConstants.minutesPerDay - 30,
-                    );
-                    final nextStart = DateTime(
-                      _start.year,
-                      _start.month,
-                      _start.day,
-                      safeMins ~/ 60,
-                      safeMins % 60,
-                    );
-                    setState(() {
-                      _start = nextStart;
-                      _end = nextStart.add(
-                        dur.inMinutes >= AppConstants.minEventMinutes
-                            ? dur
-                            : const Duration(
-                                minutes: AppConstants.defaultDurationMinutes,
-                              ),
-                      );
-                    });
-                  },
+      isScrollControlled: true,
+      builder: (sheetContext) {
+        final shelfState = ref.watch(fileShelfProvider);
+        final linkedTodo = _findLinkedTodoForCurrentEvent(shelfState);
+        return SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                AppSheetHeader(
+                  title: '分类 / 归属与流转',
+                  onClose: () => Navigator.of(sheetContext).pop(),
                 ),
-              if (nodes.isNotEmpty) ...<Widget>[
-                const SizedBox(height: 12),
-                const AppSectionHeader('归入行为链触发点'),
+                const SizedBox(height: 8),
+                if (slots.isNotEmpty) ...<Widget>[
+                  const AppSectionHeader('移动到时段（保持原时长）'),
+                  for (final slot in slots)
+                    ListTile(
+                      key: ValueKey<String>('editorMoveSlot-${slot.id}'),
+                      minTileHeight: target,
+                      leading: Icon(
+                        Icons.schedule_rounded,
+                        color: Color(slot.colorArgb),
+                      ),
+                      title: Text('${slot.label}（${slot.rangeLabel}）'),
+                      selected: matchedSlot?.id == slot.id,
+                      trailing: matchedSlot?.id == slot.id
+                          ? const Icon(Icons.check_rounded)
+                          : null,
+                      onTap: () {
+                        Navigator.of(sheetContext).pop();
+                        _moveEventToSlot(slot);
+                      },
+                    ),
+                  const SizedBox(height: 12),
+                ],
+                Row(
+                  children: <Widget>[
+                    const Expanded(
+                      child: AppSectionHeader(
+                        '归入行为链触发点',
+                        padding: EdgeInsets.zero,
+                      ),
+                    ),
+                    TextButton.icon(
+                      key: const Key('editorSheetAddTriggerBtn'),
+                      style: TextButton.styleFrom(
+                        minimumSize: Size(target, target),
+                      ),
+                      onPressed: () =>
+                          Navigator.of(sheetContext).pop('__create_trigger__'),
+                      icon: const Icon(Icons.add_rounded, size: 18),
+                      label: const Text('新建触发点'),
+                    ),
+                  ],
+                ),
                 ListTile(
                   minTileHeight: target,
                   leading: const Icon(Icons.link_off_rounded),
@@ -425,35 +586,334 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
                   selected: _triggerNodeId == null,
                   onTap: () {
                     Navigator.of(sheetContext).pop();
-                    setState(() => _triggerNodeId = null);
+                    _selectTriggerNode(null);
                   },
                 ),
                 for (final node in nodes)
                   ListTile(
                     key: ValueKey<String>('editorMoveNode-${node.id}'),
                     minTileHeight: target,
-                    leading: const Icon(Icons.bolt_rounded),
+                    leading: Icon(
+                      periodSlotIconAt(node.iconIndex),
+                      color: node.colorArgb != null
+                          ? Color(node.colorArgb!)
+                          : null,
+                    ),
                     title: Text(node.title),
+                    subtitle: node.periodSlotId != null
+                        ? Text(
+                            '默认时段：${slots.where((s) => s.id == node.periodSlotId).firstOrNull?.label ?? '已关联'}',
+                          )
+                        : null,
                     selected: _triggerNodeId == node.id,
                     onTap: () {
                       Navigator.of(sheetContext).pop();
-                      setState(() => _triggerNodeId = node.id);
+                      _selectTriggerNode(node);
                     },
                   ),
+                const Divider(height: 24),
+                const AppSectionHeader('文件栏双向流转'),
+                if (linkedTodo != null) ...<Widget>[
+                  ListTile(
+                    key: const Key('editorChangeLinkedFolderBtn'),
+                    minTileHeight: target,
+                    leading: const Icon(Icons.folder_shared_outlined),
+                    title: const Text('已关联文件栏待办'),
+                    subtitle: Text(
+                      _formatFolderBreadcrumb(shelfState, linkedTodo.folderId),
+                    ),
+                    trailing: const Text('换目录 ›'),
+                    onTap: () =>
+                        Navigator.of(sheetContext).pop('__change_folder__'),
+                  ),
+                ] else ...<Widget>[
+                  ListTile(
+                    key: const Key('editorCopyEventToShelfBtn'),
+                    minTileHeight: target,
+                    leading: const Icon(Icons.bookmark_add_outlined),
+                    title: const Text('另存一份到文件栏'),
+                    subtitle: const Text('保留当前日程，同时在目标文件夹生成关联待办'),
+                    onTap: () =>
+                        Navigator.of(sheetContext).pop('__copy_to_shelf__'),
+                  ),
+                  ListTile(
+                    key: const Key('editorMoveEventToShelfBtn'),
+                    minTileHeight: target,
+                    leading: const Icon(Icons.drive_file_move_outline),
+                    title: const Text('移入文件栏（转为待办）'),
+                    subtitle: const Text('放入目标文件夹并从当前时间轴移除'),
+                    onTap: () =>
+                        Navigator.of(sheetContext).pop('__move_to_shelf__'),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
+
+    if (!mounted || action == null) return;
+    switch (action) {
+      case '__create_trigger__':
+        await _createTriggerInline();
+        break;
+      case '__change_folder__':
+        await _changeLinkedTodoFolder();
+        break;
+      case '__copy_to_shelf__':
+        await _copyEventToShelf();
+        break;
+      case '__move_to_shelf__':
+        await _moveEventToShelf();
+        break;
+    }
   }
 
   Future<void> _pickTodoFolderSheet() async {
-    final shelfState = ref.read(fileShelfProvider);
-    final target = UiScale.minTouchTargetOf(context);
-    final entries = _flattenFolders(shelfState);
+    final picked = await _pickFolderTargetSheet(
+      title: '分类（移动到文件夹）',
+      initialFolderId: _folderId,
+    );
+    if (!mounted || picked == null) return;
+    setState(() => _folderId = picked.isEmpty ? null : picked);
+  }
 
-    final picked = await showModalBottomSheet<String?>(
+  /// 通用文件夹树弹窗：支持层级缩进、色点区分与当前目录就地新建文件夹。
+  /// 返回 `null` 表示取消；返回 `''` 表示根目录；返回非空 ID 表示选中对应文件夹。
+  Future<String?> _pickFolderTargetSheet({
+    required String title,
+    String? initialFolderId,
+  }) async {
+    final target = UiScale.minTouchTargetOf(context);
+    final result = await showModalBottomSheet<String?>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      builder: (sheetContext) {
+        final shelfState = ref.watch(fileShelfProvider);
+        final entries = _flattenFolders(shelfState);
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                AppSheetHeader(
+                  title: title,
+                  onClose: () => Navigator.of(sheetContext).pop('__cancel__'),
+                ),
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: <Widget>[
+                      ListTile(
+                        key: const Key('editorFolderTarget-root'),
+                        minTileHeight: target,
+                        leading: const Icon(Icons.folder_open_rounded),
+                        title: const Text('文件栏（根目录）'),
+                        selected: initialFolderId == null,
+                        onTap: () => Navigator.of(sheetContext).pop(''),
+                      ),
+                      for (final entry in entries)
+                        ListTile(
+                          key: ValueKey<String>(
+                            'editorFolderTarget-${entry.folder.id}',
+                          ),
+                          minTileHeight: target,
+                          contentPadding: EdgeInsets.only(
+                            left: AppConstants.md + entry.depth * 18.0,
+                            right: AppConstants.md,
+                          ),
+                          leading: Icon(
+                            Icons.folder_rounded,
+                            color: Color(entry.folder.colorArgb),
+                          ),
+                          title: Text(entry.folder.name),
+                          selected: initialFolderId == entry.folder.id,
+                          onTap: () =>
+                              Navigator.of(sheetContext).pop(entry.folder.id),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  key: const Key('editorCreateFolderInSheetBtn'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: Size(target, target),
+                  ),
+                  onPressed: () =>
+                      Navigator.of(sheetContext).pop('__create_folder__'),
+                  icon: const Icon(Icons.create_new_folder_outlined, size: 18),
+                  label: Text(
+                    initialFolderId == null ? '在根目录新建文件夹' : '在当前目录下新建子文件夹',
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+
+    if (!mounted || result == null || result == '__cancel__') return null;
+    if (result != '__create_folder__') return result;
+
+    final shelfState = ref.read(fileShelfProvider);
+    final parentHint = initialFolderId == null
+        ? '文件栏（根目录）'
+        : _formatFolderBreadcrumb(shelfState, initialFolderId);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (_) => _NewFolderDialog(parentHint: parentHint),
+    );
+    if (!mounted || name == null || name.trim().isEmpty) return null;
+
+    final created = ref
+        .read(fileShelfProvider.notifier)
+        .addFolder(
+          parentId: initialFolderId,
+          name: name.trim(),
+          colorArgb: _colorArgb,
+        );
+    return created?.id;
+  }
+
+  Future<void> _changeLinkedTodoFolder() async {
+    final shelfState = ref.read(fileShelfProvider);
+    final linked = _findLinkedTodoForCurrentEvent(shelfState);
+    if (linked == null) return;
+    final picked = await _pickFolderTargetSheet(
+      title: '更改文件栏所属目录',
+      initialFolderId: linked.folderId,
+    );
+    if (!mounted || picked == null) return;
+    final nextFolderId = picked.isEmpty ? null : picked;
+    ref
+        .read(fileShelfProvider.notifier)
+        .updateTodo(
+          linked.copyWith(
+            folderId: nextFolderId,
+            clearFolderId: nextFolderId == null,
+          ),
+        );
+    final nextState = ref.read(fileShelfProvider);
+    ref
+        .read(uiEventBusProvider)
+        .emit(
+          ShowSnackEvent(
+            message:
+                '已移至「${_formatFolderBreadcrumb(nextState, nextFolderId)}」',
+          ),
+        );
+  }
+
+  Future<void> _copyEventToShelf() async {
+    final picked = await _pickFolderTargetSheet(title: '另存一份到文件栏');
+    if (!mounted || picked == null) return;
+    final targetFolderId = picked.isEmpty ? null : picked;
+    final title = _titleCtrl.text.trim().isEmpty
+        ? widget.event!.title
+        : _titleCtrl.text.trim();
+    final loc = _locationCtrl.text.trim();
+    final notes = _notesCtrl.text.trim();
+    final shelfNotifier = ref.read(fileShelfProvider.notifier);
+    final created = shelfNotifier.addTodo(
+      folderId: targetFolderId,
+      title: title,
+      colorArgb: _colorArgb,
+      location: loc.isEmpty ? null : loc,
+      notes: notes.isEmpty ? null : notes,
+    );
+    if (created == null) return;
+    shelfNotifier.updateTodo(
+      created.copyWith(linkedEventId: widget.event!.id),
+    );
+    ref
+        .read(itemMetaProvider.notifier)
+        .saveMeta(
+          ItemRef.forTodo(created.id),
+          _buildCurrentMeta().copyWith(
+            plannedStart: _start,
+            dueDate: _end,
+            predecessorRefs: const <String>[],
+            successorRefs: const <String>[],
+          ),
+        );
+    final nextState = ref.read(fileShelfProvider);
+    ref
+        .read(uiEventBusProvider)
+        .emit(
+          ShowSnackEvent(
+            message:
+                '已另存到「${_formatFolderBreadcrumb(nextState, targetFolderId)}」',
+          ),
+        );
+  }
+
+  Future<void> _moveEventToShelf() async {
+    if (_saving) return;
+    final picked = await _pickFolderTargetSheet(title: '移入文件栏（转为待办）');
+    if (!mounted || picked == null) return;
+    final targetFolderId = picked.isEmpty ? null : picked;
+    final before = widget.event!;
+    final title = _titleCtrl.text.trim().isEmpty
+        ? before.title
+        : _titleCtrl.text.trim();
+    final loc = _locationCtrl.text.trim();
+    final notes = _notesCtrl.text.trim();
+
+    setState(() => _saving = true);
+    try {
+      final shelfNotifier = ref.read(fileShelfProvider.notifier);
+      final created = shelfNotifier.addTodo(
+        folderId: targetFolderId,
+        title: title,
+        colorArgb: _colorArgb,
+        location: loc.isEmpty ? null : loc,
+        notes: notes.isEmpty ? null : notes,
+      );
+      final metaNotifier = ref.read(itemMetaProvider.notifier);
+      if (created != null) {
+        metaNotifier.saveMeta(
+          ItemRef.forTodo(created.id),
+          _buildCurrentMeta().copyWith(
+            plannedStart: _start,
+            dueDate: _end,
+            predecessorRefs: const <String>[],
+            successorRefs: const <String>[],
+          ),
+        );
+      }
+      metaNotifier.deleteMeta(_refKey);
+      await ref.read(eventRepositoryProvider).deleteEvent(before.id);
+      ref.read(eventAxisProvider.notifier).unbindEvent(before.startTime, before.id);
+      ref.read(undoStackProvider.notifier).push(UndoAction(before: before));
+
+      final nextState = ref.read(fileShelfProvider);
+      ref
+          .read(uiEventBusProvider)
+          .emit(
+            ShowSnackEvent(
+              message:
+                  '已移入「${_formatFolderBreadcrumb(nextState, targetFolderId)}」',
+            ),
+          );
+      if (mounted) Navigator.of(context).pop();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _error = '移入文件栏失败，请重试';
+      });
+    }
+  }
+
+  Future<void> _pickRepeatSheet() async {
+    final target = UiScale.minTouchTargetOf(context);
+    final chosen = await showModalBottomSheet<RepeatRule>(
       context: context,
       useSafeArea: true,
       builder: (sheetContext) => SafeArea(
@@ -464,50 +924,63 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               AppSheetHeader(
-                title: '分类（移动到文件夹）',
-                onClose: () => Navigator.of(sheetContext).pop('__cancel__'),
+                title: '设置重复规则',
+                onClose: () => Navigator.of(sheetContext).pop(),
               ),
-              Flexible(
-                child: ListView(
-                  shrinkWrap: true,
-                  children: <Widget>[
-                    ListTile(
-                      key: const Key('editorFolderTarget-root'),
-                      minTileHeight: target,
-                      leading: const Icon(Icons.folder_open_rounded),
-                      title: const Text('文件栏（根目录）'),
-                      selected: _folderId == null,
-                      onTap: () => Navigator.of(sheetContext).pop(''),
-                    ),
-                    for (final entry in entries)
-                      ListTile(
-                        key: ValueKey<String>(
-                          'editorFolderTarget-${entry.folder.id}',
-                        ),
-                        minTileHeight: target,
-                        contentPadding: EdgeInsets.only(
-                          left: AppConstants.md + entry.depth * 18.0,
-                          right: AppConstants.md,
-                        ),
-                        leading: Icon(
-                          Icons.folder_rounded,
-                          color: Color(entry.folder.colorArgb),
-                        ),
-                        title: Text(entry.folder.name),
-                        selected: _folderId == entry.folder.id,
-                        onTap: () =>
-                            Navigator.of(sheetContext).pop(entry.folder.id),
-                      ),
-                  ],
+              for (final rule in RepeatRule.values)
+                ListTile(
+                  key: ValueKey<String>('repeat-${rule.storageKey}'),
+                  minTileHeight: target,
+                  title: Text(rule.label),
+                  selected: _repeatRule == rule,
+                  trailing: _repeatRule == rule
+                      ? const Icon(Icons.check_rounded)
+                      : null,
+                  onTap: () => Navigator.of(sheetContext).pop(rule),
                 ),
-              ),
             ],
           ),
         ),
       ),
     );
-    if (!mounted || picked == null || picked == '__cancel__') return;
-    setState(() => _folderId = picked.isEmpty ? null : picked);
+    if (!mounted || chosen == null) return;
+    setState(() => _repeatRule = chosen);
+  }
+
+  Future<void> _pickReminderSheet() async {
+    final target = UiScale.minTouchTargetOf(context);
+    final chosen = await showModalBottomSheet<ReminderOption>(
+      context: context,
+      useSafeArea: true,
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              AppSheetHeader(
+                title: '设置提醒',
+                onClose: () => Navigator.of(sheetContext).pop(),
+              ),
+              for (final opt in ReminderOption.values)
+                ListTile(
+                  key: ValueKey<String>('reminder-${opt.storageKey}'),
+                  minTileHeight: target,
+                  title: Text(opt.label),
+                  selected: _reminder == opt,
+                  trailing: _reminder == opt
+                      ? const Icon(Icons.check_rounded)
+                      : null,
+                  onTap: () => Navigator.of(sheetContext).pop(opt),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || chosen == null) return;
+    setState(() => _reminder = chosen);
   }
 
   Future<void> _pickRelation({required bool isPredecessor}) async {
@@ -518,8 +991,6 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
     if (!mounted) return;
     final todos = ref.read(fileShelfProvider).todos;
     final target = UiScale.minTouchTargetOf(context);
-    final currentList = isPredecessor ? _predecessors : _successors;
-    final oppositeList = isPredecessor ? _successors : _predecessors;
 
     final candidates = <({String refKey, String title, String subtitle})>[
       for (final e in events)
@@ -539,61 +1010,83 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
           ),
     ];
 
-    final chosen = await showModalBottomSheet<String>(
+    var activePredecessor = isPredecessor;
+    final chosen = await showModalBottomSheet<({bool isPred, String refKey})>(
       context: context,
       useSafeArea: true,
-      builder: (sheetContext) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              AppSheetHeader(
-                title: isPredecessor ? '选择前置事项' : '选择后续事项',
-                onClose: () => Navigator.of(sheetContext).pop(),
-              ),
-              if (candidates.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 24),
-                  child: Center(child: Text('暂无可关联的其他日程或待办')),
-                )
-              else
-                Flexible(
-                  child: ListView(
-                    shrinkWrap: true,
-                    children: <Widget>[
-                      for (final c in candidates)
-                        ListTile(
-                          key: ValueKey<String>(
-                            'relationCandidate-${isPredecessor ? 'pred' : 'succ'}-${c.refKey}',
-                          ),
-                          minTileHeight: target,
-                          leading: Icon(
-                            ItemRef.isEvent(c.refKey)
-                                ? Icons.event_note_rounded
-                                : Icons.check_circle_outline_rounded,
-                          ),
-                          title: Text(c.title),
-                          subtitle: Text(c.subtitle),
-                          selected: currentList.contains(c.refKey),
-                          onTap: () =>
-                              Navigator.of(sheetContext).pop(c.refKey),
-                        ),
-                    ],
+      isScrollControlled: true,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, setSheetState) {
+          final currentList = activePredecessor ? _predecessors : _successors;
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  AppSheetHeader(
+                    title: activePredecessor ? '选择前置事项' : '选择后续事项',
+                    onClose: () => Navigator.of(sheetContext).pop(),
                   ),
-                ),
-            ],
-          ),
-        ),
+                  const SizedBox(height: 8),
+                  AppSegmentedControl<bool>(
+                    options: const <AppSegmentOption<bool>>[
+                      AppSegmentOption<bool>('前置事项', true),
+                      AppSegmentOption<bool>('后续事项', false),
+                    ],
+                    selected: activePredecessor,
+                    onChanged: (val) =>
+                        setSheetState(() => activePredecessor = val),
+                  ),
+                  const SizedBox(height: 8),
+                  if (candidates.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 24),
+                      child: Center(child: Text('暂无可关联的其他日程或待办')),
+                    )
+                  else
+                    Flexible(
+                      child: ListView(
+                        shrinkWrap: true,
+                        children: <Widget>[
+                          for (final c in candidates)
+                            ListTile(
+                              key: ValueKey<String>(
+                                'relationCandidate-${activePredecessor ? 'pred' : 'succ'}-${c.refKey}',
+                              ),
+                              minTileHeight: target,
+                              leading: Icon(
+                                ItemRef.isEvent(c.refKey)
+                                    ? Icons.event_note_rounded
+                                    : Icons.check_circle_outline_rounded,
+                              ),
+                              title: Text(c.title),
+                              subtitle: Text(c.subtitle),
+                              selected: currentList.contains(c.refKey),
+                              onTap: () => Navigator.of(sheetContext).pop((
+                                isPred: activePredecessor,
+                                refKey: c.refKey,
+                              )),
+                            ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
     if (!mounted || chosen == null) return;
     setState(() {
-      if (!currentList.contains(chosen)) {
-        currentList.add(chosen);
+      final currentList = chosen.isPred ? _predecessors : _successors;
+      final oppositeList = chosen.isPred ? _successors : _predecessors;
+      if (!currentList.contains(chosen.refKey)) {
+        currentList.add(chosen.refKey);
       }
-      oppositeList.remove(chosen);
+      oppositeList.remove(chosen.refKey);
     });
   }
 
@@ -623,14 +1116,81 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
         : _titleCtrl.text.trim();
     final location = _locationCtrl.text.trim();
     final notes = _notesCtrl.text.trim();
-    final start = _todoScheduleEnabled
-        ? _start
-        : DateTime(day.year, day.month, day.day, 9, 0);
-    final end = _todoScheduleEnabled && isValidEventRange(_start, _end)
-        ? _end
-        : start.add(
-            Duration(minutes: ref.read(settingsProvider).defaultDurationMinutes),
-          );
+
+    DateTime start;
+    DateTime end;
+    if (_todoScheduleEnabled && isValidEventRange(_start, _end)) {
+      start = _start;
+      end = _end;
+    } else {
+      final dayEvents =
+          ref.read(eventsProvider(day)).value ??
+          await ref.read(eventRepositoryProvider).getEventsForDate(day);
+      if (!mounted) return;
+      final axisState = ref.read(eventAxisProvider);
+      final scheduled = EventAxisNotifier.scheduledEventsForDay(
+        dayEvents,
+        axisState,
+      );
+      final defaultMins = ref.read(settingsProvider).defaultDurationMinutes;
+      final range = EventAxisNotifier.suggestScheduleRange(
+        day,
+        Event.create(
+          title: title,
+          startTime: DateTime(day.year, day.month, day.day, 9, 0),
+          endTime: DateTime(day.year, day.month, day.day, 9, 0)
+              .add(Duration(minutes: defaultMins)),
+        ),
+        scheduled,
+        axisState.activePeriodSlots,
+        defaultMins,
+        DateTime.now(),
+      );
+      start = range.start;
+      end = range.end;
+    }
+
+    final repo = ref.read(eventRepositoryProvider);
+    final axisNotifier = ref.read(eventAxisProvider.notifier);
+    final metaNotifier = ref.read(itemMetaProvider.notifier);
+    final bus = ref.read(uiEventBusProvider);
+
+    final existing = _linkedEvent;
+    if (existing != null) {
+      final updated = existing.copyWith(
+        title: title,
+        startTime: start,
+        endTime: end,
+        color: _colorArgb,
+        location: location.isEmpty ? null : location,
+        clearLocation: location.isEmpty,
+        notes: notes.isEmpty ? null : notes,
+        clearNotes: notes.isEmpty,
+      );
+      await repo.updateEvent(updated);
+      if (!mounted) return;
+      axisNotifier.setExplicitTime(updated.id, true);
+      metaNotifier.saveMeta(
+        ItemRef.forEvent(updated.id),
+        _buildCurrentMeta().copyWith(
+          clearPlannedStart: true,
+          clearDueDate: true,
+        ),
+      );
+      setState(() {
+        _linkedEvent = updated;
+        _start = start;
+        _end = end;
+        _todoScheduleEnabled = true;
+      });
+      bus.emit(
+        ShowSnackEvent(
+          message:
+              '已更新关联日程 ${TimeUtils.monthDay(start)} ${TimeUtils.hhmm(start)}',
+        ),
+      );
+      return;
+    }
 
     final created = Event.create(
       title: title,
@@ -640,18 +1200,30 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
       location: location.isEmpty ? null : location,
       notes: notes.isEmpty ? null : notes,
     );
-    await ref.read(eventRepositoryProvider).createEvent(created);
+    await repo.createEvent(created);
     if (!mounted) return;
     ref
         .read(fileShelfProvider.notifier)
         .updateTodo(widget.todo!.copyWith(linkedEventId: created.id));
-    ref.read(eventAxisProvider.notifier).setExplicitTime(created.id, true);
-    ref
-        .read(itemMetaProvider.notifier)
-        .saveMeta(ItemRef.forEvent(created.id), _buildCurrentMeta());
-    ref
-        .read(uiEventBusProvider)
-        .emit(ShowSnackEvent(message: '已排入 ${TimeUtils.monthDay(start)} 时间轴'));
+    axisNotifier.setExplicitTime(created.id, true);
+    metaNotifier.saveMeta(
+      ItemRef.forEvent(created.id),
+      _buildCurrentMeta().copyWith(
+        clearPlannedStart: true,
+        clearDueDate: true,
+      ),
+    );
+    setState(() {
+      _linkedEvent = created;
+      _start = start;
+      _end = end;
+      _todoScheduleEnabled = true;
+    });
+    bus.emit(
+      ShowSnackEvent(
+        message: '已排入 ${TimeUtils.monthDay(start)} ${TimeUtils.hhmm(start)} 刻度轴',
+      ),
+    );
   }
 
   Future<void> _duplicateItem() async {
@@ -810,14 +1382,13 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
 
       final axisNotifier = ref.read(eventAxisProvider.notifier);
       final oldExplicit = axisNotifier.hasExplicitTime(before.id);
-      final oldNodeId = axisNotifier
-          .resolveDay(before.startTime)
-          .nodes
-          .where((n) => n.eventIds.contains(before.id))
-          .firstOrNull
-          ?.id;
-      final axisChanged =
-          oldExplicit != _hasExplicitTime || oldNodeId != _triggerNodeId;
+      final oldNodeId = EventAxisNotifier.findTriggerNodeForEvent(
+        before.id,
+        axisNotifier.resolveDay(before.startTime),
+      )?.id;
+      final dayChanged = !TimeUtils.isSameDay(before.startTime, after.startTime);
+      final nodeChanged = dayChanged || oldNodeId != _triggerNodeId;
+      final axisChanged = oldExplicit != _hasExplicitTime || nodeChanged;
 
       if (after == before && !metaChanged && !axisChanged) {
         Navigator.of(context).pop();
@@ -841,10 +1412,9 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
         if (oldExplicit != _hasExplicitTime) {
           axisNotifier.setExplicitTime(after.id, _hasExplicitTime);
         }
-        if (oldNodeId != _triggerNodeId) {
-          if (_triggerNodeId == null) {
-            axisNotifier.detachEventFromNodes(before.startTime, after.id);
-          } else {
+        if (nodeChanged) {
+          axisNotifier.detachEventFromNodes(before.startTime, after.id);
+          if (_triggerNodeId != null) {
             axisNotifier.bindEventToNode(
               after.startTime,
               _triggerNodeId!,
@@ -1083,16 +1653,21 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
                           ),
                         _buildCoreCard(theme, text, scheme, minTarget),
                         const SizedBox(height: 12),
-                        _buildScheduleCard(theme, text, scheme, minTarget),
-                        const SizedBox(height: 12),
-                        _buildClassifyTagsLinksCard(
+                        _buildScheduleAndCategoryCard(
                           theme,
                           text,
                           scheme,
                           minTarget,
                         ),
                         const SizedBox(height: 12),
-                        _buildAttachmentsAndActionsCard(
+                        _buildAttributesAndRelationsCard(
+                          theme,
+                          text,
+                          scheme,
+                          minTarget,
+                        ),
+                        const SizedBox(height: 12),
+                        _buildAttachmentsAndDeleteCard(
                           theme,
                           text,
                           scheme,
@@ -1158,12 +1733,22 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
     );
   }
 
+  /// 第 1 层：内容与标识（色标内嵌标题左侧 + 优先级旗帜内嵌标题右侧 + 连续备注输入 + 按需展开地点）。
   Widget _buildCoreCard(
     ThemeData theme,
     TextTheme text,
     ColorScheme scheme,
     double minTarget,
   ) {
+    final dark = context.isDark;
+    final activeColor = Color(_colorArgb);
+    final fillColor = dark
+        ? Color.lerp(scheme.surfaceContainerHigh, activeColor, 0.25)!
+        : AppColors.lightFillFor(activeColor);
+    final ringColor = dark
+        ? AppColors.selectedBorderFor(activeColor, dark: true)
+        : AppColors.lightRingFor(activeColor);
+
     return AppSurfaceCard(
       color: scheme.surfaceContainerLowest,
       borderRadius: AppConstants.cardRadius,
@@ -1171,103 +1756,134 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          TextField(
-            key: const Key('eventEditTitle'),
-            controller: _titleCtrl,
-            enabled: !_saving,
-            style: text.bodyLarge?.copyWith(fontWeight: FontWeight.w600),
-            textInputAction: TextInputAction.next,
-            decoration: InputDecoration(
-              labelText: '标题',
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(AppRadius.input),
-              ),
-              constraints: BoxConstraints(minHeight: minTarget),
-            ),
-            onChanged: (_) {
-              if (_error != null) setState(() => _error = null);
-            },
-          ),
-          const SizedBox(height: 12),
-          const AppSectionHeader('颜色', padding: EdgeInsets.only(bottom: 6)),
-          Wrap(
-            spacing: 4,
-            runSpacing: 4,
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: <Widget>[
-              for (final argb in AppColors.eventPaletteArgb)
-                SizedBox(
-                  width: minTarget,
-                  height: minTarget,
+              SizedBox(
+                width: minTarget,
+                height: minTarget,
+                child: Tooltip(
+                  message: '切换颜色',
                   child: InkWell(
-                    key: ValueKey<String>('editorColor-$argb'),
-                    borderRadius: BorderRadius.circular(999),
+                    key: const Key('itemEditorColorTrigger'),
+                    borderRadius: BorderRadius.circular(AppRadius.input),
                     onTap: _saving
                         ? null
-                        : () => setState(() => _colorArgb = argb),
+                        : () => setState(
+                            () => _colorPaletteOpen = !_colorPaletteOpen,
+                          ),
                     child: Center(
-                      child: Container(
-                        width: 26,
-                        height: 26,
+                      child: AnimatedContainer(
+                        duration: AppMotion.resolve(context, AppMotion.fast),
+                        width: 36,
+                        height: 36,
                         decoration: BoxDecoration(
-                          color: Color(argb),
-                          shape: BoxShape.circle,
+                          color: fillColor,
+                          borderRadius: BorderRadius.circular(10),
                           border: Border.all(
-                            color: _colorArgb == argb
-                                ? scheme.onSurface
-                                : Colors.transparent,
-                            width: 2.5,
+                            color: _colorPaletteOpen
+                                ? AppColors.selectedBorderFor(
+                                    activeColor,
+                                    dark: dark,
+                                  )
+                                : ringColor,
+                            width: _colorPaletteOpen ? 2 : 1.5,
                           ),
                         ),
-                        child: _colorArgb == argb
-                            ? const Icon(
-                                Icons.check_rounded,
-                                size: 14,
-                                color: Colors.white,
-                              )
-                            : null,
+                        child: Center(
+                          child: Container(
+                            width: 16,
+                            height: 16,
+                            decoration: BoxDecoration(
+                              color: activeColor,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                   ),
                 ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          const AppSectionHeader('优先级', padding: EdgeInsets.only(bottom: 6)),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: <Widget>[
-              for (final p in ItemPriority.values)
-                ChoiceChip(
-                  key: ValueKey<String>('priority-${p.storageKey}'),
-                  label: Text(p.label),
-                  avatar: p.accentColor != null
-                      ? Icon(Icons.flag_rounded, size: 16, color: p.accentColor)
-                      : null,
-                  showCheckmark: false,
-                  selected: _priority == p,
-                  materialTapTargetSize: MaterialTapTargetSize.padded,
-                  onSelected: _saving
-                      ? null
-                      : (_) => setState(() => _priority = p),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  key: const Key('eventEditTitle'),
+                  controller: _titleCtrl,
+                  enabled: !_saving,
+                  style: text.bodyLarge?.copyWith(fontWeight: FontWeight.w600),
+                  textInputAction: TextInputAction.next,
+                  decoration: InputDecoration(
+                    labelText: '标题',
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(AppRadius.input),
+                    ),
+                    constraints: BoxConstraints(minHeight: minTarget),
+                  ),
+                  onChanged: (_) {
+                    if (_error != null) setState(() => _error = null);
+                  },
                 ),
+              ),
+              const SizedBox(width: 8),
+              _buildPriorityTrigger(scheme, text, minTarget, dark),
             ],
           ),
-          const SizedBox(height: 12),
-          TextField(
-            key: const Key('itemEditorLocation'),
-            controller: _locationCtrl,
-            enabled: !_saving,
-            style: text.bodyMedium,
-            decoration: InputDecoration(
-              labelText: '地点（可选）',
-              prefixIcon: const Icon(Icons.place_outlined, size: 20),
-              border: OutlineInputBorder(
+          if (_colorPaletteOpen) ...<Widget>[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerLow,
                 borderRadius: BorderRadius.circular(AppRadius.input),
               ),
-              constraints: BoxConstraints(minHeight: minTarget),
+              child: Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: <Widget>[
+                  for (final argb in AppColors.eventPaletteArgb)
+                    SizedBox(
+                      width: minTarget,
+                      height: minTarget,
+                      child: InkWell(
+                        key: ValueKey<String>('editorColor-$argb'),
+                        borderRadius: BorderRadius.circular(999),
+                        onTap: _saving
+                            ? null
+                            : () => setState(() {
+                                _colorArgb = argb;
+                                _colorPaletteOpen = false;
+                              }),
+                        child: Center(
+                          child: Container(
+                            width: 26,
+                            height: 26,
+                            decoration: BoxDecoration(
+                              color: Color(argb),
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: _colorArgb == argb
+                                    ? scheme.onSurface
+                                    : Colors.transparent,
+                                width: 2.5,
+                              ),
+                            ),
+                            child: _colorArgb == argb
+                                ? const Icon(
+                                    Icons.check_rounded,
+                                    size: 14,
+                                    color: Colors.white,
+                                  )
+                                : null,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
-          ),
+          ],
           const SizedBox(height: 12),
           TextField(
             key: const Key('itemEditorNotes'),
@@ -1284,23 +1900,185 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
               ),
             ),
           ),
+          const SizedBox(height: 10),
+          if (!_locationExpanded && _locationCtrl.text.trim().isEmpty)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                key: const Key('itemEditorAddLocationBtn'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: Size(minTarget, minTarget),
+                ),
+                onPressed: _saving
+                    ? null
+                    : () => setState(() => _locationExpanded = true),
+                icon: const Icon(Icons.place_outlined, size: 18),
+                label: const Text('添加地点'),
+              ),
+            )
+          else
+            TextField(
+              key: const Key('itemEditorLocation'),
+              controller: _locationCtrl,
+              enabled: !_saving,
+              style: text.bodyMedium,
+              decoration: InputDecoration(
+                labelText: '地点（可选）',
+                prefixIcon: const Icon(Icons.place_outlined, size: 20),
+                suffixIcon: IconButton(
+                  tooltip: '清空地点',
+                  style: IconButton.styleFrom(
+                    minimumSize: Size(minTarget, minTarget),
+                  ),
+                  onPressed: _saving
+                      ? null
+                      : () => setState(() {
+                          _locationCtrl.clear();
+                          _locationExpanded = false;
+                        }),
+                  icon: const Icon(Icons.close_rounded, size: 18),
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(AppRadius.input),
+                ),
+                constraints: BoxConstraints(minHeight: minTarget),
+              ),
+            ),
         ],
       ),
     );
   }
 
-  Widget _buildScheduleCard(
+  /// 标题行右侧的优先级旗帜触发器，点击就地弹出三档选择菜单。
+  Widget _buildPriorityTrigger(
+    ColorScheme scheme,
+    TextTheme text,
+    double minTarget,
+    bool dark,
+  ) {
+    final accent = _priority.accentColor;
+    final Color bgColor;
+    final Color borderColor;
+    final double borderWidth;
+    final Color iconColor;
+
+    if (accent == null) {
+      bgColor = scheme.surfaceContainerLow;
+      borderColor = scheme.outlineVariant;
+      borderWidth = 1.5;
+      iconColor = scheme.onSurfaceVariant;
+    } else if (_priority == ItemPriority.high) {
+      bgColor = dark
+          ? Color.lerp(scheme.surfaceContainerHigh, accent, 0.30)!
+          : accent.withValues(alpha: 0.16);
+      borderColor = accent.withValues(alpha: dark ? 0.85 : 0.70);
+      borderWidth = 1.8;
+      iconColor = accent;
+    } else {
+      bgColor = dark
+          ? Color.lerp(scheme.surfaceContainerHigh, accent, 0.24)!
+          : accent.withValues(alpha: 0.14);
+      borderColor = accent.withValues(alpha: dark ? 0.65 : 0.45);
+      borderWidth = 1.5;
+      iconColor = accent;
+    }
+
+    return SizedBox(
+      width: minTarget,
+      height: minTarget,
+      child: PopupMenuButton<ItemPriority>(
+        key: const Key('itemEditorPriorityTrigger'),
+        enabled: !_saving,
+        tooltip: '优先级：${_priority.label}',
+        initialValue: _priority,
+        position: PopupMenuPosition.under,
+        offset: const Offset(0, 6),
+        padding: EdgeInsets.zero,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        onSelected: (next) => setState(() => _priority = next),
+        itemBuilder: (context) => <PopupMenuEntry<ItemPriority>>[
+          for (final p in ItemPriority.values)
+            PopupMenuItem<ItemPriority>(
+              key: ValueKey<String>('priority-${p.storageKey}'),
+              value: p,
+              height: math.max(44.0, minTarget),
+              child: Row(
+                children: <Widget>[
+                  Icon(
+                    p.flagIcon,
+                    size: 18,
+                    color: p.accentColor ?? scheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      p.label,
+                      style: text.bodyMedium?.copyWith(
+                        fontWeight: _priority == p
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        color: _priority == p
+                            ? (p.accentColor ?? scheme.primary)
+                            : scheme.onSurface,
+                      ),
+                    ),
+                  ),
+                  if (_priority == p) ...<Widget>[
+                    const SizedBox(width: 8),
+                    Icon(
+                      Icons.check_rounded,
+                      size: 18,
+                      color: p.accentColor ?? scheme.primary,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+        ],
+        child: Center(
+          child: AnimatedContainer(
+            duration: AppMotion.resolve(context, AppMotion.fast),
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: bgColor,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: borderColor, width: borderWidth),
+            ),
+            child: Icon(_priority.flagIcon, size: 20, color: iconColor),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 第 2 层：时间、归属分类（含页内快选与双向流转）与重复/提醒紧凑行。
+  Widget _buildScheduleAndCategoryCard(
     ThemeData theme,
     TextTheme text,
     ColorScheme scheme,
     double minTarget,
   ) {
+    final shelfState = ref.watch(fileShelfProvider);
+    final axisState = ref.watch(eventAxisProvider);
+    final slots = axisState.activePeriodSlots;
     final durationMinutes = _end.difference(_start).inMinutes;
-    final summary = _isEvent
-        ? '${TimeUtils.monthDay(_start)} ${TimeUtils.hhmm(_start)} – ${TimeUtils.hhmm(_end)}（${TimeUtils.durationLabel(Duration(minutes: math.max(0, durationMinutes)))}）'
-        : (_todoScheduleEnabled
-              ? '${TimeUtils.monthDay(_start)} ${TimeUtils.hhmm(_start)} → ${TimeUtils.monthDay(_end)} ${TimeUtils.hhmm(_end)}'
-              : '未设定起止时间（点击开关启用）');
+    final durLabel = TimeUtils.durationLabel(
+      Duration(minutes: math.max(0, durationMinutes)),
+    );
+
+    final String timeSummary;
+    if (_isEvent) {
+      final rangeStr = _isAllDay
+          ? '${TimeUtils.monthDay(_start)} · 全天日程'
+          : '${TimeUtils.monthDay(_start)} ${TimeUtils.hhmm(_start)} – ${TimeUtils.hhmm(_end)}（$durLabel）';
+      final axisFlag = _hasExplicitTime ? '已上刻度轴' : '清单待排程';
+      timeSummary = '$rangeStr · $axisFlag';
+    } else {
+      timeSummary = _todoScheduleEnabled
+          ? '${TimeUtils.monthDay(_start)} ${TimeUtils.hhmm(_start)} → ${TimeUtils.monthDay(_end)} ${TimeUtils.hhmm(_end)}'
+          : '未设定起止时间（点击展开）';
+    }
 
     Widget pickerTile({
       required String name,
@@ -1349,6 +2127,20 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
       );
     }
 
+    final PeriodSlot? matchedSlot = _isEvent
+        ? EventAxisNotifier.matchPeriodSlotOrNull(_start, slots)
+        : null;
+    final List<TriggerNode> dayNodes = _isEvent
+        ? ref.read(eventAxisProvider.notifier).resolveDay(_start).activeNodes
+        : const <TriggerNode>[];
+    final TriggerNode? activeNode = (_isEvent && _triggerNodeId != null)
+        ? dayNodes.where((n) => n.id == _triggerNodeId).firstOrNull
+        : null;
+    final ShelfTodo? linkedTodo = _findLinkedTodoForCurrentEvent(shelfState);
+    final List<ShelfFolder> todoBreadcrumb = !_isEvent
+        ? shelfState.breadcrumbPath(_folderId)
+        : const <ShelfFolder>[];
+
     return AppSurfaceCard(
       color: scheme.surfaceContainerLowest,
       borderRadius: AppConstants.cardRadius,
@@ -1373,13 +2165,13 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: <Widget>[
                         Text(
-                          '日期、时间与重复提醒',
+                          '时间与时长',
                           style: text.titleSmall?.copyWith(
                             fontWeight: FontWeight.w600,
                           ),
                         ),
                         Text(
-                          summary,
+                          timeSummary,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: text.bodySmall?.copyWith(
@@ -1455,102 +2247,15 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
                     SwitchListTile(
                       key: const Key('itemEditorExplicitTimeSwitch'),
                       contentPadding: EdgeInsets.zero,
-                      title: const Text('在时段/行为链显示具体时刻'),
+                      title: const Text('设定具体时刻（显示在刻度轴）'),
+                      subtitle: const Text('关闭时仅留在日程清单与待排程收件箱'),
                       value: _hasExplicitTime,
-                      onChanged: _saving
-                          ? null
-                          : (v) => setState(() => _hasExplicitTime = v),
+                      onChanged: _saving ? null : _toggleExplicitTime,
                     ),
                 ],
-                const SizedBox(height: 10),
-                const AppSectionHeader(
-                  '重复',
-                  padding: EdgeInsets.only(bottom: 6),
-                ),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: <Widget>[
-                    for (final rule in RepeatRule.values)
-                      ChoiceChip(
-                        key: ValueKey<String>(
-                          'repeat-${rule.storageKey}',
-                        ),
-                        label: Text(rule.label),
-                        selected: _repeatRule == rule,
-                        onSelected: _saving
-                            ? null
-                            : (_) => setState(() => _repeatRule = rule),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                const AppSectionHeader(
-                  '提醒',
-                  padding: EdgeInsets.only(bottom: 6),
-                ),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: <Widget>[
-                    for (final opt in ReminderOption.values)
-                      ChoiceChip(
-                        key: ValueKey<String>(
-                          'reminder-${opt.storageKey}',
-                        ),
-                        label: Text(opt.label),
-                        selected: _reminder == opt,
-                        onSelected: _saving
-                            ? null
-                            : (_) => setState(() => _reminder = opt),
-                      ),
-                  ],
-                ),
               ],
             ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildClassifyTagsLinksCard(
-    ThemeData theme,
-    TextTheme text,
-    ColorScheme scheme,
-    double minTarget,
-  ) {
-    final shelfState = ref.watch(fileShelfProvider);
-    final axisState = ref.watch(eventAxisProvider);
-    final allTags = ref.watch(itemMetaProvider).allTags;
-
-    final String categorySummary;
-    if (_isEvent) {
-      final slot = EventAxisNotifier.matchPeriodSlot(
-        _start,
-        axisState.activePeriodSlots,
-      );
-      final dayNodes = ref
-          .read(eventAxisProvider.notifier)
-          .resolveDay(_start)
-          .activeNodes;
-      final node = _triggerNodeId == null
-          ? null
-          : dayNodes.where((n) => n.id == _triggerNodeId).firstOrNull;
-      categorySummary = node != null
-          ? '时段：${slot.label} · 触发点：${node.title}'
-          : '时段：${slot.label}';
-    } else {
-      final folder = shelfState.folderById(_folderId);
-      categorySummary = folder != null ? '文件夹：${folder.name}' : '文件栏（根目录）';
-    }
-
-    return AppSurfaceCard(
-      color: scheme.surfaceContainerLowest,
-      borderRadius: AppConstants.cardRadius,
-      padding: const EdgeInsets.all(14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
+          const Divider(height: 20),
           ListTile(
             key: const Key('itemEditorCategoryTile'),
             minTileHeight: minTarget,
@@ -1560,153 +2265,439 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
               color: scheme.primary,
             ),
             title: const Text('分类（移动）'),
-            subtitle: Text(categorySummary),
-            trailing: const Icon(Icons.chevron_right_rounded),
+            subtitle: Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: _isEvent
+                  ? (matchedSlot == null &&
+                            activeNode == null &&
+                            linkedTodo == null
+                        ? Text(
+                            '未分配时间段与触发器',
+                            style: text.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          )
+                        : Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: <Widget>[
+                              if (matchedSlot != null)
+                                _CategoryPill(
+                                  color: Color(matchedSlot.colorArgb),
+                                  label: matchedSlot.label,
+                                ),
+                              if (activeNode != null)
+                                _CategoryPill(
+                                  icon: periodSlotIconAt(activeNode.iconIndex),
+                                  color: Color(
+                                    activeNode.colorArgb ??
+                                        AppColors.eventPaletteArgb[0],
+                                  ),
+                                  label: activeNode.title,
+                                ),
+                              if (linkedTodo != null)
+                                _CategoryPill(
+                                  icon: Icons.folder_rounded,
+                                  color: Color(linkedTodo.colorArgb),
+                                  label: _formatFolderBreadcrumb(
+                                    shelfState,
+                                    linkedTodo.folderId,
+                                  ),
+                                ),
+                            ],
+                          ))
+                  : Row(
+                      children: <Widget>[
+                        if (todoBreadcrumb.isNotEmpty) ...<Widget>[
+                          Container(
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                              color: Color(todoBreadcrumb.last.colorArgb),
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                        Expanded(
+                          child: Text(
+                            _formatFolderBreadcrumb(shelfState, _folderId),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+            ),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  '移动',
+                  style: text.labelMedium?.copyWith(color: scheme.primary),
+                ),
+                const Icon(Icons.chevron_right_rounded),
+              ],
+            ),
             onTap: _saving ? null : _pickCategoryOrMove,
           ),
-          if (!_isEvent) ...<Widget>[
+          if (_isEvent) ...<Widget>[
             const SizedBox(height: 6),
-            OutlinedButton.icon(
-              key: const Key('itemEditorScheduleTodayBtn'),
-              style: OutlinedButton.styleFrom(
-                minimumSize: Size(minTarget, minTarget),
+            if (slots.isNotEmpty) ...<Widget>[
+              const AppSectionHeader(
+                '时段快选',
+                padding: EdgeInsets.only(bottom: 4),
               ),
-              onPressed: _saving ? null : _scheduleTodoToday,
-              icon: const Icon(Icons.event_available_rounded, size: 18),
-              label: const Text('排入时间轴'),
-            ),
-          ],
-          const Divider(height: 20),
-          const AppSectionHeader('标签', padding: EdgeInsets.only(bottom: 6)),
-          if (_tags.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Wrap(
-                spacing: 6,
-                runSpacing: 6,
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
                 children: <Widget>[
-                  for (final tag in _tags)
-                    InputChip(
-                      key: ValueKey<String>('editorTag-$tag'),
-                      label: Text('#$tag'),
-                      onDeleted: _saving
+                  for (final slot in slots)
+                    ChoiceChip(
+                      key: ValueKey<String>('editorQuickSlot-${slot.id}'),
+                      avatar: Container(
+                        width: 10,
+                        height: 10,
+                        decoration: BoxDecoration(
+                          color: Color(slot.colorArgb),
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      showCheckmark: false,
+                      label: Text(slot.label),
+                      selected: matchedSlot?.id == slot.id,
+                      materialTapTargetSize: MaterialTapTargetSize.padded,
+                      onSelected: _saving
                           ? null
-                          : () => setState(() => _tags.remove(tag)),
+                          : (_) => _moveEventToSlot(slot),
                     ),
                 ],
               ),
+              const SizedBox(height: 10),
+            ],
+            const AppSectionHeader(
+              '触发点快选',
+              padding: EdgeInsets.only(bottom: 4),
             ),
-          if (allTags.any((t) => !_tags.contains(t)))
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: <Widget>[
-                  for (final tag in allTags.where((t) => !_tags.contains(t)))
-                    ActionChip(
-                      label: Text('+ $tag'),
-                      onPressed: _saving
-                          ? null
-                          : () => setState(() => _tags.add(tag)),
-                    ),
-                ],
-              ),
-            ),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: TextField(
-                  key: const Key('itemEditorTagInput'),
-                  controller: _tagCtrl,
-                  enabled: !_saving,
-                  textInputAction: TextInputAction.done,
-                  decoration: InputDecoration(
-                    hintText: '输入新标签…',
-                    isDense: true,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(AppRadius.input),
-                    ),
-                    constraints: BoxConstraints(minHeight: minTarget),
-                  ),
-                  onSubmitted: (_) => _addTagFromInput(),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                ChoiceChip(
+                  key: const Key('editorQuickNode-none'),
+                  label: const Text('不归入'),
+                  showCheckmark: false,
+                  selected: _triggerNodeId == null,
+                  materialTapTargetSize: MaterialTapTargetSize.padded,
+                  onSelected: _saving
+                      ? null
+                      : (_) => _selectTriggerNode(null),
                 ),
-              ),
-              const SizedBox(width: 8),
-              FilledButton.tonal(
-                key: const Key('itemEditorAddTagBtn'),
+                for (final node in dayNodes)
+                  ChoiceChip(
+                    key: ValueKey<String>('editorQuickNode-${node.id}'),
+                    avatar: Icon(
+                      periodSlotIconAt(node.iconIndex),
+                      size: 16,
+                      color: node.colorArgb != null
+                          ? Color(node.colorArgb!)
+                          : scheme.primary,
+                    ),
+                    showCheckmark: false,
+                    label: Text(node.title),
+                    selected: _triggerNodeId == node.id,
+                    materialTapTargetSize: MaterialTapTargetSize.padded,
+                    onSelected: _saving
+                        ? null
+                        : (_) => _selectTriggerNode(node),
+                  ),
+                ActionChip(
+                  key: const Key('editorQuickAddTriggerBtn'),
+                  avatar: const Icon(Icons.add_rounded, size: 16),
+                  label: const Text('新建触发点'),
+                  materialTapTargetSize: MaterialTapTargetSize.padded,
+                  onPressed: _saving ? null : _createTriggerInline,
+                ),
+              ],
+            ),
+          ] else ...<Widget>[
+            const SizedBox(height: 8),
+            if (_linkedEvent != null)
+              FilledButton.tonalIcon(
+                key: const Key('itemEditorScheduleTodayBtn'),
                 style: FilledButton.styleFrom(
                   minimumSize: Size(minTarget, minTarget),
                 ),
-                onPressed: _saving ? null : _addTagFromInput,
-                child: const Text('添加'),
+                onPressed: _saving ? null : _scheduleTodoToday,
+                icon: const Icon(Icons.event_available_rounded, size: 18),
+                label: Text(
+                  '已排入 · ${TimeUtils.monthDay(_linkedEvent!.startTime)} ${TimeUtils.hhmm(_linkedEvent!.startTime)}（点击更新）',
+                ),
+              )
+            else
+              OutlinedButton.icon(
+                key: const Key('itemEditorScheduleTodayBtn'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: Size(minTarget, minTarget),
+                ),
+                onPressed: _saving ? null : _scheduleTodoToday,
+                icon: const Icon(Icons.event_available_rounded, size: 18),
+                label: const Text('排入时间轴'),
               ),
-            ],
-          ),
+          ],
           const Divider(height: 20),
-          const AppSectionHeader(
-            '前置 / 后续关联',
-            padding: EdgeInsets.only(bottom: 6),
+          ListTile(
+            key: const Key('itemEditorRepeatTile'),
+            minTileHeight: minTarget,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.repeat_rounded, color: scheme.onSurfaceVariant),
+            title: const Text('重复'),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  _repeatRule.label,
+                  style: text.bodyMedium?.copyWith(
+                    color: _repeatRule == RepeatRule.none
+                        ? scheme.onSurfaceVariant
+                        : scheme.primary,
+                    fontWeight: _repeatRule == RepeatRule.none
+                        ? FontWeight.normal
+                        : FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                const Icon(Icons.chevron_right_rounded),
+              ],
+            ),
+            onTap: _saving ? null : _pickRepeatSheet,
           ),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: <Widget>[
-              for (final refKey in _predecessors)
-                InputChip(
-                  key: ValueKey<String>('editorPred-$refKey'),
-                  avatar: const Icon(Icons.arrow_upward_rounded, size: 15),
-                  label: Text('前置: ${_resolveRefTitle(refKey)}'),
-                  onDeleted: _saving
-                      ? null
-                      : () => setState(() => _predecessors.remove(refKey)),
+          ListTile(
+            key: const Key('itemEditorReminderTile'),
+            minTileHeight: minTarget,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(
+              Icons.notifications_none_rounded,
+              color: scheme.onSurfaceVariant,
+            ),
+            title: const Text('提醒'),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  _reminder.label,
+                  style: text.bodyMedium?.copyWith(
+                    color: _reminder == ReminderOption.none
+                        ? scheme.onSurfaceVariant
+                        : scheme.primary,
+                    fontWeight: _reminder == ReminderOption.none
+                        ? FontWeight.normal
+                        : FontWeight.w600,
+                  ),
                 ),
-              for (final refKey in _successors)
-                InputChip(
-                  key: ValueKey<String>('editorSucc-$refKey'),
-                  avatar: const Icon(Icons.arrow_downward_rounded, size: 15),
-                  label: Text('后续: ${_resolveRefTitle(refKey)}'),
-                  onDeleted: _saving
-                      ? null
-                      : () => setState(() => _successors.remove(refKey)),
-                ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: <Widget>[
-              OutlinedButton.icon(
-                key: const Key('itemEditorAddPredecessorBtn'),
-                style: OutlinedButton.styleFrom(
-                  minimumSize: Size(minTarget, minTarget),
-                ),
-                onPressed: _saving
-                    ? null
-                    : () => _pickRelation(isPredecessor: true),
-                icon: const Icon(Icons.link_rounded, size: 18),
-                label: const Text('添加前置'),
-              ),
-              OutlinedButton.icon(
-                key: const Key('itemEditorAddSuccessorBtn'),
-                style: OutlinedButton.styleFrom(
-                  minimumSize: Size(minTarget, minTarget),
-                ),
-                onPressed: _saving
-                    ? null
-                    : () => _pickRelation(isPredecessor: false),
-                icon: const Icon(Icons.subdirectory_arrow_right_rounded, size: 18),
-                label: const Text('添加后续'),
-              ),
-            ],
+                const SizedBox(width: 4),
+                const Icon(Icons.chevron_right_rounded),
+              ],
+            ),
+            onTap: _saving ? null : _pickReminderSheet,
           ),
         ],
       ),
     );
   }
 
-  Widget _buildAttachmentsAndActionsCard(
+  /// 第 3 层：属性与关联（按需展开标签池 + 前置/后续关联）。
+  Widget _buildAttributesAndRelationsCard(
+    ThemeData theme,
+    TextTheme text,
+    ColorScheme scheme,
+    double minTarget,
+  ) {
+    final allTags = ref.watch(itemMetaProvider).allTags;
+    final hasRelations = _predecessors.isNotEmpty || _successors.isNotEmpty;
+
+    return AppSurfaceCard(
+      color: scheme.surfaceContainerLowest,
+      borderRadius: AppConstants.cardRadius,
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          const AppSectionHeader('标签', padding: EdgeInsets.only(bottom: 6)),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              for (final tag in _tags)
+                InputChip(
+                  key: ValueKey<String>('editorTag-$tag'),
+                  label: Text('#$tag'),
+                  materialTapTargetSize: MaterialTapTargetSize.padded,
+                  onDeleted: _saving
+                      ? null
+                      : () => setState(() => _tags.remove(tag)),
+                ),
+              ActionChip(
+                key: const Key('itemEditorToggleTagsBtn'),
+                avatar: Icon(
+                  _tagEditorOpen ? Icons.expand_less_rounded : Icons.add_rounded,
+                  size: 16,
+                ),
+                label: Text(_tagEditorOpen ? '收起标签' : '添加标签'),
+                materialTapTargetSize: MaterialTapTargetSize.padded,
+                onPressed: _saving
+                    ? null
+                    : () => setState(() => _tagEditorOpen = !_tagEditorOpen),
+              ),
+            ],
+          ),
+          if (_tagEditorOpen) ...<Widget>[
+            const SizedBox(height: 8),
+            if (allTags.any((t) => !_tags.contains(t)))
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: <Widget>[
+                    for (final tag in allTags.where((t) => !_tags.contains(t)))
+                      ActionChip(
+                        label: Text('+ $tag'),
+                        materialTapTargetSize: MaterialTapTargetSize.padded,
+                        onPressed: _saving
+                            ? null
+                            : () => setState(() => _tags.add(tag)),
+                      ),
+                  ],
+                ),
+              ),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: TextField(
+                    key: const Key('itemEditorTagInput'),
+                    controller: _tagCtrl,
+                    enabled: !_saving,
+                    textInputAction: TextInputAction.done,
+                    decoration: InputDecoration(
+                      hintText: '输入新标签…',
+                      isDense: true,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(AppRadius.input),
+                      ),
+                      constraints: BoxConstraints(minHeight: minTarget),
+                    ),
+                    onSubmitted: (_) => _addTagFromInput(),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton.tonal(
+                  key: const Key('itemEditorAddTagBtn'),
+                  style: FilledButton.styleFrom(
+                    minimumSize: Size(minTarget, minTarget),
+                  ),
+                  onPressed: _saving ? null : _addTagFromInput,
+                  child: const Text('添加'),
+                ),
+              ],
+            ),
+          ],
+          const Divider(height: 20),
+          if (!hasRelations)
+            ListTile(
+              key: const Key('itemEditorRelationSummaryTile'),
+              minTileHeight: minTarget,
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(
+                Icons.account_tree_outlined,
+                color: scheme.onSurfaceVariant,
+              ),
+              title: const Text('前置 / 后续关联'),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    '未关联',
+                    style: text.bodyMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  const Icon(Icons.chevron_right_rounded),
+                ],
+              ),
+              onTap: _saving ? null : () => _pickRelation(isPredecessor: true),
+            )
+          else ...<Widget>[
+            const AppSectionHeader(
+              '前置 / 后续关联',
+              padding: EdgeInsets.only(bottom: 6),
+            ),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                for (final refKey in _predecessors)
+                  InputChip(
+                    key: ValueKey<String>('editorPred-$refKey'),
+                    avatar: const Icon(Icons.arrow_upward_rounded, size: 15),
+                    label: Text('前置: ${_resolveRefTitle(refKey)}'),
+                    onDeleted: _saving
+                        ? null
+                        : () => setState(() => _predecessors.remove(refKey)),
+                  ),
+                for (final refKey in _successors)
+                  InputChip(
+                    key: ValueKey<String>('editorSucc-$refKey'),
+                    avatar: const Icon(Icons.arrow_downward_rounded, size: 15),
+                    label: Text('后续: ${_resolveRefTitle(refKey)}'),
+                    onDeleted: _saving
+                        ? null
+                        : () => setState(() => _successors.remove(refKey)),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                OutlinedButton.icon(
+                  key: const Key('itemEditorAddPredecessorBtn'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: Size(minTarget, minTarget),
+                  ),
+                  onPressed: _saving
+                      ? null
+                      : () => _pickRelation(isPredecessor: true),
+                  icon: const Icon(Icons.link_rounded, size: 18),
+                  label: const Text('添加前置'),
+                ),
+                OutlinedButton.icon(
+                  key: const Key('itemEditorAddSuccessorBtn'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: Size(minTarget, minTarget),
+                  ),
+                  onPressed: _saving
+                      ? null
+                      : () => _pickRelation(isPredecessor: false),
+                  icon: const Icon(
+                    Icons.subdirectory_arrow_right_rounded,
+                    size: 18,
+                  ),
+                  label: const Text('添加后续'),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// 第 4 层：附件（并排紧凑入口）与页底删除（去除与顶栏重复的复制按钮）。
+  Widget _buildAttachmentsAndDeleteCard(
     ThemeData theme,
     TextTheme text,
     ColorScheme scheme,
@@ -1719,99 +2710,48 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          const AppSectionHeader('链接附件', padding: EdgeInsets.only(bottom: 6)),
-          for (int i = 0; i < _links.length; i++)
-            ListTile(
-              key: ValueKey<String>('editorLinkItem-$i'),
-              minTileHeight: minTarget,
-              contentPadding: EdgeInsets.zero,
-              leading: Icon(Icons.link_rounded, color: scheme.primary),
-              title: Text(
-                _links[i].displayLabel,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: _links[i].title != null
-                  ? Text(
-                      _links[i].url,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    )
-                  : null,
-              onTap: () async {
-                await Clipboard.setData(ClipboardData(text: _links[i].url));
-                if (!mounted) return;
-                ref
-                    .read(uiEventBusProvider)
-                    .emit(const ShowSnackEvent(message: '已复制链接'));
-              },
-              trailing: IconButton(
-                tooltip: '删除链接',
-                style: IconButton.styleFrom(
-                  minimumSize: Size(minTarget, minTarget),
+          if (_links.isNotEmpty) ...<Widget>[
+            const AppSectionHeader('链接附件', padding: EdgeInsets.only(bottom: 6)),
+            for (int i = 0; i < _links.length; i++)
+              ListTile(
+                key: ValueKey<String>('editorLinkItem-$i'),
+                minTileHeight: minTarget,
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.link_rounded, color: scheme.primary),
+                title: Text(
+                  _links[i].displayLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
-                onPressed: _saving
-                    ? null
-                    : () => setState(() => _links.removeAt(i)),
-                icon: const Icon(Icons.close_rounded, size: 18),
-              ),
-            ),
-          if (_addingLink) ...<Widget>[
-            TextField(
-              key: const Key('itemEditorLinkUrlInput'),
-              controller: _linkUrlCtrl,
-              keyboardType: TextInputType.url,
-              decoration: const InputDecoration(
-                labelText: '链接 URL',
-                hintText: 'https://...',
-              ),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              key: const Key('itemEditorLinkTitleInput'),
-              controller: _linkTitleCtrl,
-              decoration: const InputDecoration(labelText: '链接名称（可选）'),
-            ),
-            const SizedBox(height: 8),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: <Widget>[
-                TextButton(
-                  style: TextButton.styleFrom(
+                subtitle: _links[i].title != null
+                    ? Text(
+                        _links[i].url,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      )
+                    : null,
+                onTap: () async {
+                  await Clipboard.setData(ClipboardData(text: _links[i].url));
+                  if (!mounted) return;
+                  ref
+                      .read(uiEventBusProvider)
+                      .emit(const ShowSnackEvent(message: '已复制链接'));
+                },
+                trailing: IconButton(
+                  tooltip: '删除链接',
+                  style: IconButton.styleFrom(
                     minimumSize: Size(minTarget, minTarget),
                   ),
-                  onPressed: () => setState(() => _addingLink = false),
-                  child: const Text('取消'),
+                  onPressed: _saving
+                      ? null
+                      : () => setState(() => _links.removeAt(i)),
+                  icon: const Icon(Icons.close_rounded, size: 18),
                 ),
-                const SizedBox(width: 8),
-                FilledButton.tonal(
-                  key: const Key('itemEditorConfirmLinkBtn'),
-                  style: FilledButton.styleFrom(
-                    minimumSize: Size(minTarget, minTarget),
-                  ),
-                  onPressed: _commitPendingLink,
-                  child: const Text('确定添加'),
-                ),
-              ],
-            ),
-          ] else
-            Align(
-              alignment: Alignment.centerLeft,
-              child: OutlinedButton.icon(
-                key: const Key('itemEditorAddLinkBtn'),
-                style: OutlinedButton.styleFrom(
-                  minimumSize: Size(minTarget, minTarget),
-                ),
-                onPressed: _saving
-                    ? null
-                    : () => setState(() => _addingLink = true),
-                icon: const Icon(Icons.add_link_rounded, size: 18),
-                label: const Text('添加链接'),
               ),
-            ),
-          const Divider(height: 20),
-          const AppSectionHeader('图片附件', padding: EdgeInsets.only(bottom: 6)),
-          if (_imagePaths.isNotEmpty)
+          ],
+          if (_imagePaths.isNotEmpty) ...<Widget>[
+            if (_links.isNotEmpty) const SizedBox(height: 8),
+            const AppSectionHeader('图片附件', padding: EdgeInsets.only(bottom: 6)),
             SizedBox(
               height: 84,
               child: ListView.separated(
@@ -1881,45 +2821,89 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
                 },
               ),
             ),
-          const SizedBox(height: 8),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: OutlinedButton.icon(
-              key: const Key('itemEditorAddImageBtn'),
-              style: OutlinedButton.styleFrom(
-                minimumSize: Size(minTarget, minTarget),
+            const SizedBox(height: 8),
+          ],
+          if (_addingLink) ...<Widget>[
+            const AppSectionHeader('添加链接', padding: EdgeInsets.only(bottom: 6)),
+            TextField(
+              key: const Key('itemEditorLinkUrlInput'),
+              controller: _linkUrlCtrl,
+              keyboardType: TextInputType.url,
+              decoration: const InputDecoration(
+                labelText: '链接 URL',
+                hintText: 'https://...',
               ),
-              onPressed: _saving ? null : _addImage,
-              icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
-              label: const Text('添加图片'),
             ),
-          ),
+            const SizedBox(height: 8),
+            TextField(
+              key: const Key('itemEditorLinkTitleInput'),
+              controller: _linkTitleCtrl,
+              decoration: const InputDecoration(labelText: '链接名称（可选）'),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: <Widget>[
+                TextButton(
+                  style: TextButton.styleFrom(
+                    minimumSize: Size(minTarget, minTarget),
+                  ),
+                  onPressed: () => setState(() => _addingLink = false),
+                  child: const Text('取消'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton.tonal(
+                  key: const Key('itemEditorConfirmLinkBtn'),
+                  style: FilledButton.styleFrom(
+                    minimumSize: Size(minTarget, minTarget),
+                  ),
+                  onPressed: _commitPendingLink,
+                  child: const Text('确定添加'),
+                ),
+              ],
+            ),
+          ] else ...<Widget>[
+            if (_links.isNotEmpty || _imagePaths.isNotEmpty)
+              const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                OutlinedButton.icon(
+                  key: const Key('itemEditorAddLinkBtn'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: Size(minTarget, minTarget),
+                  ),
+                  onPressed: _saving
+                      ? null
+                      : () => setState(() => _addingLink = true),
+                  icon: const Icon(Icons.add_link_rounded, size: 18),
+                  label: const Text('添加链接'),
+                ),
+                OutlinedButton.icon(
+                  key: const Key('itemEditorAddImageBtn'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: Size(minTarget, minTarget),
+                  ),
+                  onPressed: _saving ? null : _addImage,
+                  icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
+                  label: const Text('添加图片'),
+                ),
+              ],
+            ),
+          ],
           const Divider(height: 24),
-          Wrap(
-            spacing: 12,
-            runSpacing: 8,
-            alignment: WrapAlignment.spaceBetween,
-            children: <Widget>[
-              OutlinedButton.icon(
-                key: const Key('itemEditorDuplicateBottomBtn'),
-                style: OutlinedButton.styleFrom(
-                  minimumSize: Size(minTarget, minTarget),
-                ),
-                onPressed: _saving ? null : _duplicateItem,
-                icon: const Icon(Icons.copy_all_rounded, size: 18),
-                label: const Text('复制'),
+          Center(
+            child: TextButton.icon(
+              key: const Key('itemEditorDeleteBtn'),
+              style: TextButton.styleFrom(
+                minimumSize: Size(minTarget, minTarget),
+                foregroundColor: scheme.error,
               ),
-              TextButton.icon(
-                key: const Key('itemEditorDeleteBtn'),
-                style: TextButton.styleFrom(
-                  minimumSize: Size(minTarget, minTarget),
-                  foregroundColor: scheme.error,
-                ),
-                onPressed: _saving ? null : _deleteItem,
-                icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                label: Text(_isEvent ? '删除日程' : '删除待办'),
-              ),
-            ],
+              onPressed: _saving ? null : _deleteItem,
+              icon: const Icon(Icons.delete_outline_rounded, size: 18),
+              label: Text(_isEvent ? '删除日程' : '删除待办'),
+            ),
           ),
         ],
       ),
@@ -1927,6 +2911,123 @@ class _ItemEditorPageState extends ConsumerState<ItemEditorPage> {
   }
 
   static String _two(int value) => value.toString().padLeft(2, '0');
+}
+
+class _CategoryPill extends StatelessWidget {
+  const _CategoryPill({
+    required this.color,
+    required this.label,
+    this.icon,
+  });
+
+  final Color color;
+  final String label;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = context.isDark;
+    final bg = dark
+        ? Color.lerp(Theme.of(context).colorScheme.surfaceContainerHigh, color, 0.25)!
+        : AppColors.lightFillFor(color);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          if (icon != null)
+            Icon(icon, size: 12, color: color)
+          else
+            Container(
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+            ),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              fontWeight: FontWeight.w600,
+              color: dark ? Colors.white : color,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _NewFolderDialog extends StatefulWidget {
+  const _NewFolderDialog({required this.parentHint});
+
+  final String parentHint;
+
+  @override
+  State<_NewFolderDialog> createState() => _NewFolderDialogState();
+}
+
+class _NewFolderDialogState extends State<_NewFolderDialog> {
+  final _ctrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('新建文件夹'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            '位置：${widget.parentHint}',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            key: const Key('editorNewFolderNameInput'),
+            controller: _ctrl,
+            autofocus: true,
+            maxLength: 24,
+            decoration: const InputDecoration(
+              labelText: '文件夹名称',
+              hintText: '如 Q4 迭代、旅行准备…',
+            ),
+            onSubmitted: (v) {
+              final trimmed = v.trim();
+              if (trimmed.isNotEmpty) Navigator.of(context).pop(trimmed);
+            },
+          ),
+        ],
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const Key('editorNewFolderConfirmBtn'),
+          onPressed: () {
+            final trimmed = _ctrl.text.trim();
+            if (trimmed.isNotEmpty) Navigator.of(context).pop(trimmed);
+          },
+          child: const Text('创建并选中'),
+        ),
+      ],
+    );
+  }
 }
 
 class _ManualImagePathDialog extends StatefulWidget {

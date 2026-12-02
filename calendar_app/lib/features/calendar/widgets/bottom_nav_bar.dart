@@ -3,7 +3,6 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
-import '../../../core/constants/app_constants.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/theme/app_motion.dart';
 import '../../../core/theme/app_theme.dart';
@@ -42,11 +41,14 @@ class _BottomNavBarState extends State<BottomNavBar> {
 
   static const double _swipeDistanceThreshold = 24.0;
   static const double _swipeVelocityThreshold = 100.0;
+  static const double _iconSlotHeight = 42.0;
+  static const double _moreButtonDiameter = 42.0;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final dark = context.isDark;
     final barHeight = math.max(80.0, UiScale.minTouchTargetOf(context));
     final duration = AppMotion.resolve(context, AppMotion.fast);
     final swipeEnabled =
@@ -126,15 +128,22 @@ class _BottomNavBarState extends State<BottomNavBar> {
           : null,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          color: context.isDark
-              ? scheme.surfaceContainerLowest
-              : AppColors.cardSurface,
+          color: dark ? scheme.surfaceContainer : AppColors.surface,
           border: Border(
             top: BorderSide(
-              color: context.isDark ? scheme.outlineVariant : AppColors.divider,
-              width: context.isDark ? 1 : AppConstants.hairlineDivider,
+              color: dark
+                  ? scheme.outlineVariant
+                  : AppColors.timelineGuideLine.withValues(alpha: 0.85),
+              width: 1.0,
             ),
           ),
+          boxShadow: <BoxShadow>[
+            BoxShadow(
+              color: Colors.black.withValues(alpha: dark ? 0.28 : 0.06),
+              blurRadius: 12,
+              offset: const Offset(0, -2),
+            ),
+          ],
         ),
         child: SafeArea(
           top: false,
@@ -164,16 +173,13 @@ class _BottomNavBarState extends State<BottomNavBar> {
                       ),
                     ),
                     Expanded(
-                      child: _NavItemCell(
+                      child: _MoreNavItemCell(
                         cellKey: const ValueKey<String>('nav-更多'),
                         label: '更多',
-                        icon: Icons.more_horiz_rounded,
-                        selectedIcon: Icons.apps_rounded,
+                        icon: Icons.apps_rounded,
                         selected:
                             widget.moreActive ||
                             widget.currentIndex == BottomNavBar.moreIndex,
-                        indicatorOffsetX: pillShift,
-                        cellWidth: cellWidth,
                         duration: duration,
                         onTap: () => widget.onTapItem(BottomNavBar.moreIndex),
                       ),
@@ -199,6 +205,63 @@ class _BottomNavBarState extends State<BottomNavBar> {
                 );
               },
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _NavCellFrame extends StatelessWidget {
+  const _NavCellFrame({
+    required this.cellKey,
+    required this.label,
+    required this.selected,
+    required this.labelColor,
+    required this.onTap,
+    required this.iconSlot,
+  });
+
+  final Key cellKey;
+  final String label;
+  final bool selected;
+  final Color labelColor;
+  final VoidCallback onTap;
+  final Widget iconSlot;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: InkWell(
+        key: cellKey,
+        onTap: onTap,
+        child: SizedBox.expand(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              SizedBox(
+                height: _BottomNavBarState._iconSlotHeight,
+                child: iconSlot,
+              ),
+              const SizedBox(height: 4),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.clip,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    color: labelColor,
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -233,8 +296,7 @@ class _NavItemCell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
+    final scheme = Theme.of(context).colorScheme;
     final dark = context.isDark;
     final indicatorWidth = math.min(
       64.0,
@@ -244,57 +306,98 @@ class _NavItemCell extends StatelessWidget {
     final inactiveColor = dark ? scheme.onSurfaceVariant : AppColors.textSecondary;
     final activeLabelColor = dark ? scheme.onSurface : AppColors.titleDark;
 
-    return Semantics(
-      button: true,
-      selected: selected,
+    return _NavCellFrame(
+      cellKey: cellKey,
       label: label,
-      child: InkWell(
-        key: cellKey,
-        onTap: onTap,
-        child: SizedBox.expand(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: <Widget>[
-              Transform.translate(
-                offset: Offset(selected ? indicatorOffsetX : 0, 0),
-                child: AnimatedContainer(
-                  duration: duration,
-                  curve: AppMotion.emphasized,
-                  width: indicatorWidth,
-                  height: 32,
-                  decoration: BoxDecoration(
-                    color: selected
-                        ? scheme.secondaryContainer
-                        : (previewHighlight
-                              ? scheme.secondaryContainer.withValues(
-                                  alpha: 0.48,
-                                )
-                              : Colors.transparent),
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Center(
-                    child: Icon(
-                      selected ? selectedIcon : icon,
-                      size: 22,
-                      color: selected
-                          ? activeIconColor
-                          : (previewHighlight ? activeIconColor : inactiveColor),
+      selected: selected,
+      labelColor: selected ? activeLabelColor : inactiveColor,
+      onTap: onTap,
+      iconSlot: Align(
+        alignment: Alignment.bottomCenter,
+        child: Transform.translate(
+          offset: Offset(selected ? indicatorOffsetX : 0, 0),
+          child: AnimatedContainer(
+            duration: duration,
+            curve: AppMotion.emphasized,
+            width: indicatorWidth,
+            height: 32,
+            decoration: BoxDecoration(
+              color: selected
+                  ? scheme.secondaryContainer
+                  : (previewHighlight
+                        ? scheme.secondaryContainer.withValues(alpha: 0.48)
+                        : Colors.transparent),
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Center(
+              child: Icon(
+                selected ? selectedIcon : icon,
+                size: 22,
+                color: selected
+                    ? activeIconColor
+                    : (previewHighlight ? activeIconColor : inactiveColor),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MoreNavItemCell extends StatelessWidget {
+  const _MoreNavItemCell({
+    required this.cellKey,
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.duration,
+    required this.onTap,
+  });
+
+  final Key cellKey;
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final Duration duration;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final dark = context.isDark;
+    final inactiveColor = dark ? scheme.onSurfaceVariant : AppColors.textSecondary;
+    final activeLabelColor = dark ? scheme.primary : AppColors.primary;
+
+    return _NavCellFrame(
+      cellKey: cellKey,
+      label: label,
+      selected: selected,
+      labelColor: selected ? activeLabelColor : inactiveColor,
+      onTap: onTap,
+      iconSlot: Center(
+        child: AnimatedContainer(
+          duration: duration,
+          curve: AppMotion.emphasized,
+          width: _BottomNavBarState._moreButtonDiameter,
+          height: _BottomNavBarState._moreButtonDiameter,
+          decoration: BoxDecoration(
+            color: scheme.primary,
+            shape: BoxShape.circle,
+            boxShadow: selected
+                ? <BoxShadow>[
+                    BoxShadow(
+                      color: scheme.primary.withValues(
+                        alpha: dark ? 0.34 : 0.26,
+                      ),
+                      blurRadius: 0,
+                      spreadRadius: 3,
                     ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                label,
-                maxLines: 1,
-                softWrap: false,
-                overflow: TextOverflow.clip,
-                style: theme.textTheme.labelMedium?.copyWith(
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                  color: selected ? activeLabelColor : inactiveColor,
-                ),
-              ),
-            ],
+                  ]
+                : const <BoxShadow>[],
+          ),
+          child: Center(
+            child: Icon(icon, size: 22, color: scheme.onPrimary),
           ),
         ),
       ),

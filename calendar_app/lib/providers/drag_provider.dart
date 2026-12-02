@@ -8,6 +8,7 @@ import '../core/constants/app_constants.dart';
 import '../core/utils/snap_time.dart';
 import '../core/utils/time_utils.dart';
 import '../data/models/event_model.dart';
+import 'event_axis_provider.dart';
 import 'events_provider.dart';
 import 'providers.dart';
 
@@ -481,6 +482,9 @@ class DragNotifier extends AutoDisposeNotifier<DragState> {
     _scrollDelta = 0;
     _edgeScrollSide = null;
     await repository.reschedule(event.id, start, end);
+    final axis = ref.read(eventAxisProvider.notifier);
+    axis.setExplicitTime(event.id, true);
+    axis.setExplicitDuration(event.id, end.difference(start).inMinutes);
     undoStack.push(
       UndoAction(
         before: event,

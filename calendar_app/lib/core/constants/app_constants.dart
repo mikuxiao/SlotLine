@@ -37,10 +37,16 @@ class AppConstants {
   static const fixedSnapMinutes = 30; // D29 出厂默认
   static const snapGranularityOptions = <int>[5, 10, 15, 30];
 
-  // 整体 UI 缩放（系统字体调大＝整棵界面等比变大，App 外壳一处生效）
+  // 整体 UI 缩放（历史兼容常量，供旧测试/调用点引用）
   static const uiScaleRefFontSize = 14.0; // 线性缩放参照字号＝记录块标题 14sp
   static const uiScaleMin = 0.9;
   static const uiScaleMax = 1.8; // 手机实测 font_scale＝1.6
+
+  // 方案 A：保住真实屏宽，仅对文字做分层限幅缩放
+  static const textScaleMin = 0.9;
+  static const textScaleMax = 1.30; // 普通页面 / 弹层 / 列表 / 设置安全上限
+  static const timelineTextScaleMax = 1.15; // 日视图时间轴（短块与刻度）上限
+  static const textScaleLargeFixed = 1.20; // 设置页「偏大」固定倍率
 
   // 布局尺寸（§9.2）
   static const timeAxisWidth = 52.0; // Q31 收口

@@ -16,6 +16,7 @@ import '../../../core/widgets/app_ui_kit.dart';
 import '../../../core/widgets/ui_scale.dart';
 import '../../../data/models/event_model.dart';
 import '../../../providers/drag_provider.dart';
+import '../../../providers/event_axis_provider.dart';
 import '../../../providers/events_provider.dart';
 import '../../../providers/inline_input_provider.dart';
 import 'event_block.dart';
@@ -38,7 +39,7 @@ class CalendarBody extends ConsumerStatefulWidget {
     this.onZoomChanged,
     this.onScrollIdle,
     this.scrollEnabled = true,
-    this.swipeDayEnabled = false,
+    this.swipeDayEnabled = true,
     this.onSlotSelection,
     this.onDayChange,
     this.keepScrollOnDayChange = false,
@@ -161,6 +162,25 @@ class CalendarBodyState extends ConsumerState<CalendarBody> {
   void jumpToOffset(double offset) {
     _pendingOffset = offset;
     _applyOffset();
+  }
+
+  /// 滚动定位到当日指定分钟附近（预留约 45 分钟上方缓冲）。
+  void jumpToMinute(int minuteOfDay) {
+    final targetMinutes = (minuteOfDay - 45) - widget.startHour * 60;
+    final offset = (targetMinutes * _heightPerMinute).clamp(0.0, dayOffset);
+    jumpToOffset(offset);
+  }
+
+  void _consumePendingJump() {
+    final pendingMinute = ref.read(pendingTimelineJumpMinuteProvider);
+    if (pendingMinute == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final current = ref.read(pendingTimelineJumpMinuteProvider);
+      if (current == null) return;
+      ref.read(pendingTimelineJumpMinuteProvider.notifier).state = null;
+      jumpToMinute(current);
+    });
   }
 
   void _applyOffset() {
@@ -337,7 +357,16 @@ class CalendarBodyState extends ConsumerState<CalendarBody> {
   @override
   void initState() {
     super.initState();
-    _paintOffset.value = initialOffsetFor(widget.day);
+    final pendingMinute = ref.read(pendingTimelineJumpMinuteProvider);
+    if (pendingMinute != null) {
+      final targetMinutes = (pendingMinute - 45) - widget.startHour * 60;
+      _paintOffset.value =
+          (targetMinutes * _heightPerMinute).clamp(0.0, dayOffset);
+      _pendingOffset = _paintOffset.value;
+      _consumePendingJump();
+    } else {
+      _paintOffset.value = initialOffsetFor(widget.day);
+    }
     _syncController();
   }
 
@@ -408,6 +437,9 @@ class CalendarBodyState extends ConsumerState<CalendarBody> {
       expandedBandsProvider(widget.day),
       (_, _) => _scheduleSync(),
     );
+    ref.listen<int?>(pendingTimelineJumpMinuteProvider, (_, next) {
+      if (next != null) _consumePendingJump();
+    });
     return LayoutBuilder(
       builder: (context, constraints) => Align(
         alignment: Alignment.topLeft,
@@ -439,6 +471,7 @@ class CalendarBodyState extends ConsumerState<CalendarBody> {
                         ),
                         capsuleColor: tokens.nowCapsule,
                         capsuleTextColor: tokens.nowCapsuleText,
+                        textScaler: MediaQuery.textScalerOf(context),
                         startHour: widget.startHour,
                         endHour: widget.endHour,
                       ),

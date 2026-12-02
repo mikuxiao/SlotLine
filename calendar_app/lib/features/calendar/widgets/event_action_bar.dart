@@ -13,12 +13,18 @@ class EventActionBar extends StatelessWidget {
   const EventActionBar({
     super.key,
     required this.event,
+    required this.isDone,
+    required this.onToggleDone,
+    this.onUnschedule,
     required this.onEdit,
     required this.onDelete,
     required this.onClose,
   });
 
   final Event event;
+  final bool isDone;
+  final VoidCallback onToggleDone;
+  final VoidCallback? onUnschedule;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
   final VoidCallback onClose;
@@ -65,6 +71,35 @@ class EventActionBar extends StatelessWidget {
 
     final buttons = <Widget>[
       IconButton(
+        key: const Key('toggleDoneSelectedEvent'),
+        tooltip: isDone ? '标记为未完成' : '标记为已完成',
+        style: IconButton.styleFrom(
+          minimumSize: Size(target, target),
+          backgroundColor: isDone
+              ? scheme.primaryContainer
+              : scheme.surfaceContainerHigh,
+          foregroundColor: isDone
+              ? scheme.onPrimaryContainer
+              : scheme.onSurface,
+        ),
+        onPressed: onToggleDone,
+        icon: Icon(
+          isDone ? Icons.check_circle_rounded : Icons.check_circle_outline_rounded,
+        ),
+      ),
+      if (onUnschedule != null)
+        IconButton(
+          key: const Key('unscheduleSelectedEvent'),
+          tooltip: '取消具体时刻，移回待排程',
+          style: IconButton.styleFrom(
+            minimumSize: Size(target, target),
+            backgroundColor: scheme.surfaceContainerHigh,
+            foregroundColor: scheme.onSurface,
+          ),
+          onPressed: onUnschedule,
+          icon: const Icon(Icons.event_busy_outlined),
+        ),
+      IconButton(
         key: const Key('editSelectedEvent'),
         tooltip: '编辑详情',
         style: IconButton.styleFrom(
@@ -98,7 +133,7 @@ class EventActionBar extends StatelessWidget {
           tapTargetSize: MaterialTapTargetSize.padded,
         ),
         onPressed: onClose,
-        child: const Text('完成'),
+        child: const Text('收起'),
       ),
     ];
 

@@ -1,12 +1,13 @@
 import 'dart:convert';
 
 import '../../core/constants/app_constants.dart';
+import '../../core/constants/colors.dart';
 
-/// 主界面时间轴呈现模式：通过底部「更多」面板切换，三者共享同一套日程数据。
+/// 主界面时间轴呈现模式：精简为「清单（统一节点流）」与「刻度轴」两大互补视图，共用同一份本地日程数据。
 enum TimelineViewMode {
-  timeline('timeline', '刻度时间轴', '24小时精确刻度与拖拽排程'),
-  period('period', '时段', '上午 / 下午 / 晚上 横线速记'),
-  chain('chain', '行为链', '触发点事件轴与模板库');
+  timeline('timeline', '刻度轴', '精确排程与拖拽调时'),
+  period('period', '清单', '时段与触发器'),
+  chain('chain', '清单', '时段与触发器');
 
   const TimelineViewMode(this.storageKey, this.label, this.subtitle);
 
@@ -14,10 +15,57 @@ enum TimelineViewMode {
   final String label;
   final String subtitle;
 
+  bool get isChecklist => this != TimelineViewMode.timeline;
+
   static TimelineViewMode fromStorageKey(String? raw) => values.firstWhere(
     (m) => m.storageKey == raw,
     orElse: () => TimelineViewMode.timeline,
   );
+}
+
+final RegExp _inheritedTriggerPrefixRegex = RegExp(r'^inh:\d{4}-\d{2}-\d{2}:');
+
+/// 剥离跨日继承触发器 ID 的日期前缀（`inh:YYYY-MM-DD:`），用于统一混排键持久化。
+String stripInheritedTriggerPrefix(String id) =>
+    id.replaceFirst(_inheritedTriggerPrefixRegex, '');
+
+/// 统一节点流中的只读节点视图：时间段 = 带时间范围的节点，触发器 = 无时间段的节点。
+class UnifiedFlowNode {
+  const UnifiedFlowNode.period(PeriodSlot this.periodSlot)
+    : triggerNode = null;
+
+  const UnifiedFlowNode.trigger(TriggerNode this.triggerNode)
+    : periodSlot = null;
+
+  final PeriodSlot? periodSlot;
+  final TriggerNode? triggerNode;
+
+  bool get isPeriod => periodSlot != null;
+  bool get isTrigger => triggerNode != null;
+
+  /// 用于列表聚焦与编辑器关联的当期唯一键。
+  String get nodeKey =>
+      isPeriod ? 'p:${periodSlot!.id}' : 't:${triggerNode!.id}';
+
+  /// 用于跨日持久化排序的稳定键（剥离继承前缀）。
+  String get orderKey => isPeriod
+      ? 'p:${periodSlot!.id}'
+      : 't:${stripInheritedTriggerPrefix(triggerNode!.id)}';
+
+  String get id => isPeriod ? periodSlot!.id : triggerNode!.id;
+
+  String get title => isPeriod ? periodSlot!.label : triggerNode!.title;
+
+  String? get rangeLabel => isPeriod ? periodSlot!.rangeLabel : null;
+
+  int get colorArgb =>
+      isPeriod ? periodSlot!.colorArgb : (triggerNode!.colorArgb ?? 0xFF4A90D9);
+
+  int get iconIndex =>
+      isPeriod ? periodSlot!.iconIndex : triggerNode!.iconIndex;
+
+  bool get archived =>
+      isPeriod ? periodSlot!.archived : triggerNode!.archived;
 }
 
 /// 时段视图的三段划分：上午 / 下午 / 晚上。
@@ -171,11 +219,15 @@ class NodeCategory {
 
 /// 行为链触发点节点：骨架按日存储，事件实体仍由 Drift `Events` 表管理。
 class TriggerNode {
+  static const int defaultIconIndex = 2;
+
   const TriggerNode({
     required this.id,
     required this.title,
     this.collapsed = false,
     this.colorArgb,
+    this.iconIndex = defaultIconIndex,
+    this.periodSlotId,
     this.archived = false,
     this.eventIds = const <String>[],
   });
@@ -184,6 +236,8 @@ class TriggerNode {
   final String title;
   final bool collapsed;
   final int? colorArgb;
+  final int iconIndex;
+  final String? periodSlotId;
   final bool archived;
   final List<String> eventIds;
 
@@ -192,6 +246,9 @@ class TriggerNode {
     String? title,
     bool? collapsed,
     int? colorArgb,
+    int? iconIndex,
+    String? periodSlotId,
+    bool clearPeriodSlotId = false,
     bool? archived,
     List<String>? eventIds,
   }) => TriggerNode(
@@ -199,6 +256,10 @@ class TriggerNode {
     title: title ?? this.title,
     collapsed: collapsed ?? this.collapsed,
     colorArgb: colorArgb ?? this.colorArgb,
+    iconIndex: iconIndex ?? this.iconIndex,
+    periodSlotId: clearPeriodSlotId
+        ? null
+        : (periodSlotId ?? this.periodSlotId),
     archived: archived ?? this.archived,
     eventIds: eventIds ?? this.eventIds,
   );
@@ -208,17 +269,25 @@ class TriggerNode {
     'title': title,
     'collapsed': collapsed,
     if (colorArgb != null) 'colorArgb': colorArgb,
+    'iconIndex': iconIndex,
+    if (periodSlotId != null && periodSlotId!.isNotEmpty)
+      'periodSlotId': periodSlotId,
     'archived': archived,
     'eventIds': eventIds,
   };
 
   factory TriggerNode.fromJson(Map<String, Object?> json) {
     final rawIds = json['eventIds'];
+    final rawPeriodId = json['periodSlotId'] as String?;
     return TriggerNode(
       id: (json['id'] as String?) ?? '',
       title: (json['title'] as String?) ?? '',
       collapsed: (json['collapsed'] as bool?) ?? false,
       colorArgb: (json['colorArgb'] as num?)?.toInt(),
+      iconIndex: (json['iconIndex'] as num?)?.toInt() ?? defaultIconIndex,
+      periodSlotId: (rawPeriodId != null && rawPeriodId.isNotEmpty)
+          ? rawPeriodId
+          : null,
       archived: (json['archived'] as bool?) ?? false,
       eventIds: rawIds is List
           ? rawIds.whereType<String>().toList(growable: false)
@@ -279,48 +348,273 @@ class ChainDayData {
   }
 }
 
-/// 行为链触发点模板。
+/// 行为链模板中的结构化节点（包含配色、简约线条图标与可选时间段）。
+class ChainTemplateNode {
+  const ChainTemplateNode({
+    required this.title,
+    this.colorArgb = 0xFF4A90D9,
+    this.iconIndex = TriggerNode.defaultIconIndex,
+    this.startMinutes,
+    this.endMinutes,
+  });
+
+  final String title;
+  final int colorArgb;
+  final int iconIndex;
+  final int? startMinutes;
+  final int? endMinutes;
+
+  bool get hasTimeRange => startMinutes != null && endMinutes != null;
+
+  String? get rangeLabel => hasTimeRange
+      ? '${PeriodSlot.formatMinutes(startMinutes!)}–${PeriodSlot.formatMinutes(endMinutes!)}'
+      : null;
+
+  /// 根据旧版纯标题文本推断合理的默认线条图标索引（0..11）。
+  static int inferDefaultIconIndex(String title, int fallbackIndex) {
+    final t = title.trim();
+    if (t.contains('起床') || t.contains('晨') || t.contains('早饭')) return 0;
+    if (t.contains('晴') || t.contains('自然醒') || t.contains('早午')) return 1;
+    if (t.contains('夜间') ||
+        t.contains('睡') ||
+        t.contains('复盘') ||
+        t.contains('晚饭') ||
+        t.contains('回家')) {
+      return 3;
+    }
+    if (t.contains('咖啡') ||
+        t.contains('午休') ||
+        t.contains('午饭') ||
+        t.contains('午后') ||
+        t.contains('茶')) {
+      return 4;
+    }
+    if (t.contains('工位') ||
+        t.contains('专注') ||
+        t.contains('深潜') ||
+        t.contains('电脑')) {
+      return 5;
+    }
+    if (t.contains('运动') || t.contains('跑') || t.contains('健身')) return 6;
+    if (t.contains('阅读') || t.contains('读书') || t.contains('学')) return 7;
+    if (t.contains('散步') || t.contains('逛') || t.contains('户外')) return 8;
+    if (t.contains('书房') || t.contains('目标') || t.contains('进入')) return 9;
+    if (t.contains('歌') || t.contains('音乐') || t.contains('听')) return 10;
+    if (t.contains('创作') || t.contains('输出') || t.contains('灵感')) return 11;
+    return fallbackIndex.abs() % 12;
+  }
+
+  /// 将老版本纯字符串触发器标题转为多彩结构化模板节点。
+  factory ChainTemplateNode.fromLegacyTitle(String title, int index) {
+    final safeIndex = index < 0 ? 0 : index;
+    final palette = AppColors.nodePaletteArgb;
+    return ChainTemplateNode(
+      title: title.trim(),
+      colorArgb: palette[safeIndex % palette.length],
+      iconIndex: inferDefaultIconIndex(title, safeIndex),
+    );
+  }
+
+  ChainTemplateNode copyWith({
+    String? title,
+    int? colorArgb,
+    int? iconIndex,
+    int? startMinutes,
+    int? endMinutes,
+    bool clearTimeRange = false,
+  }) => ChainTemplateNode(
+    title: title ?? this.title,
+    colorArgb: colorArgb ?? this.colorArgb,
+    iconIndex: iconIndex ?? this.iconIndex,
+    startMinutes: clearTimeRange ? null : (startMinutes ?? this.startMinutes),
+    endMinutes: clearTimeRange ? null : (endMinutes ?? this.endMinutes),
+  );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'title': title,
+    'colorArgb': colorArgb,
+    'iconIndex': iconIndex,
+    if (hasTimeRange) 'startMinutes': startMinutes,
+    if (hasTimeRange) 'endMinutes': endMinutes,
+  };
+
+  factory ChainTemplateNode.fromJson(
+    Map<String, Object?> json, {
+    int fallbackIndex = 0,
+  }) {
+    final rawTitle = ((json['title'] as String?) ?? '').trim();
+    final rawStartNum = json['startMinutes'] as num?;
+    final rawEndNum = json['endMinutes'] as num?;
+    int? startMinutes;
+    int? endMinutes;
+    if (rawStartNum != null && rawEndNum != null) {
+      startMinutes = rawStartNum.toInt().clamp(
+        0,
+        AppConstants.minutesPerDay - 30,
+      );
+      endMinutes = rawEndNum.toInt().clamp(
+        startMinutes + 30,
+        AppConstants.minutesPerDay,
+      );
+    }
+    final palette = AppColors.nodePaletteArgb;
+    final defaultColor =
+        palette[(fallbackIndex < 0 ? 0 : fallbackIndex) % palette.length];
+    return ChainTemplateNode(
+      title: rawTitle,
+      colorArgb: (json['colorArgb'] as num?)?.toInt() ?? defaultColor,
+      iconIndex: ((json['iconIndex'] as num?)?.toInt() ??
+              inferDefaultIconIndex(rawTitle, fallbackIndex))
+          .clamp(0, 11),
+      startMinutes: startMinutes,
+      endMinutes: endMinutes,
+    );
+  }
+}
+
+/// 行为链触发点模板（支持备注与多彩结构化节点流，向后兼容旧版 `triggers`）。
 class ChainTemplate {
   const ChainTemplate({
     required this.id,
     required this.name,
+    this.note = '',
     this.builtin = false,
-    this.triggers = const <String>[],
-  });
+    List<ChainTemplateNode> nodes = const <ChainTemplateNode>[],
+    List<String> triggers = const <String>[],
+  }) : _storedNodes = nodes,
+       _storedTriggers = triggers;
 
   final String id;
   final String name;
+  final String note;
   final bool builtin;
-  final List<String> triggers;
+  final List<ChainTemplateNode> _storedNodes;
+  final List<String> _storedTriggers;
+
+  /// 结构化节点列表；若仅以旧版 `triggers` 构造则自动派生多彩结构化节点。
+  List<ChainTemplateNode> get nodes {
+    if (_storedNodes.isNotEmpty) return _storedNodes;
+    if (_storedTriggers.isEmpty) return const <ChainTemplateNode>[];
+    return <ChainTemplateNode>[
+      for (int i = 0; i < _storedTriggers.length; i++)
+        ChainTemplateNode.fromLegacyTitle(_storedTriggers[i], i),
+    ];
+  }
+
+  /// 向后兼容既有对 `triggers` 字符串列表的读取。
+  List<String> get triggers => _storedNodes.isNotEmpty
+      ? _storedNodes.map((n) => n.title).toList(growable: false)
+      : _storedTriggers;
 
   ChainTemplate copyWith({
     String? id,
     String? name,
+    String? note,
     bool? builtin,
+    List<ChainTemplateNode>? nodes,
     List<String>? triggers,
-  }) => ChainTemplate(
-    id: id ?? this.id,
-    name: name ?? this.name,
-    builtin: builtin ?? this.builtin,
-    triggers: triggers ?? this.triggers,
-  );
+  }) {
+    final resolvedNodes = nodes ??
+        (triggers != null
+            ? <ChainTemplateNode>[
+                for (int i = 0; i < triggers.length; i++)
+                  ChainTemplateNode.fromLegacyTitle(triggers[i], i),
+              ]
+            : this.nodes);
+    return ChainTemplate(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      note: note ?? this.note,
+      builtin: builtin ?? this.builtin,
+      nodes: resolvedNodes,
+    );
+  }
 
-  Map<String, Object?> toJson() => <String, Object?>{
-    'id': id,
-    'name': name,
-    'builtin': builtin,
-    'triggers': triggers,
-  };
+  Map<String, Object?> toJson() {
+    final resolvedNodes = nodes;
+    return <String, Object?>{
+      'id': id,
+      'name': name,
+      'note': note,
+      'builtin': builtin,
+      'nodes': resolvedNodes.map((n) => n.toJson()).toList(growable: false),
+      'triggers': resolvedNodes.map((n) => n.title).toList(growable: false),
+    };
+  }
 
   factory ChainTemplate.fromJson(Map<String, Object?> json) {
+    final rawNodes = json['nodes'];
     final rawTriggers = json['triggers'];
+    final List<ChainTemplateNode> parsedNodes;
+    if (rawNodes is List) {
+      var idx = 0;
+      parsedNodes = <ChainTemplateNode>[
+        for (final item in rawNodes)
+          if (item is Map)
+            ChainTemplateNode.fromJson(
+              item.cast<String, Object?>(),
+              fallbackIndex: idx++,
+            ),
+      ].where((n) => n.title.isNotEmpty).toList(growable: false);
+    } else if (rawTriggers is List) {
+      final legacyTitles = rawTriggers
+          .whereType<String>()
+          .map((t) => t.trim())
+          .where((t) => t.isNotEmpty)
+          .toList(growable: false);
+      parsedNodes = <ChainTemplateNode>[
+        for (int i = 0; i < legacyTitles.length; i++)
+          ChainTemplateNode.fromLegacyTitle(legacyTitles[i], i),
+      ];
+    } else {
+      parsedNodes = const <ChainTemplateNode>[];
+    }
+
     return ChainTemplate(
       id: (json['id'] as String?) ?? '',
       name: (json['name'] as String?) ?? '',
+      note: (json['note'] as String?) ?? '',
       builtin: (json['builtin'] as bool?) ?? false,
-      triggers: rawTriggers is List
-          ? rawTriggers.whereType<String>().toList(growable: false)
-          : const <String>[],
+      nodes: parsedNodes,
+    );
+  }
+}
+
+/// 模板修改历史记录条目（保存该步修改前的全量模板快照，支持一键撤回）。
+class TemplateHistoryEntry {
+  const TemplateHistoryEntry({
+    required this.id,
+    required this.timestampMs,
+    required this.summary,
+    required this.snapshot,
+  });
+
+  final String id;
+  final int timestampMs;
+  final String summary;
+  final List<ChainTemplate> snapshot;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'timestampMs': timestampMs,
+    'summary': summary,
+    'snapshot': snapshot.map((t) => t.toJson()).toList(growable: false),
+  };
+
+  factory TemplateHistoryEntry.fromJson(Map<String, Object?> json) {
+    final rawSnapshot = json['snapshot'];
+    final snapshot = rawSnapshot is List
+        ? rawSnapshot
+              .whereType<Map>()
+              .map((m) => ChainTemplate.fromJson(m.cast<String, Object?>()))
+              .where((t) => t.id.isNotEmpty && t.name.trim().isNotEmpty)
+              .toList(growable: false)
+        : const <ChainTemplate>[];
+    return TemplateHistoryEntry(
+      id: (json['id'] as String?) ?? '',
+      timestampMs: (json['timestampMs'] as num?)?.toInt() ?? 0,
+      summary: (json['summary'] as String?) ?? '',
+      snapshot: snapshot,
     );
   }
 }
@@ -337,8 +631,15 @@ class EventAxisState {
     this.eventCategoryIds = const <String, String>{},
     this.chainDays = const <String, ChainDayData>{},
     this.templates = const <ChainTemplate>[],
+    this.templateHistory = const <TemplateHistoryEntry>[],
+    this.skipTemplateApplyConfirm = false,
+    this.unifiedNodeOrder = const <String>[],
+    this.collapsedPeriodSlotIds = const <String>{},
+    this.usedNodeTitles = const <String>[],
   });
 
+  static const int maxUsedNodeTitles = 16;
+  static const int maxTemplateHistory = 30;
   static const durationStepDeltas = <int>[-20, -5, -1, 1, 5, 20];
 
   static const defaultPeriodSlots = <PeriodSlot>[
@@ -402,21 +703,58 @@ class EventAxisState {
   static const builtinTemplates = <ChainTemplate>[
     ChainTemplate(
       id: 'tpl-work',
-      name: '工作日标准流',
+      name: '工作日高效节律',
+      note: '适合有固定专注块的工作日，晨间到晚间完整闭环',
       builtin: true,
-      triggers: <String>['起床后', '吃完早饭', '到工位后', '午饭后', '回家后', '睡前'],
+      nodes: <ChainTemplateNode>[
+        ChainTemplateNode(title: '起床喝水', colorArgb: 0xFFF5A623, iconIndex: 0),
+        ChainTemplateNode(
+          title: '上午深潜',
+          colorArgb: 0xFF4A90D9,
+          iconIndex: 5,
+          startMinutes: 540,
+          endMinutes: 720,
+        ),
+        ChainTemplateNode(
+          title: '午后轻任务',
+          colorArgb: 0xFF50C878,
+          iconIndex: 4,
+          startMinutes: 840,
+          endMinutes: 1020,
+        ),
+        ChainTemplateNode(title: '下班运动', colorArgb: 0xFFE67E22, iconIndex: 6),
+        ChainTemplateNode(title: '睡前复盘', colorArgb: 0xFF9B59B6, iconIndex: 3),
+      ],
     ),
     ChainTemplate(
       id: 'tpl-weekend',
-      name: '周末松弛流',
+      name: '周末松弛恢复流',
+      note: '不设时间压力，按心情推进散步、阅读与休息',
       builtin: true,
-      triggers: <String>['自然醒后', '早午餐后', '出门逛逛后', '晚饭后', '睡前'],
+      nodes: <ChainTemplateNode>[
+        ChainTemplateNode(title: '自然醒后', colorArgb: 0xFFF5A623, iconIndex: 1),
+        ChainTemplateNode(title: '户外散步', colorArgb: 0xFF1ABC9C, iconIndex: 8),
+        ChainTemplateNode(title: '阅读灵感', colorArgb: 0xFFE74C3C, iconIndex: 7),
+        ChainTemplateNode(title: '晚间听歌', colorArgb: 0xFF9B59B6, iconIndex: 10),
+      ],
     ),
     ChainTemplate(
       id: 'tpl-create',
-      name: '深度创作流',
+      name: '深度创作冲刺',
+      note: '写稿与设计日专用，上午全块专注输出',
       builtin: true,
-      triggers: <String>['进入书房后', '上午深潜后', '午休恢复后', '复盘收尾后'],
+      nodes: <ChainTemplateNode>[
+        ChainTemplateNode(title: '进入书房', colorArgb: 0xFF34495E, iconIndex: 9),
+        ChainTemplateNode(
+          title: '核心输出',
+          colorArgb: 0xFF4A90D9,
+          iconIndex: 11,
+          startMinutes: 540,
+          endMinutes: 720,
+        ),
+        ChainTemplateNode(title: '午休恢复', colorArgb: 0xFF50C878, iconIndex: 4),
+        ChainTemplateNode(title: '复盘收尾', colorArgb: 0xFF9B59B6, iconIndex: 3),
+      ],
     ),
   ];
 
@@ -424,7 +762,21 @@ class EventAxisState {
     periodSlots: defaultPeriodSlots,
     nodeCategories: defaultNodeCategories,
     templates: builtinTemplates,
+    usedNodeTitles: quickTriggers,
   );
+
+  /// 规范化历史节点名称列表：去空白、保序去重、截断至 [maxUsedNodeTitles] 条。
+  static List<String> normalizeUsedNodeTitles(Iterable<String> raw) {
+    final seen = <String>{};
+    final result = <String>[];
+    for (final item in raw) {
+      final trimmed = item.trim();
+      if (trimmed.isEmpty || !seen.add(trimmed)) continue;
+      result.add(trimmed);
+      if (result.length >= maxUsedNodeTitles) break;
+    }
+    return List<String>.unmodifiable(result);
+  }
 
   final Set<String> doneEventIds;
   final Set<String> explicitTimedEventIds;
@@ -434,11 +786,14 @@ class EventAxisState {
   final Map<String, String> eventCategoryIds;
   final Map<String, ChainDayData> chainDays;
   final List<ChainTemplate> templates;
+  final List<TemplateHistoryEntry> templateHistory;
+  final bool skipTemplateApplyConfirm;
+  final List<String> unifiedNodeOrder;
+  final Set<String> collapsedPeriodSlotIds;
+  final List<String> usedNodeTitles;
 
-  List<PeriodSlot> get activePeriodSlots {
-    final active = periodSlots.where((p) => !p.archived).toList(growable: false);
-    return active.isEmpty ? defaultPeriodSlots : active;
-  }
+  List<PeriodSlot> get activePeriodSlots =>
+      periodSlots.where((p) => !p.archived).toList(growable: false);
 
   List<PeriodSlot> get archivedPeriodSlots =>
       periodSlots.where((p) => p.archived).toList(growable: false);
@@ -452,6 +807,11 @@ class EventAxisState {
     Map<String, String>? eventCategoryIds,
     Map<String, ChainDayData>? chainDays,
     List<ChainTemplate>? templates,
+    List<TemplateHistoryEntry>? templateHistory,
+    bool? skipTemplateApplyConfirm,
+    List<String>? unifiedNodeOrder,
+    Set<String>? collapsedPeriodSlotIds,
+    List<String>? usedNodeTitles,
   }) => EventAxisState(
     doneEventIds: doneEventIds ?? this.doneEventIds,
     explicitTimedEventIds:
@@ -463,6 +823,13 @@ class EventAxisState {
     eventCategoryIds: eventCategoryIds ?? this.eventCategoryIds,
     chainDays: chainDays ?? this.chainDays,
     templates: templates ?? this.templates,
+    templateHistory: templateHistory ?? this.templateHistory,
+    skipTemplateApplyConfirm:
+        skipTemplateApplyConfirm ?? this.skipTemplateApplyConfirm,
+    unifiedNodeOrder: unifiedNodeOrder ?? this.unifiedNodeOrder,
+    collapsedPeriodSlotIds:
+        collapsedPeriodSlotIds ?? this.collapsedPeriodSlotIds,
+    usedNodeTitles: usedNodeTitles ?? this.usedNodeTitles,
   );
 
   String toJsonString() => jsonEncode(<String, Object?>{
@@ -478,6 +845,13 @@ class EventAxisState {
     'eventCategoryIds': eventCategoryIds,
     'chainDays': chainDays.map((k, v) => MapEntry(k, v.toJson())),
     'templates': templates.map((t) => t.toJson()).toList(growable: false),
+    'templateHistory': templateHistory
+        .map((h) => h.toJson())
+        .toList(growable: false),
+    'skipTemplateApplyConfirm': skipTemplateApplyConfirm,
+    'unifiedNodeOrder': unifiedNodeOrder,
+    'collapsedPeriodSlotIds': collapsedPeriodSlotIds.toList(growable: false),
+    'usedNodeTitles': usedNodeTitles,
   });
 
   factory EventAxisState.fromJsonString(String? raw) {
@@ -510,19 +884,13 @@ class EventAxisState {
       }
 
       final rawPeriods = map['periodSlots'];
-      var periods = rawPeriods is List
+      final periods = rawPeriods is List
           ? rawPeriods
                 .whereType<Map>()
                 .map((m) => PeriodSlot.fromJson(m.cast<String, Object?>()))
                 .where((p) => p.id.isNotEmpty && p.label.trim().isNotEmpty)
                 .toList(growable: false)
           : defaultPeriodSlots;
-      if (periods.isNotEmpty && periods.every((p) => p.archived)) {
-        periods = <PeriodSlot>[
-          periods.first.copyWith(archived: false),
-          ...periods.skip(1),
-        ];
-      }
 
       final rawCategories = map['nodeCategories'];
       final categories = rawCategories is List
@@ -560,18 +928,55 @@ class EventAxisState {
           ? rawTemplates
                 .whereType<Map>()
                 .map((m) => ChainTemplate.fromJson(m.cast<String, Object?>()))
+                .where((t) => t.id.isNotEmpty && t.name.trim().isNotEmpty)
                 .toList(growable: false)
           : builtinTemplates;
+
+      final rawHistory = map['templateHistory'];
+      final templateHistory = rawHistory is List
+          ? rawHistory
+                .whereType<Map>()
+                .map(
+                  (m) =>
+                      TemplateHistoryEntry.fromJson(m.cast<String, Object?>()),
+                )
+                .where((h) => h.id.isNotEmpty)
+                .take(maxTemplateHistory)
+                .toList(growable: false)
+          : const <TemplateHistoryEntry>[];
+
+      final skipTemplateApplyConfirm =
+          (map['skipTemplateApplyConfirm'] as bool?) ?? false;
+
+      final rawOrder = map['unifiedNodeOrder'];
+      final unifiedOrder = rawOrder is List
+          ? rawOrder.whereType<String>().toList(growable: false)
+          : const <String>[];
+
+      final rawCollapsedPeriods = map['collapsedPeriodSlotIds'];
+      final collapsedPeriods = rawCollapsedPeriods is List
+          ? rawCollapsedPeriods.whereType<String>().toSet()
+          : const <String>{};
+
+      final rawUsedTitles = map['usedNodeTitles'];
+      final usedTitles = rawUsedTitles is List
+          ? normalizeUsedNodeTitles(rawUsedTitles.whereType<String>())
+          : quickTriggers;
 
       return EventAxisState(
         doneEventIds: done,
         explicitTimedEventIds: timed,
         explicitDurationMinutes: durations,
-        periodSlots: periods.isEmpty ? defaultPeriodSlots : periods,
+        periodSlots: periods,
         nodeCategories: categories,
         eventCategoryIds: eventCats,
         chainDays: days,
-        templates: templates.isEmpty ? builtinTemplates : templates,
+        templates: templates,
+        templateHistory: templateHistory,
+        skipTemplateApplyConfirm: skipTemplateApplyConfirm,
+        unifiedNodeOrder: unifiedOrder,
+        collapsedPeriodSlotIds: collapsedPeriods,
+        usedNodeTitles: usedTitles,
       );
     } catch (_) {
       return EventAxisState.initial();
