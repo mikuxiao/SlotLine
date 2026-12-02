@@ -25,6 +25,7 @@ import '../../../providers/providers.dart';
 import '../../../providers/settings_provider.dart';
 import '../../settings/pages/settings_page.dart';
 import '../widgets/back_to_now.dart';
+import '../widgets/batch_bottom_bar.dart';
 import '../widgets/bottom_nav_bar.dart';
 import '../widgets/calendar_body.dart';
 import '../widgets/cross_day_zones.dart';
@@ -240,6 +241,7 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
         }
       }
     }
+    ref.read(activeBatchBarProvider.notifier).state = null;
     ref.read(axisInlineEditingProvider.notifier).state = false;
     ref.read(mainNavTabProvider.notifier).state = MainNavTab.timeline;
     await ref.read(timelineViewModeProvider.notifier).setMode(mode);
@@ -280,6 +282,7 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
         await _commitSelectedTitle(clearSelection: true);
         if (!mounted) return;
         _tabSlideDirection = slideDirection ?? -1;
+        ref.read(activeBatchBarProvider.notifier).state = null;
         ref.read(axisInlineEditingProvider.notifier).state = false;
         ref.read(mainNavTabProvider.notifier).state = MainNavTab.timeline;
       }
@@ -292,6 +295,7 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
         await _commitSelectedTitle(clearSelection: true);
         if (!mounted) return;
         _tabSlideDirection = slideDirection ?? 1;
+        ref.read(activeBatchBarProvider.notifier).state = null;
         ref.read(axisInlineEditingProvider.notifier).state = false;
         ref.read(mainNavTabProvider.notifier).state = MainNavTab.files;
       }
@@ -349,6 +353,7 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
     final now = ref.watch(currentTimeProvider);
     final inputOpen = ref.watch(inlineInputProvider.select((s) => s != null));
     final drag = ref.watch(dragStateProvider);
+    final batchBar = ref.watch(activeBatchBarProvider);
     final scheduledEvents = EventAxisNotifier.scheduledEventsForDay(
       events,
       axisState,
@@ -416,18 +421,29 @@ class _DayViewPageState extends ConsumerState<DayViewPage>
           },
         ),
       ),
-      bottomNavigationBar: BottomNavBar(
-        currentIndex: isFilesTab
-            ? BottomNavBar.filesIndex
-            : BottomNavBar.timelineIndex,
-        moreActive: _moreMenuOpen,
-        onTapItem: _onNavTap,
-        onSwipeLeft: _moreMenuOpen
-            ? null
-            : () => _swipeMainNavTab(swipeLeft: true),
-        onSwipeRight: _moreMenuOpen
-            ? null
-            : () => _swipeMainNavTab(swipeLeft: false),
+      bottomNavigationBar: AnimatedSwitcher(
+        duration: AppMotion.resolve(context, AppMotion.fast),
+        switchInCurve: AppMotion.emphasized,
+        switchOutCurve: AppMotion.exit,
+        child: batchBar != null
+            ? BatchBottomActionBar(
+                key: const ValueKey<String>('bottomBarBatch'),
+                payload: batchBar,
+              )
+            : BottomNavBar(
+                key: const ValueKey<String>('bottomBarNav'),
+                currentIndex: isFilesTab
+                    ? BottomNavBar.filesIndex
+                    : BottomNavBar.timelineIndex,
+                moreActive: _moreMenuOpen,
+                onTapItem: _onNavTap,
+                onSwipeLeft: _moreMenuOpen
+                    ? null
+                    : () => _swipeMainNavTab(swipeLeft: true),
+                onSwipeRight: _moreMenuOpen
+                    ? null
+                    : () => _swipeMainNavTab(swipeLeft: false),
+              ),
       ),
       // 左边缘 52dp 是刻度列，横滑换日优先于拉抽屉；左右抽屉均只由按钮入口打开（D52）
       drawerEnableOpenDragGesture: false,

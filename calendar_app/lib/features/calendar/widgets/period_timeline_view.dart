@@ -10,6 +10,7 @@ import '../../../core/constants/colors.dart';
 import '../../../core/theme/app_motion.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/time_utils.dart';
+import '../../../core/widgets/app_ui_kit.dart';
 import '../../../core/widgets/ui_scale.dart';
 import '../../../data/models/event_axis_models.dart';
 import '../../../data/models/event_model.dart';
@@ -19,6 +20,7 @@ import '../../../providers/item_meta_provider.dart';
 import '../../../providers/providers.dart';
 import '../../../providers/settings_provider.dart';
 import '../pages/item_editor_page.dart';
+import 'batch_bottom_bar.dart';
 import 'event_block.dart';
 import 'item_meta_badges.dart';
 import 'more_menu_panel.dart';
@@ -52,10 +54,12 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView>
   static const int _emptyRowCount = 1;
   static const double _cardRadius = AppConstants.blockRadius;
   static const Object _quickAddTapGroupId = Object();
+  static const String _batchBarOwnerId = 'period_timeline';
 
   final _textController = TextEditingController();
   final Map<String, FocusNode> _focusNodes = <String, FocusNode>{};
   final _activeQuickAddKey = GlobalKey();
+  late final StateController<BatchBarPayload?> _batchBarController;
 
   String? _editingNodeKey;
   int _editingEmptyIndex = 0;
@@ -63,6 +67,10 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView>
   DateTime? _lastFocusRequestAt;
   DateTime? _lastDismissedByTapOutsideAt;
   double _lastViewInsetBottom = 0.0;
+
+  bool _isBatchMode = false;
+  final Set<String> _selectedEventIds = <String>{};
+  List<Event> _latestVisibleEvents = const <Event>[];
 
   bool get _isEditing => _editingNodeKey != null || _editingEventId != null;
 
@@ -72,6 +80,7 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView>
   @override
   void initState() {
     super.initState();
+    _batchBarController = ref.read(activeBatchBarProvider.notifier);
     WidgetsBinding.instance.addObserver(this);
   }
 
@@ -98,6 +107,9 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView>
     super.didUpdateWidget(oldWidget);
     if (!TimeUtils.isSameDay(oldWidget.day, widget.day)) {
       _clearEditingState();
+      if (_isBatchMode) {
+        _exitBatchMode();
+      }
     }
   }
 
@@ -105,6 +117,13 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _syncEditingFlag(false);
+    if (_batchBarController.state?.ownerId == _batchBarOwnerId) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_batchBarController.state?.ownerId == _batchBarOwnerId) {
+          _batchBarController.state = null;
+        }
+      });
+    }
     _textController.dispose();
     for (final node in _focusNodes.values) {
       node.dispose();
@@ -371,6 +390,232 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView>
     }
   }
 
+  void _clearBatchBar() {
+    if (_batchBarController.state?.ownerId == _batchBarOwnerId) {
+      _batchBarController.state = null;
+    }
+  }
+
+  void _exitBatchMode() {
+    _isBatchMode = false;
+    _selectedEventIds.clear();
+    _clearBatchBar();
+    _syncEditingFlag(_isEditing);
+  }
+
+  void _enterBatchMode(String eventId) {
+    unawaited(HapticFeedback.mediumImpact());
+    if (_isEditing) {
+      unawaited(_commitEditor(continueNext: false));
+    }
+    setState(() {
+      _isBatchMode = true;
+      _selectedEventIds
+        ..clear()
+        ..add(eventId);
+      _syncBatchBar();
+    });
+    _syncEditingFlag(true);
+  }
+
+  void _toggleBatchSelection(String eventId) {
+    setState(() {
+      if (!_selectedEventIds.add(eventId)) {
+        _selectedEventIds.remove(eventId);
+      }
+      _syncBatchBar();
+    });
+  }
+
+  void _syncBatchBar() {
+    if (!_isBatchMode) {
+      _clearBatchBar();
+      return;
+    }
+    final axisState = ref.read(eventAxisProvider);
+    final selectedEvents = _latestVisibleEvents
+        .where((e) => _selectedEventIds.contains(e.id))
+        .toList(growable: false);
+    final allSelectedDone =
+        selectedEvents.isNotEmpty &&
+        selectedEvents.every((e) => axisState.doneEventIds.contains(e.id));
+
+    _batchBarController.state = BatchBarPayload(
+      ownerId: _batchBarOwnerId,
+      selectedCount: selectedEvents.length,
+      allSelectedDone: allSelectedDone,
+      onToggleDone: () => _batchToggleDone(selectedEvents, allSelectedDone),
+      onPriority: () => unawaited(_batchSetPriority(selectedEvents)),
+      onDelete: () => unawaited(_batchDelete(selectedEvents)),
+    );
+  }
+
+  void _batchToggleDone(List<Event> selectedEvents, bool allSelectedDone) {
+    if (selectedEvents.isEmpty) return;
+    unawaited(HapticFeedback.lightImpact());
+    ref
+        .read(eventAxisProvider.notifier)
+        .setEventsDone(selectedEvents.map((e) => e.id), !allSelectedDone);
+    setState(_exitBatchMode);
+  }
+
+  Future<void> _batchSetPriority(List<Event> selectedEvents) async {
+    if (selectedEvents.isEmpty) return;
+    final picked = await showBatchPrioritySheet(
+      context,
+      selectedCount: selectedEvents.length,
+    );
+    if (!mounted || picked == null) return;
+    final metaNotifier = ref.read(itemMetaProvider.notifier);
+    final metaSnapshot = metaNotifier.batchSetPriority(
+      selectedEvents.map((e) => ItemRef.forEvent(e.id)),
+      picked,
+    );
+    setState(_exitBatchMode);
+    _showBatchSnack(
+      message: '已将 ${selectedEvents.length} 项设为「${picked.label}」',
+      actionLabel: '撤销',
+      onAction: () => metaNotifier.restoreSnapshot(metaSnapshot),
+    );
+  }
+
+  Future<void> _batchDelete(List<Event> selectedEvents) async {
+    if (selectedEvents.isEmpty) return;
+    final repo = ref.read(eventRepositoryProvider);
+    final axisNotifier = ref.read(eventAxisProvider.notifier);
+    final metaNotifier = ref.read(itemMetaProvider.notifier);
+    final axisSnapshot = ref.read(eventAxisProvider);
+    final doomedIds = selectedEvents.map((e) => e.id).toList(growable: false);
+    final metaSnapshot = metaNotifier.deleteMetas(
+      doomedIds.map(ItemRef.forEvent),
+    );
+    for (final id in doomedIds) {
+      await repo.deleteEvent(id);
+    }
+    axisNotifier.unbindEvents(widget.day, doomedIds);
+    if (!mounted) return;
+    setState(_exitBatchMode);
+    _showBatchSnack(
+      message: '已删除 ${selectedEvents.length} 项日程',
+      actionLabel: '撤销',
+      onAction: () async {
+        for (final ev in selectedEvents) {
+          await repo.restore(ev);
+        }
+        axisNotifier.restoreSnapshot(axisSnapshot);
+        metaNotifier.restoreSnapshot(metaSnapshot);
+      },
+    );
+  }
+
+  void _showBatchSnack({
+    required String message,
+    String? actionLabel,
+    FutureOr<void> Function()? onAction,
+  }) {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    final target = UiScale.minTouchTargetOf(context);
+    var acted = false;
+    messenger
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          duration: AppConstants.undoSnackbarDuration,
+          content: Wrap(
+            spacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              Text(message),
+              if (actionLabel != null && onAction != null)
+                TextButton(
+                  style: TextButton.styleFrom(
+                    minimumSize: Size(target, target),
+                    foregroundColor: Theme.of(
+                      context,
+                    ).colorScheme.inversePrimary,
+                  ),
+                  onPressed: () {
+                    if (acted) return;
+                    acted = true;
+                    messenger.hideCurrentSnackBar();
+                    unawaited(Future<void>.value(onAction()));
+                  },
+                  child: Text(actionLabel),
+                ),
+            ],
+          ),
+        ),
+      );
+  }
+
+  Widget _buildBatchTopBar({
+    required double minTarget,
+    required ColorScheme scheme,
+  }) {
+    final allSelected =
+        _latestVisibleEvents.isNotEmpty &&
+        _latestVisibleEvents.every((e) => _selectedEventIds.contains(e.id));
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppConstants.lg,
+        AppConstants.sm,
+        AppConstants.lg,
+        AppConstants.xs,
+      ),
+      child: AppSurfaceCard(
+        key: const Key('periodBatchTopBar'),
+        color: scheme.primaryContainer.withValues(alpha: 0.45),
+        borderRadius: _cardRadius,
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppConstants.md,
+          vertical: 4,
+        ),
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                '已选 ${_selectedEventIds.length} 项',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(
+                  context,
+                ).textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600),
+              ),
+            ),
+            TextButton(
+              style: TextButton.styleFrom(
+                minimumSize: Size(minTarget, minTarget),
+              ),
+              onPressed: () {
+                setState(() {
+                  if (allSelected) {
+                    _selectedEventIds.clear();
+                  } else {
+                    _selectedEventIds
+                      ..clear()
+                      ..addAll(_latestVisibleEvents.map((e) => e.id));
+                  }
+                  _syncBatchBar();
+                });
+              },
+              child: Text(allSelected ? '全不选' : '全选'),
+            ),
+            TextButton(
+              key: const Key('periodBatchDoneBtn'),
+              style: TextButton.styleFrom(
+                minimumSize: Size(minTarget, minTarget),
+              ),
+              onPressed: () => setState(_exitBatchMode),
+              child: const Text('完成'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final axisState = ref.watch(eventAxisProvider);
@@ -443,17 +688,36 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView>
         ? scheme.outlineVariant.withValues(alpha: 0.55)
         : AppColors.timelineGuideLine;
     final scaffoldBg = Theme.of(context).scaffoldBackgroundColor;
+    _latestVisibleEvents = <Event>[
+      for (final node in visibleNodes)
+        ...?grouped[node.nodeKey],
+      ...unassignedEvents,
+    ];
 
-    return ColoredBox(
-      color: scaffoldBg,
-      child: GestureDetector(
-        behavior: HitTestBehavior.translucent,
-        onTap: () {
-          if (_isEditing) unawaited(_commitEditor(continueNext: false));
-        },
-        child: CustomScrollView(
-          key: const Key('periodTimelineList'),
-          slivers: <Widget>[
+    return PopScope(
+      canPop: !_isBatchMode,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _isBatchMode) {
+          setState(_exitBatchMode);
+        }
+      },
+      child: ColoredBox(
+        color: scaffoldBg,
+        child: GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onTap: () {
+            if (_isEditing) unawaited(_commitEditor(continueNext: false));
+          },
+          child: CustomScrollView(
+            key: const Key('periodTimelineList'),
+            slivers: <Widget>[
+              if (_isBatchMode)
+                SliverToBoxAdapter(
+                  child: _buildBatchTopBar(
+                    minTarget: minTarget,
+                    scheme: scheme,
+                  ),
+                ),
             if (visibleNodes.isEmpty && unassignedEvents.isEmpty)
               SliverFillRemaining(
                 hasScrollBody: false,
@@ -563,6 +827,7 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView>
           ],
         ),
       ),
+    ),
     );
   }
 
@@ -1210,15 +1475,28 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView>
     final meta = ref.watch(
       itemMetaProvider.select((s) => s.metaFor(ItemRef.forEvent(event.id))),
     );
+    final isBatchSelected = _isBatchMode && _selectedEventIds.contains(event.id);
+    final primaryAccent = dark ? scheme.primary : AppColors.primary;
+    final cardFill = isBatchSelected
+        ? scheme.primaryContainer.withValues(alpha: dark ? 0.30 : 0.38)
+        : fill;
 
     final card = Material(
-      color: fill,
-      borderRadius: BorderRadius.circular(_cardRadius),
+      color: cardFill,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(_cardRadius),
+        side: isBatchSelected
+            ? BorderSide(color: primaryAccent, width: 1.5)
+            : BorderSide.none,
+      ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         key: ValueKey<String>('periodItem-${event.id}'),
         borderRadius: BorderRadius.circular(_cardRadius),
-        onTap: () => unawaited(_openEventEditor(event)),
+        onTap: _isBatchMode
+            ? () => _toggleBatchSelection(event.id)
+            : () => unawaited(_openEventEditor(event)),
+        onLongPress: () => _enterBatchMode(event.id),
         child: Stack(
           children: <Widget>[
             Positioned(
@@ -1226,7 +1504,7 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView>
               top: 0,
               bottom: 0,
               width: stripeWidth,
-              child: ColoredBox(color: stripe),
+              child: ColoredBox(color: isBatchSelected ? primaryAccent : stripe),
             ),
             ConstrainedBox(
               constraints: BoxConstraints(minHeight: blockHeight),
@@ -1236,12 +1514,18 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView>
                   children: <Widget>[
                     IconButton(
                       key: ValueKey<String>('periodCheck-${event.id}'),
-                      tooltip: done ? '标记为未完成' : '标记为已完成',
+                      tooltip: _isBatchMode
+                          ? (isBatchSelected ? '取消选择' : '选择')
+                          : (done ? '标记为未完成' : '标记为已完成'),
                       style: IconButton.styleFrom(
                         minimumSize: Size(minTarget, minTarget),
                         padding: EdgeInsets.zero,
                       ),
                       onPressed: () {
+                        if (_isBatchMode) {
+                          _toggleBatchSelection(event.id);
+                          return;
+                        }
                         unawaited(HapticFeedback.lightImpact());
                         ref
                             .read(eventAxisProvider.notifier)
@@ -1254,27 +1538,41 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView>
                         height: circleSize,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          color: done
-                              ? (dark
-                                    ? Colors.white.withValues(alpha: 0.22)
-                                    : const Color(0xFFCBD5E1))
-                              : (isNextActive && !dark
-                                    ? Colors.white
-                                    : Colors.transparent),
+                          color: _isBatchMode
+                              ? (isBatchSelected
+                                    ? primaryAccent
+                                    : Colors.transparent)
+                              : (done
+                                    ? (dark
+                                          ? Colors.white.withValues(alpha: 0.22)
+                                          : const Color(0xFFCBD5E1))
+                                    : (isNextActive && !dark
+                                          ? Colors.white
+                                          : Colors.transparent)),
                           border: Border.all(
-                            color: done
-                                ? Colors.transparent
-                                : (isNextActive
-                                      ? selectedAccent
-                                      : titleColor.withValues(alpha: 0.52)),
-                            width: isNextActive ? 1.8 : 1.5,
+                            color: _isBatchMode
+                                ? (isBatchSelected
+                                      ? Colors.transparent
+                                      : (dark
+                                            ? scheme.onSurfaceVariant
+                                            : AppColors.textMuted))
+                                : (done
+                                      ? Colors.transparent
+                                      : (isNextActive
+                                            ? selectedAccent
+                                            : titleColor.withValues(alpha: 0.52))),
+                            width: _isBatchMode
+                                ? 1.5
+                                : (isNextActive ? 1.8 : 1.5),
                           ),
                         ),
-                        child: done
-                            ? const Icon(
+                        child: (_isBatchMode ? isBatchSelected : done)
+                            ? Icon(
                                 Icons.check_rounded,
                                 size: 13,
-                                color: Colors.white,
+                                color: _isBatchMode
+                                    ? scheme.onPrimary
+                                    : Colors.white,
                               )
                             : null,
                       ),

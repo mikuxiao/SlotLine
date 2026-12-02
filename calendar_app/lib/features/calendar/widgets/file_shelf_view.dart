@@ -19,6 +19,7 @@ import '../../../providers/file_shelf_provider.dart';
 import '../../../providers/item_meta_provider.dart';
 import '../../../providers/settings_provider.dart';
 import '../pages/item_editor_page.dart';
+import 'batch_bottom_bar.dart';
 import 'inline_input_card.dart';
 import 'item_meta_badges.dart';
 
@@ -44,10 +45,12 @@ class FileShelfView extends ConsumerStatefulWidget {
 
 class _FileShelfViewState extends ConsumerState<FileShelfView> {
   static const double _cardRadius = AppConstants.cardRadius;
+  static const String _batchBarOwnerId = 'file_shelf';
 
   final _textController = TextEditingController();
   final _focusNode = FocusNode();
   final _activeEditorKey = GlobalKey();
+  late final StateController<BatchBarPayload?> _batchBarController;
 
   bool _isCreating = false;
   bool _createAsFolder = false;
@@ -69,6 +72,7 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
   @override
   void initState() {
     super.initState();
+    _batchBarController = ref.read(activeBatchBarProvider.notifier);
     _focusNode.addListener(_onFocusChanged);
   }
 
@@ -76,6 +80,13 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
   void dispose() {
     _focusNode.removeListener(_onFocusChanged);
     _syncBlockingFlag(false);
+    if (_batchBarController.state?.ownerId == _batchBarOwnerId) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_batchBarController.state?.ownerId == _batchBarOwnerId) {
+          _batchBarController.state = null;
+        }
+      });
+    }
     _textController.dispose();
     _focusNode.dispose();
     super.dispose();
@@ -126,7 +137,43 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
   void _exitBatchMode() {
     _isBatchMode = false;
     _selectedTodoIds.clear();
+    _clearBatchBar();
     _syncBlockingFlag(_isEditing);
+  }
+
+  void _clearBatchBar() {
+    if (_batchBarController.state?.ownerId == _batchBarOwnerId) {
+      _batchBarController.state = null;
+    }
+  }
+
+  void _syncBatchBar({
+    required String? currentFolderId,
+    required List<ShelfTodo> directTodos,
+  }) {
+    if (!_isBatchMode) {
+      _clearBatchBar();
+      return;
+    }
+    final selectedTodos = directTodos
+        .where((t) => _selectedTodoIds.contains(t.id))
+        .toList(growable: false);
+    final allSelectedDone =
+        selectedTodos.isNotEmpty && selectedTodos.every((t) => t.done);
+    _batchBarController.state = BatchBarPayload(
+      ownerId: _batchBarOwnerId,
+      selectedCount: selectedTodos.length,
+      allSelectedDone: allSelectedDone,
+      onToggleDone: () => unawaited(
+        _batchToggleDone(
+          selectedTodos.map((t) => t.id).toSet(),
+          directTodos,
+        ),
+      ),
+      onMove: () => unawaited(_batchMove(currentFolderId)),
+      onPriority: () => unawaited(_batchSetPriority(selectedTodos)),
+      onDelete: _batchDelete,
+    );
   }
 
   void _requestFocus({bool ensureVisible = false}) {
@@ -688,17 +735,44 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
     setState(_exitBatchMode);
   }
 
+  Future<void> _batchSetPriority(List<ShelfTodo> selectedTodos) async {
+    if (selectedTodos.isEmpty) return;
+    final picked = await showBatchPrioritySheet(
+      context,
+      selectedCount: selectedTodos.length,
+    );
+    if (!mounted || picked == null) return;
+    final refKeys = selectedTodos
+        .map((t) => ItemRef.forTodo(t.id))
+        .toList(growable: false);
+    final metaNotifier = ref.read(itemMetaProvider.notifier);
+    final metaSnapshot = metaNotifier.batchSetPriority(refKeys, picked);
+    setState(_exitBatchMode);
+    _showShelfSnack(
+      message: '已将 ${selectedTodos.length} 项设为「${picked.label}」',
+      actionLabel: '撤销',
+      onAction: () => metaNotifier.restoreSnapshot(metaSnapshot),
+    );
+  }
+
   void _batchDelete() {
     if (_selectedTodoIds.isEmpty) return;
     final snapshot = ref.read(fileShelfProvider);
-    final count = _selectedTodoIds.length;
-    ref.read(fileShelfProvider.notifier).deleteTodos(_selectedTodoIds);
+    final doomedIds = _selectedTodoIds.toList(growable: false);
+    final count = doomedIds.length;
+    final metaNotifier = ref.read(itemMetaProvider.notifier);
+    final metaSnapshot = metaNotifier.deleteMetas(
+      doomedIds.map(ItemRef.forTodo),
+    );
+    ref.read(fileShelfProvider.notifier).deleteTodos(doomedIds);
     setState(_exitBatchMode);
     _showShelfSnack(
       message: '已删除 $count 项待办',
       actionLabel: '撤销',
-      onAction: () =>
-          ref.read(fileShelfProvider.notifier).restoreSnapshot(snapshot),
+      onAction: () {
+        ref.read(fileShelfProvider.notifier).restoreSnapshot(snapshot);
+        metaNotifier.restoreSnapshot(metaSnapshot);
+      },
     );
   }
 
@@ -739,9 +813,14 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
         !_isEditing && !_isBatchMode && widget.onSwipeRight != null;
 
     return PopScope(
-      canPop: currentFolderId == null,
+      canPop: !_isBatchMode && currentFolderId == null,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && currentFolderId != null) {
+        if (didPop) return;
+        if (_isBatchMode) {
+          setState(_exitBatchMode);
+          return;
+        }
+        if (currentFolderId != null) {
           unawaited(_navigateToFolder(activeFolder?.parentId));
         }
       },
@@ -857,6 +936,7 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
                                 vertical: 4,
                               ),
                               child: _buildBatchTopBar(
+                                currentFolderId: currentFolderId,
                                 directTodos: directTodos,
                                 minTarget: minTarget,
                                 scheme: scheme,
@@ -893,6 +973,8 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
                                     child: _buildBatchTodoRow(
                                       todo: todo,
                                       index: index,
+                                      currentFolderId: currentFolderId,
+                                      directTodos: directTodos,
                                       selected: _selectedTodoIds.contains(
                                         todo.id,
                                       ),
@@ -924,6 +1006,8 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
                               _buildTodoCard(
                                 context: context,
                                 todo: todo,
+                                currentFolderId: currentFolderId,
+                                directTodos: directTodos,
                                 isNextActive: todo.id == nextActiveTodoId,
                                 cardHeight: cardHeight,
                                 minTarget: minTarget,
@@ -967,20 +1051,6 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
               ),
             ),
           ),
-          if (_isBatchMode)
-            _ShelfBatchActionBar(
-              selectedCount: _selectedTodoIds.length,
-              allSelectedDone:
-                  _selectedTodoIds.isNotEmpty &&
-                  directTodos
-                      .where((t) => _selectedTodoIds.contains(t.id))
-                      .every((t) => t.done),
-              minTarget: minTarget,
-              onToggleDone: () =>
-                  unawaited(_batchToggleDone(_selectedTodoIds, directTodos)),
-              onMove: () => unawaited(_batchMove(currentFolderId)),
-              onDelete: _batchDelete,
-            ),
         ],
       ),
     );
@@ -1266,6 +1336,8 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
   Widget _buildTodoCard({
     required BuildContext context,
     required ShelfTodo todo,
+    required String? currentFolderId,
+    required List<ShelfTodo> directTodos,
     required bool isNextActive,
     required double cardHeight,
     required double minTarget,
@@ -1386,6 +1458,10 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
               _selectedTodoIds
                 ..clear()
                 ..add(todo.id);
+              _syncBatchBar(
+                currentFolderId: currentFolderId,
+                directTodos: directTodos,
+              );
             });
             _syncBlockingFlag(true);
           },
@@ -1738,6 +1814,7 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
   }
 
   Widget _buildBatchTopBar({
+    required String? currentFolderId,
     required List<ShelfTodo> directTodos,
     required double minTarget,
     required ColorScheme scheme,
@@ -1778,6 +1855,10 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
                     ..clear()
                     ..addAll(directTodos.map((t) => t.id));
                 }
+                _syncBatchBar(
+                  currentFolderId: currentFolderId,
+                  directTodos: directTodos,
+                );
               });
             },
             child: Text(allSelected ? '全不选' : '全选'),
@@ -1798,6 +1879,8 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
   Widget _buildBatchTodoRow({
     required ShelfTodo todo,
     required int index,
+    required String? currentFolderId,
+    required List<ShelfTodo> directTodos,
     required bool selected,
     required double cardHeight,
     required double minTarget,
@@ -1805,25 +1888,34 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
     required bool dark,
   }) {
     final primaryAccent = dark ? scheme.primary : AppColors.primary;
-    final fill = dark ? scheme.surfaceContainerLow : AppColors.cardSurface;
+    final fill = selected
+        ? scheme.primaryContainer.withValues(alpha: dark ? 0.28 : 0.35)
+        : (dark ? scheme.surfaceContainerLow : AppColors.cardSurface);
     final titleColor = todo.done
         ? (dark
               ? scheme.onSurfaceVariant.withValues(alpha: 0.55)
               : AppColors.textMuted)
         : (dark ? scheme.onSurface : AppColors.textPrimary);
+    final duration = AppMotion.resolve(context, AppMotion.fast);
+
+    void toggleSelection() {
+      setState(() {
+        if (!_selectedTodoIds.add(todo.id)) {
+          _selectedTodoIds.remove(todo.id);
+        }
+        _syncBatchBar(
+          currentFolderId: currentFolderId,
+          directTodos: directTodos,
+        );
+      });
+    }
 
     return Material(
       color: fill,
       borderRadius: BorderRadius.circular(_cardRadius),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: () {
-          setState(() {
-            if (!_selectedTodoIds.add(todo.id)) {
-              _selectedTodoIds.remove(todo.id);
-            }
-          });
-        },
+        onTap: toggleSelection,
         child: Container(
           constraints: BoxConstraints(minHeight: cardHeight),
           decoration: BoxDecoration(
@@ -1835,15 +1927,36 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
           padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
           child: Row(
             children: <Widget>[
-              Checkbox(
-                value: selected,
-                onChanged: (_) {
-                  setState(() {
-                    if (!_selectedTodoIds.add(todo.id)) {
-                      _selectedTodoIds.remove(todo.id);
-                    }
-                  });
-                },
+              SizedBox(
+                width: minTarget,
+                height: minTarget,
+                child: Center(
+                  child: AnimatedContainer(
+                    duration: duration,
+                    curve: AppMotion.emphasized,
+                    width: AppConstants.checkCircleSize,
+                    height: AppConstants.checkCircleSize,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: selected ? primaryAccent : Colors.transparent,
+                      border: Border.all(
+                        color: selected
+                            ? Colors.transparent
+                            : (dark
+                                  ? scheme.onSurfaceVariant
+                                  : AppColors.textMuted),
+                        width: 1.5,
+                      ),
+                    ),
+                    child: selected
+                        ? Icon(
+                            Icons.check_rounded,
+                            size: 13,
+                            color: scheme.onPrimary,
+                          )
+                        : null,
+                  ),
+                ),
               ),
               Expanded(
                 child: Text(
@@ -1872,89 +1985,6 @@ class _FileShelfViewState extends ConsumerState<FileShelfView> {
               ),
             ],
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ShelfBatchActionBar extends StatelessWidget {
-  const _ShelfBatchActionBar({
-    required this.selectedCount,
-    required this.allSelectedDone,
-    required this.minTarget,
-    required this.onToggleDone,
-    required this.onMove,
-    required this.onDelete,
-  });
-
-  final int selectedCount;
-  final bool allSelectedDone;
-  final double minTarget;
-  final VoidCallback onToggleDone;
-  final VoidCallback onMove;
-  final VoidCallback onDelete;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final hasSelection = selectedCount > 0;
-
-    return Padding(
-      key: const Key('shelfBatchActionBar'),
-      padding: const EdgeInsets.fromLTRB(
-        AppConstants.md,
-        0,
-        AppConstants.md,
-        AppConstants.inlineBarGap,
-      ),
-      child: AppSurfaceCard(
-        color: scheme.surfaceContainerLowest,
-        borderRadius: AppRadius.input,
-        boxShadow: context.dragShadows.input,
-        padding: const EdgeInsets.symmetric(
-          horizontal: AppConstants.sm,
-          vertical: AppConstants.xs,
-        ),
-        child: Wrap(
-          alignment: WrapAlignment.spaceEvenly,
-          spacing: 6,
-          runSpacing: 6,
-          children: <Widget>[
-            TextButton.icon(
-              key: const Key('shelfBatchToggleDoneBtn'),
-              style: TextButton.styleFrom(
-                minimumSize: Size(minTarget, minTarget),
-              ),
-              onPressed: hasSelection ? onToggleDone : null,
-              icon: Icon(
-                allSelectedDone
-                    ? Icons.replay_rounded
-                    : Icons.check_circle_outline_rounded,
-                size: 18,
-              ),
-              label: Text(allSelectedDone ? '恢复' : '完成'),
-            ),
-            TextButton.icon(
-              key: const Key('shelfBatchMoveBtn'),
-              style: TextButton.styleFrom(
-                minimumSize: Size(minTarget, minTarget),
-              ),
-              onPressed: hasSelection ? onMove : null,
-              icon: const Icon(Icons.drive_file_move_outline, size: 18),
-              label: const Text('移动到…'),
-            ),
-            TextButton.icon(
-              key: const Key('shelfBatchDeleteBtn'),
-              style: TextButton.styleFrom(
-                minimumSize: Size(minTarget, minTarget),
-                foregroundColor: scheme.error,
-              ),
-              onPressed: hasSelection ? onDelete : null,
-              icon: const Icon(Icons.delete_outline_rounded, size: 18),
-              label: const Text('删除'),
-            ),
-          ],
         ),
       ),
     );

@@ -110,6 +110,59 @@ class ItemMetaNotifier extends Notifier<ItemMetaState> {
     _save(ItemMetaState(byRef: Map<String, ItemMeta>.unmodifiable(nextMap)));
   }
 
+  /// 批量设置优先级（合并为单次持久化），返回修改前快照供撤销使用。
+  ItemMetaState batchSetPriority(
+    Iterable<String> refKeys,
+    ItemPriority priority,
+  ) {
+    final snapshot = state;
+    final targets = refKeys
+        .map((k) => k.trim())
+        .where((k) => k.isNotEmpty)
+        .toSet();
+    if (targets.isEmpty) return snapshot;
+
+    final nextMap = Map<String, ItemMeta>.from(state.byRef);
+    var changed = false;
+    for (final refKey in targets) {
+      final prev = nextMap[refKey] ?? ItemMeta.empty;
+      if (prev.priority == priority) continue;
+      _putOrRemove(nextMap, refKey, prev.copyWith(priority: priority));
+      changed = true;
+    }
+    if (!changed) return snapshot;
+    _save(ItemMetaState(byRef: Map<String, ItemMeta>.unmodifiable(nextMap)));
+    return snapshot;
+  }
+
+  /// 批量删除多个条目元数据并清理双向引用（合并为单次持久化），返回删除前快照。
+  ItemMetaState deleteMetas(Iterable<String> refKeys) {
+    final snapshot = state;
+    final doomed = refKeys
+        .map((k) => k.trim())
+        .where((k) => k.isNotEmpty)
+        .toSet();
+    if (doomed.isEmpty) return snapshot;
+
+    final nextMap = <String, ItemMeta>{};
+    for (final entry in state.byRef.entries) {
+      if (doomed.contains(entry.key)) continue;
+      final cleaned = entry.value.copyWith(
+        predecessorRefs: entry.value.predecessorRefs
+            .where((r) => !doomed.contains(r))
+            .toList(growable: false),
+        successorRefs: entry.value.successorRefs
+            .where((r) => !doomed.contains(r))
+            .toList(growable: false),
+      );
+      if (!cleaned.isEmpty) {
+        nextMap[entry.key] = cleaned;
+      }
+    }
+    _save(ItemMetaState(byRef: Map<String, ItemMeta>.unmodifiable(nextMap)));
+    return snapshot;
+  }
+
   /// 删除指定条目元数据并清理全部双向引用，返回删除前快照供撤销使用。
   ItemMetaState deleteMeta(String refKey) {
     final snapshot = state;

@@ -212,6 +212,19 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     _save(state.copyWith(doneEventIds: nextDone));
   }
 
+  void setEventsDone(Iterable<String> eventIds, bool done) {
+    final ids = eventIds.toSet();
+    if (ids.isEmpty) return;
+    final nextDone = Set<String>.from(state.doneEventIds);
+    var changed = false;
+    for (final id in ids) {
+      final didChange = done ? nextDone.add(id) : nextDone.remove(id);
+      if (didChange) changed = true;
+    }
+    if (!changed) return;
+    _save(state.copyWith(doneEventIds: nextDone));
+  }
+
   /// 纯只读解析：若目标日尚未建立骨架，则向上查找最近一个有触发点的历史日并派生骨架预览。
   ChainDayData resolveDay(DateTime day) {
     final key = formatAxisDateKey(day);
@@ -871,6 +884,10 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     _save(state.copyWith(chainDays: nextDays));
   }
 
+  void restoreSnapshot(EventAxisState snapshot) {
+    _save(snapshot);
+  }
+
   void bindEventToNode(DateTime day, String nodeId, String eventId) {
     final current = _ensureDayData(day);
     final nextNodes = current.nodes
@@ -922,6 +939,43 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
         .toList(growable: false);
     if (!changed) return;
     _updateDay(day, current.copyWith(nodes: nextNodes));
+  }
+
+  void unbindEvents(DateTime day, Iterable<String> eventIds) {
+    final ids = eventIds.toSet();
+    if (ids.isEmpty) return;
+    final key = formatAxisDateKey(day);
+    final current = state.chainDays[key];
+    final nextTimed = Set<String>.from(state.explicitTimedEventIds)
+      ..removeAll(ids);
+    final nextDurations = Map<String, int>.from(state.explicitDurationMinutes)
+      ..removeWhere((k, _) => ids.contains(k));
+    final nextDone = Set<String>.from(state.doneEventIds)..removeAll(ids);
+    final nextEventCats = Map<String, String>.from(state.eventCategoryIds)
+      ..removeWhere((k, _) => ids.contains(k));
+    final nextDays = Map<String, ChainDayData>.from(state.chainDays);
+    if (current != null) {
+      nextDays[key] = current.copyWith(
+        nodes: current.nodes
+            .map(
+              (n) => n.copyWith(
+                eventIds: n.eventIds
+                    .where((id) => !ids.contains(id))
+                    .toList(growable: false),
+              ),
+            )
+            .toList(growable: false),
+      );
+    }
+    _save(
+      state.copyWith(
+        chainDays: nextDays,
+        explicitTimedEventIds: nextTimed,
+        explicitDurationMinutes: nextDurations,
+        doneEventIds: nextDone,
+        eventCategoryIds: nextEventCats,
+      ),
+    );
   }
 
   void unbindEvent(DateTime day, String eventId) {
