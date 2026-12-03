@@ -32,7 +32,7 @@ local.properties
 外观稿/ref-截图原稿.png
 外观稿/参考图/ref-截图原稿.png
 
-# ── Flutter/Gradle 产物由 calendar_app/.gitignore 与 android/.gitignore 负责 ──
+# ── Flutter/Gradle 产物由 slotline/.gitignore 与 android/.gitignore 负责 ──
 
 # ── 本地开发备份、对话记录与过程素材（不入公开仓库）──
 _backup/

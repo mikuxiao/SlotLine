@@ -1,6 +1,6 @@
-# 日程（Calendar App）
+# 轻刻（SlotLine）
 
-一款基于 Flutter 构建的本地优先、完全离线、零危险权限的个人日程与时间轴管理工具。
+轻刻（SlotLine）是一款基于 Flutter 构建的本地优先、完全离线、零危险权限的个人日程与时间轴管理工具。
 
 > **开发状态说明**：本项目目前为持续开发中的**半成品 / 体验预览版（v0.1.0）**，公开出来供感兴趣的网友下载试用与交流想法。部分交互与细节仍在迭代完善中，遇到问题或有建议欢迎在 Issues 中反馈。
 
@@ -19,7 +19,7 @@
 | `calendar_app-v0.1.0-x86_64.apk` | x86_64 模拟器或平板设备 | 模拟器测试常用 |
 | `SHA256SUMS.txt` | 所有安装包 | 安装包 SHA-256 校验值 |
 
-> 提示：当前 Release APK 使用开发默认签名配置构建（未上架应用商店），首次安装时系统可能会提示允许安装未知来源应用，核对 `SHA256SUMS.txt` 后确认安装即可。
+> 提示：当前 Release APK 使用开发默认签名配置构建（未上架应用商店），首次安装时系统可能会提示允许安装未知来源应用，核对 `SHA256SUMS.txt` 后确认安装即可。（注：`v0.1.0` 为更名前体验版安装包，后续新版安装包将采用 `slotline-` 前缀。）
 
 ---
 
@@ -62,7 +62,7 @@
 
 ```text
 .
-├── calendar_app/          # Flutter 应用源码、Android 工程与依赖配置
+├── slotline/              # Flutter 应用源码、Android 工程与依赖配置
 │   ├── lib/               # 核心业务逻辑、数据层、主题与多视图 UI
 │   ├── android/           # Android 零权限与 R8 构建配置
 │   ├── tool/              # 镜像构建与本地辅助脚本
@@ -76,20 +76,20 @@
 
 ## 从源码构建
 
-进入 `calendar_app/` 目录后获取依赖：
+进入 `slotline/` 目录后获取依赖：
 
 ```bash
-cd calendar_app
+cd slotline
 flutter pub get
 flutter build apk --release --split-per-abi
 ```
 
-> **Windows 中文路径提示**：如果工作区位于含中文字符的路径下，Android Gradle Plugin（AGP）在资源编译阶段可能会报错。可先将源码复制到纯 ASCII 路径后再执行构建（参考 [calendar_app/tool/phone_build.sh](calendar_app/tool/phone_build.sh)）。
+> **Windows 中文路径提示**：如果工作区位于含中文字符的路径下，Android Gradle Plugin（AGP）在资源编译阶段可能会报错。可先将源码复制到纯 ASCII 路径后再执行构建（参考 [slotline/tool/phone_build.sh](slotline/tool/phone_build.sh)）。
 
 ---
 
 ## 隐私政策、第三方许可与版权
 
-- **隐私政策**：见 [calendar_app/PRIVACY.md](calendar_app/PRIVACY.md)
-- **第三方依赖许可**：所有直接与传递依赖均为宽松开源协议（MIT / BSD-2-Clause / BSD-3-Clause / Apache-2.0），详见 [calendar_app/LICENSES.md](calendar_app/LICENSES.md)
+- **隐私政策**：见 [slotline/PRIVACY.md](slotline/PRIVACY.md)
+- **第三方依赖许可**：所有直接与传递依赖均为宽松开源协议（MIT / BSD-2-Clause / BSD-3-Clause / Apache-2.0），详见 [slotline/LICENSES.md](slotline/LICENSES.md)
 - **本项目版权**：当前仓库未附加开源许可证，**保留所有权利（All Rights Reserved）**，仅公开用于源码浏览与安装包下载。
