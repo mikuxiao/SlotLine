@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
 import '../core/constants/colors.dart';
+import '../core/utils/coalesced_prefs_writer.dart';
 import '../data/models/file_shelf_models.dart';
 import '../data/models/settings_model.dart';
 import 'providers.dart';
@@ -14,20 +15,34 @@ final mainNavTabProvider = StateProvider<MainNavTab>((ref) => MainNavTab.timelin
 /// 当前在「文件栏」视图中进入的文件夹 ID：`null` 表示根目录。
 final activeShelfFolderIdProvider = StateProvider<String?>((ref) => null);
 
-/// 独立跨天「文件栏」状态管理器：持久化至 SharedPreferences。
+/// 独立跨天「文件栏」状态管理器：持久化至 SharedPreferences（合批防抖落盘，内存 0 延迟）。
 class FileShelfNotifier extends Notifier<FileShelfState> {
   static const _prefKey = '${AppSettings.keyPrefix}file_shelf_v1';
   static const _uuid = Uuid();
 
+  CoalescedPrefsWriter? _writer;
+
   @override
   FileShelfState build() {
     final prefs = ref.watch(sharedPreferencesProvider);
+    final writer = CoalescedPrefsWriter();
+    _writer = writer;
+    ref.onDispose(() {
+      writer.dispose();
+      if (identical(_writer, writer)) _writer = null;
+    });
     return FileShelfState.fromJsonString(prefs.getString(_prefKey));
   }
 
   void _save(FileShelfState next) {
     state = next;
-    ref.read(sharedPreferencesProvider).setString(_prefKey, next.toJsonString());
+    final prefs = ref.read(sharedPreferencesProvider);
+    final writer = _writer;
+    if (writer != null) {
+      writer.schedule(prefs, _prefKey, () => next.toJsonString());
+    } else {
+      prefs.setString(_prefKey, next.toJsonString());
+    }
   }
 
   ShelfFolder? addFolder({
@@ -59,6 +74,7 @@ class FileShelfNotifier extends Notifier<FileShelfState> {
     int? colorArgb,
     String? notes,
     String? location,
+    String? linkedEventId,
   }) {
     final trimmed = title.trim();
     if (trimmed.isEmpty) return null;
@@ -73,6 +89,7 @@ class FileShelfNotifier extends Notifier<FileShelfState> {
       colorArgb: colorArgb ?? AppColors.eventPaletteArgb[0],
       notes: notes,
       location: location,
+      linkedEventId: linkedEventId,
       sortOrder: nextOrder,
       createdAt: DateTime.now(),
     );
@@ -255,6 +272,48 @@ class FileShelfNotifier extends Notifier<FileShelfState> {
         )
         .toList(growable: false);
     _save(state.copyWith(todos: nextTodos));
+  }
+
+  /// 将待办加入指定日期的「今日挑战」；若已在当天挑战中返回 `false`。
+  bool addTodoToChallenge(String todoId, DateTime date) {
+    final dateKey = FileShelfState.dateKeyOf(date);
+    final existing = state.todoById(todoId);
+    if (existing == null || existing.challengeDate == dateKey) {
+      return false;
+    }
+    final currentList = state.challengeTodosForDate(date);
+    final nextOrder = currentList.isEmpty
+        ? 0
+        : currentList
+                  .map((t) => t.challengeOrder)
+                  .reduce((a, b) => a > b ? a : b) +
+              1;
+    final nextTodos = state.todos
+        .map(
+          (t) => t.id == todoId
+              ? t.copyWith(challengeDate: dateKey, challengeOrder: nextOrder)
+              : t,
+        )
+        .toList(growable: false);
+    _save(state.copyWith(todos: nextTodos));
+    return true;
+  }
+
+  /// 将待办移出「今日挑战」（不删除原待办）。
+  bool removeTodoFromChallenge(String todoId) {
+    final existing = state.todoById(todoId);
+    if (existing == null || existing.challengeDate == null) {
+      return false;
+    }
+    final nextTodos = state.todos
+        .map(
+          (t) => t.id == todoId
+              ? t.copyWith(clearChallengeDate: true, challengeOrder: 0)
+              : t,
+        )
+        .toList(growable: false);
+    _save(state.copyWith(todos: nextTodos));
+    return true;
   }
 
   void restoreSnapshot(FileShelfState snapshot) {

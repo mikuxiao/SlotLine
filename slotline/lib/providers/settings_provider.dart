@@ -9,10 +9,17 @@ class SettingsNotifier extends Notifier<AppSettings> {
   AppSettings build() => AppSettings.load(ref.watch(sharedPreferencesProvider));
 
   Future<void> update(void Function(AppSettingsBuilder s) mutate) async {
-    final builder = AppSettingsBuilder(state);
+    final previous = state;
+    final builder = AppSettingsBuilder(previous);
     mutate(builder);
     final next = builder.build();
-    if (next == state) return;
+    if (next == previous) return;
+    state = next;
+    await next.saveDiff(ref.read(sharedPreferencesProvider), previous);
+  }
+
+  /// 全量替换设置并持久化（用于备份恢复或重置默认）。
+  Future<void> replaceAll(AppSettings next) async {
     state = next;
     await next.save(ref.read(sharedPreferencesProvider));
   }

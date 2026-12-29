@@ -21,10 +21,20 @@ final appDatabaseProvider = Provider<AppDatabase>((ref) {
   return db;
 });
 
+/// 事件库写变更版本号（轻量递增，用于触发本地自动备份脏标记，无循环依赖）。
+final eventMutationRevisionProvider = StateProvider<int>((ref) => 0);
+
 final eventRepositoryProvider = Provider<EventRepository>((ref) {
   final db = ref.watch(appDatabaseProvider);
-  final settings = ref.watch(settingsProvider);
-  return DriftEventRepository(db, settings: settings);
+  // settings 仅在导出 JSON 时按需读取；严禁 ref.watch(settingsProvider)，
+  // 否则修改主题、缩放或任何设置项都会销毁重建全部 SQLite 实时 watch() 流。
+  return DriftEventRepository(
+    db,
+    settingsReader: () => ref.read(settingsProvider),
+    onMutated: () {
+      ref.read(eventMutationRevisionProvider.notifier).state++;
+    },
+  );
 });
 
 /// 撤销动作（§7.2）：撤销＝恢复 before 再写一次库
@@ -90,7 +100,9 @@ class UiEventBus {
 
   Stream<UiEvent> get stream => _controller.stream;
 
-  void emit(UiEvent event) => _controller.add(event);
+  void emit(UiEvent event) {
+    if (!_controller.isClosed) _controller.add(event);
+  }
 
   void dispose() => _controller.close();
 }
@@ -121,6 +133,13 @@ class CurrentTimeNotifier extends Notifier<DateTime> {
     );
   }
 
+  void _onResume() {
+    _start();
+    Future<void>.microtask(() {
+      if (_timer != null) state = DateTime.now();
+    });
+  }
+
   void _stop() {
     _timer?.cancel();
     _timer = null;
@@ -130,7 +149,7 @@ class CurrentTimeNotifier extends Notifier<DateTime> {
   DateTime build() {
     _start();
     ref.onCancel(_stop);
-    ref.onResume(_start);
+    ref.onResume(_onResume);
     ref.onDispose(_stop);
     return DateTime.now();
   }

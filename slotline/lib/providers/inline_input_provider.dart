@@ -13,6 +13,15 @@ class SlotSelection {
 
   final DateTime startDateTime;
   final int durationInMinutes;
+
+  @override
+  bool operator ==(Object other) =>
+      other is SlotSelection &&
+      other.startDateTime == startDateTime &&
+      other.durationInMinutes == durationInMinutes;
+
+  @override
+  int get hashCode => Object.hash(startDateTime, durationInMinutes);
 }
 
 class InlineInputState {
@@ -26,14 +35,22 @@ class InlineInputState {
 }
 
 class InlineInputNotifier extends AutoDisposeNotifier<InlineInputState?> {
+  /// 将草稿文本保存在 Notifier 内部字段而非每次按键替换 `state`，
+  /// 彻底避免每输入 1 个字符广播整棵时间轴与 `InlineInputBar` 重建。
+  String _draft = '';
+
   @override
-  InlineInputState? build() => null;
+  InlineInputState? build() {
+    _draft = '';
+    return null;
+  }
 
   /// 页面在库开出选区时调用：开或更新。
   void syncSelection(SlotSelection selection) {
     final current = state;
-    if (current != null && _same(current.selection, selection)) return;
-    state = InlineInputState(selection: selection, draft: current?.draft ?? '');
+    if (current != null && current.selection == selection) return;
+    if (current == null) _draft = '';
+    state = InlineInputState(selection: selection, draft: _draft);
   }
 
   /// 提交后尚未结束的手势不能重新打开输入态。
@@ -42,22 +59,24 @@ class InlineInputNotifier extends AutoDisposeNotifier<InlineInputState?> {
     syncSelection(selection);
   }
 
+  /// 当前草稿只读访问器（供卡片重建时恢复输入文本，零广播开销）。
+  String get draft => _draft;
+
+  /// 零广播更新当前草稿，提交时由 [take] 一并带出。
   void setDraft(String draft) {
-    final current = state;
-    if (current == null || current.draft == draft) return;
-    state = InlineInputState(selection: current.selection, draft: draft);
+    if (state == null || _draft == draft) return;
+    _draft = draft;
   }
 
   /// 取走并关闭。提交与取消都走这里，第二次调用拿到 null，故不会重复写库。
   InlineInputState? take() {
     final current = state;
+    if (current == null) return null;
+    final takenDraft = _draft;
+    _draft = '';
     state = null;
-    return current;
+    return InlineInputState(selection: current.selection, draft: takenDraft);
   }
-
-  static bool _same(SlotSelection a, SlotSelection b) =>
-      a.startDateTime == b.startDateTime &&
-      a.durationInMinutes == b.durationInMinutes;
 }
 
 final inlineInputProvider =
@@ -83,7 +102,6 @@ Future<Event?> submitInlineInput(WidgetRef ref) async {
     color: defaultColor,
   );
   await repo.createEvent(event);
-  axis.setExplicitTime(event.id, true);
-  axis.setExplicitDuration(event.id, taken.selection.durationInMinutes);
+  axis.registerExplicitTimedEvent(event.id, taken.selection.durationInMinutes);
   return event;
 }

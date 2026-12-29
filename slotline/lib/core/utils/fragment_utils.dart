@@ -7,10 +7,26 @@ import '../constants/app_constants.dart';
 class FragmentBand {
   FragmentBand(List<Event> events)
     : events = List<Event>.unmodifiable(events),
-      id = _idOf(events);
+      id = _idOf(events),
+      endTime = _computeEndTime(events);
 
-  static String _idOf(List<Event> events) =>
-      'frag:${events.map((e) => e.id).join('|')}';
+  static String _idOf(List<Event> events) {
+    final buffer = StringBuffer('frag:');
+    for (int i = 0; i < events.length; i++) {
+      if (i > 0) buffer.write('|');
+      buffer.write(events[i].id);
+    }
+    return buffer.toString();
+  }
+
+  static DateTime _computeEndTime(List<Event> events) {
+    var best = events.first.endTime;
+    for (int i = 1; i < events.length; i++) {
+      final t = events[i].endTime;
+      if (t.isAfter(best)) best = t;
+    }
+    return best;
+  }
 
   /// 按 startTime 升序的成员
   final List<Event> events;
@@ -20,8 +36,7 @@ class FragmentBand {
 
   DateTime get startTime => events.first.startTime;
 
-  DateTime get endTime =>
-      events.map((e) => e.endTime).reduce((a, b) => a.isAfter(b) ? a : b);
+  final DateTime endTime;
 
   /// 合成布局事件：参与 §11.4 重叠分组，让色带与旁块同样并排
   Event toLayoutEvent() => Event(
@@ -35,33 +50,57 @@ class FragmentBand {
   );
 }
 
+bool _isSorted(List<Event> list) {
+  for (int i = 1; i < list.length; i++) {
+    final prev = list[i - 1];
+    final curr = list[i];
+    final cmp = prev.startTime.compareTo(curr.startTime);
+    if (cmp > 0) return false;
+    if (cmp == 0 && prev.endTime.compareTo(curr.endTime) > 0) return false;
+  }
+  return true;
+}
+
 /// 相邻 ≥2 条、每条 <[mergeMinutes] 分钟才并；端点相接即算连续（§11.4b）。
 List<FragmentBand> buildFragmentBands(
   List<Event> dayEvents, {
   int mergeMinutes = AppConstants.fragMergeMinutes,
 }) {
-  final sorted = <Event>[...dayEvents]
-    ..sort((a, b) {
-      final byStart = a.startTime.compareTo(b.startTime);
-      return byStart != 0 ? byStart : a.endTime.compareTo(b.endTime);
-    });
+  if (dayEvents.length < 2) return const <FragmentBand>[];
+
+  // SQLite 已按 startTime 升序返回时零拷贝跳过排序
+  final sorted = _isSorted(dayEvents)
+      ? dayEvents
+      : (List<Event>.of(dayEvents)
+          ..sort((a, b) {
+            final byStart = a.startTime.compareTo(b.startTime);
+            return byStart != 0 ? byStart : a.endTime.compareTo(b.endTime);
+          }));
 
   final bands = <FragmentBand>[];
   final run = <Event>[];
+  DateTime? runMaxEnd;
   void flush() {
-    if (run.length >= 2) bands.add(FragmentBand(List<Event>.of(run)));
+    if (run.length >= 2) bands.add(FragmentBand(run));
     run.clear();
+    runMaxEnd = null;
   }
 
   for (final event in sorted) {
     final short = event.duration.inMinutes < mergeMinutes;
     final adjacent =
-        run.isNotEmpty && !event.startTime.isAfter(run.last.endTime);
+        runMaxEnd != null && !event.startTime.isAfter(runMaxEnd!);
     if (!short || !adjacent) {
       flush();
-      if (short) run.add(event);
+      if (short) {
+        run.add(event);
+        runMaxEnd = event.endTime;
+      }
     } else {
       run.add(event);
+      if (event.endTime.isAfter(runMaxEnd!)) {
+        runMaxEnd = event.endTime;
+      }
     }
   }
   flush();
@@ -118,12 +157,14 @@ DayLayout layoutDay(List<Event> events, {required Set<String> expanded}) {
   }
 
   final hidden = <String>{
-    for (final band in collapsed) ...band.events.map((e) => e.id),
+    for (final band in collapsed)
+      for (final e in band.events) e.id,
   };
   return DayLayout(
     events: <Event>[
-      ...events.where((e) => !hidden.contains(e.id)),
-      ...collapsed.map((band) => band.toLayoutEvent()),
+      for (final e in events)
+        if (!hidden.contains(e.id)) e,
+      for (final band in collapsed) band.toLayoutEvent(),
     ],
     bands: bands,
     expandedOwner: expandedOwner,

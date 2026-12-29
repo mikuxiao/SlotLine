@@ -6,7 +6,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:table_calendar/table_calendar.dart';
 
-import '../../../core/constants/app_constants.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/theme/app_motion.dart';
 import '../../../core/theme/app_theme.dart';
@@ -16,13 +15,14 @@ import '../../../core/widgets/ui_scale.dart';
 import '../../../data/models/event_axis_models.dart';
 import '../../../providers/checkin_stats_provider.dart';
 import '../../../providers/event_axis_provider.dart';
+import '../../../providers/floating_agenda.dart';
 import '../../../providers/providers.dart';
 import '../../../providers/settings_provider.dart';
+import '../../settings/pages/widget_settings_page.dart';
 import 'checkin_stats_sheet.dart';
 import 'node_category_deck.dart';
 
 /// 在底部导航栏上方弹出居中的“更多”浮动面板：
-/// - 视图切换小方块（日程清单 / 刻度轴，仅在时间轴视图显示）
 /// - 设置入口与已归档节点管理入口
 /// - 可收起 `TableCalendar` 迷你月历（点哪跳哪，仅在时间轴视图显示）
 Future<void> showMoreMenuPanel(
@@ -35,71 +35,20 @@ Future<void> showMoreMenuPanel(
   DateTime? selectedDate,
   ValueChanged<DateTime>? onSelectDate,
 }) {
-  final duration = AppMotion.resolve(context, AppMotion.medium);
-  return showGeneralDialog<void>(
+  return showAppFloatingPanel<void>(
     context: context,
-    barrierDismissible: true,
     barrierLabel: '关闭更多菜单',
-    barrierColor: Colors.black.withValues(alpha: 0.18),
-    transitionDuration: duration,
-    pageBuilder: (dialogContext, animation, secondaryAnimation) {
-      final bottomOffset =
-          math.max(80.0, UiScale.minTouchTargetOf(dialogContext)) +
-          AppConstants.md;
-      final maxHeight = MediaQuery.sizeOf(dialogContext).height * 0.88;
-      return SafeArea(
-        child: Align(
-          alignment: Alignment.bottomCenter,
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(
-              AppConstants.lg,
-              AppConstants.md,
-              AppConstants.lg,
-              bottomOffset,
-            ),
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth: 360,
-                maxHeight: maxHeight,
-              ),
-              child: _MoreMenuPanelCard(
-                onSettingsPage: onSettingsPage,
-                showTimelineControls: showTimelineControls,
-                onOpenSettings: onOpenSettings,
-                currentMode: currentMode,
-                onSelectMode: onSelectMode,
-                selectedDate: selectedDate ?? DateTime.now(),
-                onSelectDate: onSelectDate,
-              ),
-            ),
-          ),
-        ),
-      );
-    },
-    transitionBuilder: (ctx, animation, secondaryAnimation, child) {
-      if (MediaQuery.disableAnimationsOf(ctx)) {
-        return child;
-      }
-      final curved = CurvedAnimation(
-        parent: animation,
-        curve: AppMotion.emphasized,
-        reverseCurve: AppMotion.exit,
-      );
-      return FadeTransition(
-        opacity: curved,
-        child: SlideTransition(
-          position: Tween<Offset>(
-            begin: const Offset(0, 0.08),
-            end: Offset.zero,
-          ).animate(curved),
-          child: ScaleTransition(
-            scale: Tween<double>(begin: 0.95, end: 1.0).animate(curved),
-            alignment: Alignment.bottomCenter,
-            child: child,
-          ),
-        ),
-      );
-    },
+    maxWidth: 360,
+    maxHeightFactor: 0.88,
+    aboveBottomNav: true,
+    panelKey: const ValueKey<String>('moreMenuPanel'),
+    builder: (_) => _MoreMenuPanelCard(
+      onSettingsPage: onSettingsPage,
+      showTimelineControls: showTimelineControls,
+      onOpenSettings: onOpenSettings,
+      selectedDate: selectedDate ?? DateTime.now(),
+      onSelectDate: onSelectDate,
+    ),
   );
 }
 
@@ -108,8 +57,6 @@ class _MoreMenuPanelCard extends ConsumerStatefulWidget {
     required this.onSettingsPage,
     required this.showTimelineControls,
     required this.onOpenSettings,
-    required this.currentMode,
-    required this.onSelectMode,
     required this.selectedDate,
     required this.onSelectDate,
   });
@@ -117,8 +64,6 @@ class _MoreMenuPanelCard extends ConsumerStatefulWidget {
   final bool onSettingsPage;
   final bool showTimelineControls;
   final VoidCallback onOpenSettings;
-  final TimelineViewMode currentMode;
-  final ValueChanged<TimelineViewMode>? onSelectMode;
   final DateTime selectedDate;
   final ValueChanged<DateTime>? onSelectDate;
 
@@ -130,24 +75,6 @@ class _MoreMenuPanelCardState extends ConsumerState<_MoreMenuPanelCard> {
   late DateTime _focusedDay = TimeUtils.dayStartOf(widget.selectedDate);
 
   static const _weekdays = <String>['一', '二', '三', '四', '五', '六', '日'];
-
-  static Key _keyForMode(TimelineViewMode mode) => switch (mode) {
-    TimelineViewMode.timeline => const ValueKey<String>('moreModeTimeline'),
-    TimelineViewMode.period => const ValueKey<String>('moreModePeriod'),
-    TimelineViewMode.chain => const ValueKey<String>('moreModeChain'),
-  };
-
-  static IconData _iconForMode(TimelineViewMode mode) => switch (mode) {
-    TimelineViewMode.timeline => Icons.view_day_rounded,
-    TimelineViewMode.period => Icons.checklist_rounded,
-    TimelineViewMode.chain => Icons.checklist_rounded,
-  };
-
-  static String _shortLabelForMode(TimelineViewMode mode) => switch (mode) {
-    TimelineViewMode.timeline => '刻度轴',
-    TimelineViewMode.period => '日程清单',
-    TimelineViewMode.chain => '日程清单',
-  };
 
   void _shiftMonth(int delta) {
     setState(() {
@@ -165,7 +92,7 @@ class _MoreMenuPanelCardState extends ConsumerState<_MoreMenuPanelCard> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final tokens = context.timelineTokens;
+    final tokens = theme.extension<TimelineTokens>()!;
     final minTarget = UiScale.minTouchTargetOf(context);
     final showTimeline = widget.showTimelineControls && !widget.onSettingsPage;
     final calendarExpanded = showTimeline
@@ -174,137 +101,55 @@ class _MoreMenuPanelCardState extends ConsumerState<_MoreMenuPanelCard> {
     final checkinEnabled = ref.watch(
       settingsProvider.select((s) => s.checkinStatsEnabled),
     );
-    final axisState = ref.watch(eventAxisProvider);
-    final archivedPeriodCount = axisState.archivedPeriodSlots.length;
-    final archivedTriggerCount = ref
-        .read(eventAxisProvider.notifier)
-        .resolveDay(widget.selectedDate)
-        .archivedNodes
-        .length;
+    // 精确选择归档计数，避免任何无关状态变化导致「更多」面板重建与月历闪点
+    final (archivedPeriodCount, archivedTriggerCount) = ref.watch(
+      eventAxisProvider.select((s) {
+        final triggers = ref
+            .read(eventAxisProvider.notifier)
+            .resolveDay(widget.selectedDate)
+            .archivedNodes
+            .length;
+        return (s.archivedPeriodSlots.length, triggers);
+      }),
+    );
     final animDuration = AppMotion.resolve(context, AppMotion.medium);
+    // 仅在迷你月历真正展开时按月键复用 Riverpod 缓存流，彻底消灭 build() 内反复新建 SQLite 查询流
+    final counts = (showTimeline && calendarExpanded)
+        ? (ref
+                  .watch(
+                    _moreMonthCountsProvider((
+                      year: _focusedDay.year,
+                      month: _focusedDay.month,
+                    )),
+                  )
+                  .value ??
+              const <DateTime, int>{})
+        : const <DateTime, int>{};
 
-    final monthStart = DateTime(_focusedDay.year, _focusedDay.month, 1);
-    final monthEnd = DateTime(_focusedDay.year, _focusedDay.month + 1, 1);
-    final countsStream = showTimeline
-        ? ref
-              .watch(eventRepositoryProvider)
-              .watchEventCountByDay(monthStart, monthEnd)
-        : null;
-
-    return Material(
-      key: const ValueKey<String>('moreMenuPanel'),
-      color: scheme.surfaceContainerHigh,
-      elevation: 6,
-      shadowColor: scheme.shadow.withValues(alpha: 0.18),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20),
-        side: BorderSide(color: scheme.outlineVariant, width: 1),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 8, 6),
-            child: Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text(
-                    '更多',
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                      color: scheme.onSurface,
-                    ),
-                  ),
-                ),
-                IconButton(
-                  key: const ValueKey<String>('closeMoreMenu'),
-                  tooltip: '关闭',
-                  constraints: BoxConstraints(
-                    minWidth: minTarget,
-                    minHeight: minTarget,
-                  ),
-                  icon: Icon(
-                    Icons.close_rounded,
-                    size: 20,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                  onPressed: () => Navigator.of(context).pop(),
-                ),
-              ],
-            ),
-          ),
-          Divider(height: 1, thickness: 1, color: scheme.outlineVariant),
-          Flexible(
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        AppFloatingPanelHeader(
+          title: '更多',
+          closeButtonKey: const ValueKey<String>('closeMoreMenu'),
+          onClose: () => Navigator.of(context).pop(),
+        ),
+        Flexible(
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
-                  if (showTimeline) ...<Widget>[
-                    // 1. 双核心视图切换小方块（日程清单 / 刻度轴）
-                    Builder(
-                      builder: (context) {
-                        final checklistMode = ref.watch(
-                          lastChecklistModeProvider,
-                        );
-                        final effectiveChecklist = checklistMode.isChecklist
-                            ? checklistMode
-                            : TimelineViewMode.period;
-                        return Row(
-                          children: <Widget>[
-                            Expanded(
-                              child: _ModeTile(
-                                tileKey: _keyForMode(effectiveChecklist),
-                                icon: _iconForMode(effectiveChecklist),
-                                label: _shortLabelForMode(effectiveChecklist),
-                                subtitle: '时段与触发器',
-                                active:
-                                    !widget.onSettingsPage &&
-                                    widget.currentMode.isChecklist,
-                                minTarget: minTarget,
-                                onTap: () {
-                                  Navigator.of(context).pop();
-                                  widget.onSelectMode?.call(
-                                    TimelineViewMode.period,
-                                  );
-                                },
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: _ModeTile(
-                                tileKey: _keyForMode(TimelineViewMode.timeline),
-                                icon: _iconForMode(TimelineViewMode.timeline),
-                                label: _shortLabelForMode(
-                                  TimelineViewMode.timeline,
-                                ),
-                                subtitle: '精确排程',
-                                active:
-                                    !widget.onSettingsPage &&
-                                    widget.currentMode ==
-                                        TimelineViewMode.timeline,
-                                minTarget: minTarget,
-                                onTap: () {
-                                  Navigator.of(context).pop();
-                                  widget.onSelectMode?.call(
-                                    TimelineViewMode.timeline,
-                                  );
-                                },
-                              ),
-                            ),
-                          ],
-                        );
-                      },
-                    ),
-                    const SizedBox(height: 10),
-                  ],
-
-                  // 2. 设置入口（置于月历上方，确保大字体倍率下无需滚动即可直达）
-                  _SettingsEntryCard(
+                  // 1. 设置入口（置于月历上方，确保大字体倍率下无需滚动即可直达）
+                  _MenuEntryCard(
                     cardKey: const ValueKey<String>('moreMenuSettings'),
+                    icon: Icons.settings_rounded,
+                    title: '设置',
+                    subtitle: widget.onSettingsPage
+                        ? '当前正在设置页'
+                        : '时间轴显示范围、吸附粒度与主题',
                     active: widget.onSettingsPage,
                     minTarget: minTarget,
                     onTap: () {
@@ -315,6 +160,36 @@ class _MoreMenuPanelCardState extends ConsumerState<_MoreMenuPanelCard> {
                     },
                   ),
                   const SizedBox(height: 10),
+
+                  if (supportsFloatingAgenda && !widget.onSettingsPage) ...[
+                    FloatingAgendaTile(
+                      builder: (enabled, onChanged) => _MenuEntryCard(
+                        cardKey: const Key('moreMenuFloatingAgenda'),
+                        icon: Icons.picture_in_picture_alt_rounded,
+                        title: '日程悬浮窗',
+                        subtitle: '点按输入，拖动移位',
+                        active: false,
+                        minTarget: minTarget,
+                        onTap: onChanged == null ? null : () => onChanged(!enabled),
+                        trailing: Switch(value: enabled, onChanged: onChanged),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    _MenuEntryCard(
+                      cardKey: const Key('moreMenuDesktopWidget'),
+                      icon: Icons.widgets_outlined,
+                      title: '桌面小组件',
+                      subtitle: '预览、显示设置与添加到桌面',
+                      active: false,
+                      minTarget: minTarget,
+                      onTap: () {
+                        final navigator = Navigator.of(context);
+                        navigator.pop();
+                        navigator.pushNamed(WidgetSettingsPage.routeName);
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                  ],
 
                   // 3. 已归档节点入口（支持随时查看、一键恢复或彻底删除）
                   _ArchivedNodesEntryCard(
@@ -525,147 +400,114 @@ class _MoreMenuPanelCardState extends ConsumerState<_MoreMenuPanelCard> {
                                           return headerRow;
                                         },
                                       ),
-                                      StreamBuilder<Map<DateTime, int>>(
-                                        stream: countsStream,
-                                        builder: (context, snapshot) {
-                                          final counts =
-                                              snapshot.data ??
-                                              const <DateTime, int>{};
-                                          return TableCalendar<int>(
-                                            firstDay: DateTime(2000, 1, 1),
-                                            lastDay: DateTime(2100, 12, 31),
-                                            focusedDay: _focusedDay,
-                                            currentDay: DateTime.now(),
-                                            startingDayOfWeek:
-                                                StartingDayOfWeek.monday,
-                                            headerVisible: false,
-                                            availableGestures:
-                                                AvailableGestures
-                                                    .horizontalSwipe,
-                                            daysOfWeekHeight: 22,
-                                            rowHeight: math.max(
-                                              36.0,
-                                              minTarget * 0.78,
+                                      TableCalendar<int>(
+                                        firstDay: DateTime(2000, 1, 1),
+                                        lastDay: DateTime(2100, 12, 31),
+                                        focusedDay: _focusedDay,
+                                        currentDay: DateTime.now(),
+                                        startingDayOfWeek:
+                                            StartingDayOfWeek.monday,
+                                        headerVisible: false,
+                                        availableGestures:
+                                            AvailableGestures.horizontalSwipe,
+                                        daysOfWeekHeight: 22,
+                                        rowHeight: math.max(
+                                          36.0,
+                                          minTarget * 0.78,
+                                        ),
+                                        selectedDayPredicate: (d) =>
+                                            TimeUtils.isSameDay(
+                                              d,
+                                              widget.selectedDate,
                                             ),
-                                            selectedDayPredicate: (d) =>
-                                                TimeUtils.isSameDay(
-                                                  d,
-                                                  widget.selectedDate,
-                                                ),
-                                            eventLoader: (d) {
-                                              final c =
-                                                  counts[TimeUtils.dayStartOf(
-                                                    d,
-                                                  )] ??
-                                                  0;
-                                              return c > 0
-                                                  ? const <int>[1]
-                                                  : const <int>[];
-                                            },
-                                            onPageChanged: (focused) {
-                                              setState(() {
-                                                _focusedDay = DateTime(
-                                                  focused.year,
-                                                  focused.month,
-                                                  1,
-                                                );
-                                              });
-                                            },
-                                            onDaySelected: (selectedDay, _) {
-                                              Navigator.of(context).pop();
-                                              widget.onSelectDate?.call(
-                                                TimeUtils.dayStartOf(
-                                                  selectedDay,
-                                                ),
-                                              );
-                                            },
-                                            calendarBuilders:
-                                                CalendarBuilders<int>(
-                                                  dowBuilder: (_, day) =>
-                                                      Center(
-                                                        child: FittedBox(
-                                                          fit: BoxFit.scaleDown,
-                                                          child: Text(
-                                                            _weekdays[day
-                                                                    .weekday -
-                                                                1],
-                                                            style: AppTextStyles
-                                                                .axisTick
-                                                                .copyWith(
-                                                                  color: tokens
-                                                                      .axisLabel,
-                                                                ),
-                                                          ),
-                                                        ),
-                                                      ),
-                                                  defaultBuilder:
-                                                      (ctx, day, _) =>
-                                                          _buildDayCell(
-                                                            day: day,
-                                                            scheme: scheme,
-                                                            tokens: tokens,
-                                                          ),
-                                                  outsideBuilder:
-                                                      (ctx, day, _) =>
-                                                          _buildDayCell(
-                                                            day: day,
-                                                            scheme: scheme,
-                                                            tokens: tokens,
-                                                            outside: true,
-                                                          ),
-                                                  selectedBuilder:
-                                                      (ctx, day, _) =>
-                                                          _buildDayCell(
-                                                            day: day,
-                                                            scheme: scheme,
-                                                            tokens: tokens,
-                                                            selected: true,
-                                                          ),
-                                                  todayBuilder:
-                                                      (ctx, day, _) =>
-                                                          _buildDayCell(
-                                                            day: day,
-                                                            scheme: scheme,
-                                                            tokens: tokens,
-                                                            today: true,
-                                                          ),
-                                                  markerBuilder:
-                                                      (ctx, day, events) {
-                                                        if (events.isEmpty) {
-                                                          return null;
-                                                        }
-                                                        final selected =
-                                                            TimeUtils.isSameDay(
-                                                              day,
-                                                              widget
-                                                                  .selectedDate,
-                                                            );
-                                                        return Align(
-                                                          alignment: Alignment
-                                                              .bottomCenter,
-                                                          child: Container(
-                                                            width: 4,
-                                                            height: 4,
-                                                            margin:
-                                                                const EdgeInsets.only(
-                                                                  bottom: 4,
-                                                                ),
-                                                            decoration:
-                                                                BoxDecoration(
-                                                                  shape: BoxShape
-                                                                      .circle,
-                                                                  color: selected
-                                                                      ? scheme
-                                                                            .onPrimary
-                                                                      : scheme
-                                                                            .primary,
-                                                                ),
-                                                          ),
-                                                        );
-                                                      },
-                                                ),
+                                        eventLoader: (d) {
+                                          final c =
+                                              counts[TimeUtils.dayStartOf(d)] ??
+                                              0;
+                                          return c > 0
+                                              ? const <int>[1]
+                                              : const <int>[];
+                                        },
+                                        onPageChanged: (focused) {
+                                          setState(() {
+                                            _focusedDay = DateTime(
+                                              focused.year,
+                                              focused.month,
+                                              1,
+                                            );
+                                          });
+                                        },
+                                        onDaySelected: (selectedDay, _) {
+                                          Navigator.of(context).pop();
+                                          widget.onSelectDate?.call(
+                                            TimeUtils.dayStartOf(selectedDay),
                                           );
                                         },
+                                        calendarBuilders: CalendarBuilders<int>(
+                                          dowBuilder: (_, day) => Center(
+                                            child: Text(
+                                              _weekdays[day.weekday - 1],
+                                              maxLines: 1,
+                                              style: AppTextStyles.axisTick
+                                                  .copyWith(
+                                                    color: tokens.axisLabel,
+                                                  ),
+                                            ),
+                                          ),
+                                          defaultBuilder: (ctx, day, _) =>
+                                              _buildDayCell(
+                                                day: day,
+                                                scheme: scheme,
+                                                tokens: tokens,
+                                              ),
+                                          outsideBuilder: (ctx, day, _) =>
+                                              _buildDayCell(
+                                                day: day,
+                                                scheme: scheme,
+                                                tokens: tokens,
+                                                outside: true,
+                                              ),
+                                          selectedBuilder: (ctx, day, _) =>
+                                              _buildDayCell(
+                                                day: day,
+                                                scheme: scheme,
+                                                tokens: tokens,
+                                                selected: true,
+                                              ),
+                                          todayBuilder: (ctx, day, _) =>
+                                              _buildDayCell(
+                                                day: day,
+                                                scheme: scheme,
+                                                tokens: tokens,
+                                                today: true,
+                                              ),
+                                          markerBuilder: (ctx, day, events) {
+                                            if (events.isEmpty) {
+                                              return null;
+                                            }
+                                            final selected =
+                                                TimeUtils.isSameDay(
+                                                  day,
+                                                  widget.selectedDate,
+                                                );
+                                            return Align(
+                                              alignment: Alignment.bottomCenter,
+                                              child: Container(
+                                                width: 4,
+                                                height: 4,
+                                                margin: const EdgeInsets.only(
+                                                  bottom: 4,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  shape: BoxShape.circle,
+                                                  color: selected
+                                                      ? scheme.onPrimary
+                                                      : scheme.primary,
+                                                ),
+                                              ),
+                                            );
+                                          },
+                                        ),
                                       ),
                                     ],
                                   )
@@ -681,8 +523,7 @@ class _MoreMenuPanelCardState extends ConsumerState<_MoreMenuPanelCard> {
             ),
           ),
         ],
-      ),
-    );
+      );
   }
 
   Widget _buildDayCell({
@@ -724,106 +565,26 @@ class _MoreMenuPanelCardState extends ConsumerState<_MoreMenuPanelCard> {
   }
 }
 
-class _ModeTile extends StatelessWidget {
-  const _ModeTile({
-    required this.tileKey,
-    required this.icon,
-    required this.label,
-    this.subtitle,
-    required this.active,
-    required this.minTarget,
-    required this.onTap,
-  });
-
-  final Key tileKey;
-  final IconData icon;
-  final String label;
-  final String? subtitle;
-  final bool active;
-  final double minTarget;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-
-    return Material(
-      color: active
-          ? scheme.primaryContainer.withValues(alpha: 0.72)
-          : scheme.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(
-          color: active ? scheme.primary : scheme.outlineVariant,
-          width: active ? 1.5 : 1,
-        ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        key: tileKey,
-        onTap: onTap,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: math.max(60.0, minTarget)),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: <Widget>[
-                Icon(
-                  icon,
-                  size: 20,
-                  color: active
-                      ? scheme.onPrimaryContainer
-                      : scheme.onSurfaceVariant,
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                    color: active
-                        ? scheme.onPrimaryContainer
-                        : scheme.onSurface,
-                  ),
-                ),
-                if (subtitle != null && subtitle!.isNotEmpty) ...<Widget>[
-                  const SizedBox(height: 1),
-                  Text(
-                    subtitle!,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      fontSize: 10,
-                      color: active
-                          ? scheme.onPrimaryContainer.withValues(alpha: 0.8)
-                          : scheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SettingsEntryCard extends StatelessWidget {
-  const _SettingsEntryCard({
+class _MenuEntryCard extends StatelessWidget {
+  const _MenuEntryCard({
     required this.cardKey,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
     required this.active,
     required this.minTarget,
     required this.onTap,
+    this.trailing,
   });
 
   final Key cardKey;
+  final IconData icon;
+  final String title;
+  final String subtitle;
   final bool active;
   final double minTarget;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
@@ -866,7 +627,7 @@ class _SettingsEntryCard extends StatelessWidget {
                           borderRadius: BorderRadius.circular(10),
                         ),
                         child: Icon(
-                          Icons.settings_rounded,
+                          icon,
                           size: 20,
                           color: scheme.onPrimaryContainer,
                         ),
@@ -879,7 +640,7 @@ class _SettingsEntryCard extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
                           Text(
-                            '设置',
+                            title,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.bodyMedium?.copyWith(
@@ -889,7 +650,7 @@ class _SettingsEntryCard extends StatelessWidget {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            active ? '当前正在设置页' : '时间轴显示范围、吸附粒度与主题',
+                            subtitle,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.labelMedium?.copyWith(
@@ -900,7 +661,7 @@ class _SettingsEntryCard extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    Icon(
+                    trailing ?? Icon(
                       active
                           ? Icons.check_circle_rounded
                           : Icons.chevron_right_rounded,
@@ -1154,19 +915,17 @@ class _CheckinStatsEntryCard extends ConsumerWidget {
   }
 }
 
-/// 弹出「已归档节点」管理底部面板，分区展示已归档的时间段与当日触发器，支持一键恢复与二次确认后彻底删除。
+/// 弹出「已归档节点」管理悬浮卡片面板，分区展示已归档的时间段与当日触发器，支持一键恢复与二次确认后彻底删除。
 Future<void> showArchivedNodesSheet(
   BuildContext context, {
   required DateTime selectedDate,
 }) {
-  return showModalBottomSheet<void>(
+  return showAppFloatingPanel<void>(
     context: context,
-    useSafeArea: true,
-    isScrollControlled: true,
-    backgroundColor: Theme.of(context).colorScheme.surfaceContainerLow,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-    ),
+    barrierLabel: '关闭已归档节点面板',
+    maxWidth: 380,
+    maxHeightFactor: 0.78,
+    aboveBottomNav: true,
     builder: (_) => _ArchivedNodesSheet(selectedDate: selectedDate),
   );
 }
@@ -1266,99 +1025,56 @@ class _ArchivedNodesSheetState extends ConsumerState<_ArchivedNodesSheet> {
     final scheme = theme.colorScheme;
     final dark = context.isDark;
     final minTarget = UiScale.minTouchTargetOf(context);
-    final axisState = ref.watch(eventAxisProvider);
-    final axisNotifier = ref.read(eventAxisProvider.notifier);
-    final archivedPeriods = axisState.archivedPeriodSlots;
-    final archivedTriggers = axisNotifier
-        .resolveDay(widget.selectedDate)
-        .archivedNodes;
+    final (archivedPeriods, periodSlots) = ref.watch(
+      eventAxisProvider.select(
+        (s) => (s.archivedPeriodSlots, s.periodSlots),
+      ),
+    );
+    final archivedTriggers = ref.watch(
+      eventAxisProvider.select(
+        (_) => ref
+            .read(eventAxisProvider.notifier)
+            .resolveDay(widget.selectedDate)
+            .archivedNodes,
+      ),
+    );
     final totalCount = archivedPeriods.length + archivedTriggers.length;
     final periodLabelById = <String, String>{
-      for (final slot in axisState.periodSlots) slot.id: slot.label,
+      for (final slot in periodSlots) slot.id: slot.label,
     };
 
-    final maxSheetHeight = MediaQuery.sizeOf(context).height * 0.78;
-
-    return ConstrainedBox(
+    return Column(
       key: const ValueKey<String>('archivedNodesSheet'),
-      constraints: BoxConstraints(maxHeight: maxSheetHeight),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.only(top: 10, bottom: 4),
-            child: Center(
-              child: Container(
-                width: 36,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: scheme.outlineVariant,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(18, 4, 8, 8),
-            child: Row(
-              children: <Widget>[
-                Icon(
-                  Icons.archive_outlined,
-                  size: 20,
-                  color: scheme.primary,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        AppFloatingPanelHeader(
+          icon: Icons.archive_outlined,
+          title: '已归档节点',
+          closeButtonKey: const Key('closeArchivedNodesSheet'),
+          trailing: totalCount > 0
+              ? Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: scheme.secondaryContainer,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
                   child: Text(
-                    '已归档节点',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium?.copyWith(
+                    '$totalCount',
+                    style: theme.textTheme.labelMedium?.copyWith(
                       fontWeight: FontWeight.w700,
-                      color: scheme.onSurface,
+                      fontFeatures: AppTextStyles.tabularFigures,
+                      color: scheme.onSecondaryContainer,
                     ),
                   ),
-                ),
-                if (totalCount > 0) ...<Widget>[
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: scheme.secondaryContainer,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      '$totalCount',
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                        fontFeatures: AppTextStyles.tabularFigures,
-                        color: scheme.onSecondaryContainer,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                ],
-                IconButton(
-                  key: const Key('closeArchivedNodesSheet'),
-                  tooltip: '关闭',
-                  style: IconButton.styleFrom(
-                    minimumSize: Size(minTarget, minTarget),
-                  ),
-                  icon: Icon(
-                    Icons.close_rounded,
-                    size: 20,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                  onPressed: () => Navigator.of(context).pop(),
-                ),
-              ],
-            ),
-          ),
-          Divider(height: 1, thickness: 1, color: scheme.outlineVariant),
-          AnimatedSwitcher(
+                )
+              : null,
+          onClose: () => Navigator.of(context).pop(),
+        ),
+        AnimatedSwitcher(
             duration: AppMotion.resolve(context, AppMotion.fast),
             child: _feedbackMessage == null
                 ? const SizedBox.shrink()
@@ -1471,10 +1187,9 @@ class _ArchivedNodesSheetState extends ConsumerState<_ArchivedNodesSheet> {
                               minTarget: minTarget,
                               onRestore: () {
                                 unawaited(HapticFeedback.lightImpact());
-                                axisNotifier.setPeriodSlotArchived(
-                                  slot.id,
-                                  false,
-                                );
+                                ref
+                                    .read(eventAxisProvider.notifier)
+                                    .setPeriodSlotArchived(slot.id, false);
                                 _showFeedback('已恢复时间段「${slot.label}」');
                               },
                               onDelete: () => unawaited(_deletePeriodSlot(slot)),
@@ -1510,11 +1225,13 @@ class _ArchivedNodesSheetState extends ConsumerState<_ArchivedNodesSheet> {
                               minTarget: minTarget,
                               onRestore: () {
                                 unawaited(HapticFeedback.lightImpact());
-                                axisNotifier.setTriggerArchived(
-                                  widget.selectedDate,
-                                  node.id,
-                                  false,
-                                );
+                                ref
+                                    .read(eventAxisProvider.notifier)
+                                    .setTriggerArchived(
+                                      widget.selectedDate,
+                                      node.id,
+                                      false,
+                                    );
                                 _showFeedback('已恢复触发器「${node.title}」');
                               },
                               onDelete: () =>
@@ -1526,8 +1243,7 @@ class _ArchivedNodesSheetState extends ConsumerState<_ArchivedNodesSheet> {
                   ),
           ),
         ],
-      ),
-    );
+      );
   }
 
   static String _triggerSubtitle(
@@ -1692,3 +1408,14 @@ class _ArchivedNodeTile extends StatelessWidget {
     );
   }
 }
+
+/// 按 `(year, month)` 缓存的迷你月历日程计数流：
+/// 避免在 `build()` 中反复新建 Drift `watchEventCountByDay` 流导致重复查库与红点闪烁。
+final _moreMonthCountsProvider = StreamProvider.autoDispose
+    .family<Map<DateTime, int>, ({int year, int month})>((ref, key) {
+      final monthStart = DateTime(key.year, key.month, 1);
+      final monthEnd = DateTime(key.year, key.month + 1, 1);
+      return ref
+          .watch(eventRepositoryProvider)
+          .watchEventCountByDay(monthStart, monthEnd);
+    });

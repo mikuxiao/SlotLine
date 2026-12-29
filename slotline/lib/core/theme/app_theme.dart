@@ -31,9 +31,9 @@ class DragShadowTheme extends ThemeExtension<DragShadowTheme> {
   DragShadowTheme lerp(ThemeExtension<DragShadowTheme>? other, double t) {
     if (other is! DragShadowTheme) return this;
     return DragShadowTheme(
-      drag: other.drag,
-      input: other.input,
-      bubble: other.bubble,
+      drag: BoxShadow.lerpList(drag, other.drag, t),
+      input: BoxShadow.lerpList(input, other.input, t),
+      bubble: BoxShadow.lerpList(bubble, other.bubble, t),
     );
   }
 
@@ -166,7 +166,22 @@ class TimelineTokens extends ThemeExtension<TimelineTokens> {
   @override
   TimelineTokens lerp(ThemeExtension<TimelineTokens>? other, double t) {
     if (other is! TimelineTokens) return this;
-    return other;
+    return TimelineTokens(
+      axisLabel: Color.lerp(axisLabel, other.axisLabel, t)!,
+      hourLine: Color.lerp(hourLine, other.hourLine, t)!,
+      halfHourLine: Color.lerp(halfHourLine, other.halfHourLine, t)!,
+      trackBorder: Color.lerp(trackBorder, other.trackBorder, t)!,
+      nowLine: Color.lerp(nowLine, other.nowLine, t)!,
+      nowCapsule: Color.lerp(nowCapsule, other.nowCapsule, t)!,
+      nowCapsuleText: Color.lerp(nowCapsuleText, other.nowCapsuleText, t)!,
+      selectedCell: Color.lerp(selectedCell, other.selectedCell, t)!,
+      selectedCellText: Color.lerp(selectedCellText, other.selectedCellText, t)!,
+      unselectedText: Color.lerp(unselectedText, other.unselectedText, t)!,
+      fadedText: Color.lerp(fadedText, other.fadedText, t)!,
+      stripe: Color.lerp(stripe, other.stripe, t)!,
+      blockTitle: Color.lerp(blockTitle, other.blockTitle, t)!,
+      blockMeta: Color.lerp(blockMeta, other.blockMeta, t)!,
+    );
   }
 }
 
@@ -271,7 +286,10 @@ class AppTextStyles {
 class AppTheme {
   const AppTheme._();
 
-  static ThemeData light() => _build(
+  static ThemeData? _lightCache;
+  static ThemeData? _darkCache;
+
+  static ThemeData light() => _lightCache ??= _build(
     isDark: false,
     scheme: const ColorScheme.light(
       primary: AppColors.primary,
@@ -299,7 +317,7 @@ class AppTheme {
     scaffold: AppColors.background,
   );
 
-  static ThemeData dark() => _build(
+  static ThemeData dark() => _darkCache ??= _build(
     isDark: true,
     scheme: const ColorScheme.dark(
       primary: AppColors.primaryDarkTheme,
@@ -339,10 +357,26 @@ class AppTheme {
       brightness: isDark ? Brightness.dark : Brightness.light,
     );
     final text = isDark ? Colors.white : Colors.black;
+    const minTouchButtonStyle = ButtonStyle(
+      minimumSize: WidgetStatePropertyAll(
+        Size(AppConstants.minTouchTarget, AppConstants.minTouchTarget),
+      ),
+      visualDensity: VisualDensity.standard,
+    );
 
     return base.copyWith(
       scaffoldBackgroundColor: scaffold,
       canvasColor: scaffold,
+      textButtonTheme: TextButtonThemeData(
+        style: (base.textButtonTheme.style ?? const ButtonStyle()).merge(
+          minTouchButtonStyle,
+        ),
+      ),
+      iconButtonTheme: IconButtonThemeData(
+        style: (base.iconButtonTheme.style ?? const ButtonStyle()).merge(
+          minTouchButtonStyle,
+        ),
+      ),
       textTheme: base.textTheme.apply(
         bodyColor: isDark
             ? AppColors.textPrimaryDarkTheme
@@ -384,15 +418,18 @@ class AppTheme {
         elevation: 0,
       ),
       bottomSheetTheme: BottomSheetThemeData(
-        backgroundColor: scheme.surfaceContainerLow,
+        backgroundColor: isDark ? scaffold : AppColors.listCanvas,
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
         ),
       ),
       dialogTheme: DialogThemeData(
         backgroundColor: scheme.surfaceContainerHigh,
+        elevation: 6,
+        shadowColor: scheme.shadow.withValues(alpha: 0.18),
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(20),
+          side: BorderSide(color: scheme.outlineVariant, width: 1),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(

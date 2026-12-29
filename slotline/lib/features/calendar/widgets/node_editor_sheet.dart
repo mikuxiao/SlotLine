@@ -9,6 +9,8 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/theme/app_motion.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/app_date_time_picker.dart';
+import '../../../core/widgets/app_ui_kit.dart';
 import '../../../core/widgets/ui_scale.dart';
 import '../../../data/models/event_axis_models.dart';
 import '../../../data/models/event_model.dart';
@@ -95,22 +97,12 @@ Future<NodeEditorValueResult?> _presentNodeEditorModal({
   required BuildContext context,
   required Widget sheet,
 }) {
-  final scheme = Theme.of(context).colorScheme;
-  final dark = context.isDark;
-  return showModalBottomSheet<NodeEditorValueResult>(
+  return showAppFloatingPanel<NodeEditorValueResult>(
     context: context,
-    useSafeArea: true,
-    isScrollControlled: true,
-    backgroundColor: dark
-        ? scheme.surfaceContainerLow
-        : scheme.surfaceContainerLowest,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
-    ),
-    clipBehavior: Clip.antiAlias,
-    sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
-        ? AnimationStyle.noAnimation
-        : null,
+    barrierLabel: '关闭节点编辑面板',
+    maxWidth: 400,
+    maxHeightFactor: 0.86,
+    beforeSwipePop: () => FocusManager.instance.primaryFocus?.unfocus(),
     builder: (_) => sheet,
   );
 }
@@ -463,7 +455,7 @@ Future<NodeEditorResult?> _applyNodeSave({
       colorArgb: val.colorArgb,
       iconIndex: val.iconIndex,
       dayEvents: await resolveEvents(),
-      rescheduleEvent: repo.reschedule,
+      rescheduleBatch: repo.rescheduleBatch,
       defaultDurationMinutes: defaultDuration,
     );
     if (converted == null) return null;
@@ -556,7 +548,6 @@ class _NodeEditorSheetState extends ConsumerState<_NodeEditorSheet> {
   late int _endMinutes;
   late int _colorArgb;
   late int _iconIndex;
-  bool _isTitleFocused = false;
   String? _nameError;
 
   @override
@@ -585,33 +576,23 @@ class _NodeEditorSheetState extends ConsumerState<_NodeEditorSheet> {
       kPeriodSlotIcons.length - 1,
     );
 
-    _titleFocusNode.addListener(_onTitleFocusChange);
+    // 仅在存在错误提示时清除错误，绝不在每次按键/失焦时全弹层 setState
     _titleCtrl.addListener(_onTitleTextChanged);
   }
 
   @override
   void dispose() {
-    _titleFocusNode.removeListener(_onTitleFocusChange);
     _titleCtrl.removeListener(_onTitleTextChanged);
     _titleFocusNode.dispose();
     _titleCtrl.dispose();
     super.dispose();
   }
 
-  void _onTitleFocusChange() {
-    if (!mounted) return;
-    setState(() {
-      _isTitleFocused = _titleFocusNode.hasFocus;
-    });
-  }
-
   void _onTitleTextChanged() {
     if (!mounted) return;
-    setState(() {
-      if (_nameError != null && _titleCtrl.text.trim().isNotEmpty) {
-        _nameError = null;
-      }
-    });
+    if (_nameError != null && _titleCtrl.text.trim().isNotEmpty) {
+      setState(() => _nameError = null);
+    }
   }
 
   void _focusTitleInput() {
@@ -632,17 +613,12 @@ class _NodeEditorSheetState extends ConsumerState<_NodeEditorSheet> {
     });
   }
 
-  Future<int?> _pickTimeMinutes(int initialMinutes) async {
+  Future<int?> _pickTimeMinutes(int initialMinutes, {required String title}) async {
     final safeMin = initialMinutes.clamp(0, AppConstants.minutesPerDay - 1);
-    final picked = await showTimePicker(
+    final picked = await showAppTimePicker(
       context: context,
       initialTime: TimeOfDay(hour: safeMin ~/ 60, minute: safeMin % 60),
-      cancelText: '取消',
-      confirmText: '确定',
-      builder: (ctx, child) => MediaQuery(
-        data: MediaQuery.of(ctx).copyWith(alwaysUse24HourFormat: true),
-        child: child!,
-      ),
+      title: title,
     );
     if (picked == null) return null;
     return picked.hour * 60 + picked.minute;
@@ -650,7 +626,7 @@ class _NodeEditorSheetState extends ConsumerState<_NodeEditorSheet> {
 
   Future<void> _pickStartTime() async {
     _titleFocusNode.unfocus();
-    final picked = await _pickTimeMinutes(_startMinutes);
+    final picked = await _pickTimeMinutes(_startMinutes, title: '选择开始时间');
     if (!mounted || picked == null) return;
     setState(() {
       _startMinutes = picked.clamp(0, AppConstants.minutesPerDay - 30);
@@ -667,6 +643,7 @@ class _NodeEditorSheetState extends ConsumerState<_NodeEditorSheet> {
     _titleFocusNode.unfocus();
     final picked = await _pickTimeMinutes(
       _endMinutes == AppConstants.minutesPerDay ? 23 * 60 + 59 : _endMinutes,
+      title: '选择结束时间',
     );
     if (!mounted || picked == null) return;
     setState(() {
@@ -721,9 +698,11 @@ class _NodeEditorSheetState extends ConsumerState<_NodeEditorSheet> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final dark = context.isDark;
+    final dark = theme.brightness == Brightness.dark;
     final minTarget = UiScale.minTouchTargetOf(context);
-    final axisState = ref.watch(eventAxisProvider);
+    final usedNodeTitles = ref.watch(
+      eventAxisProvider.select((s) => s.usedNodeTitles),
+    );
     final colorStyle = DeckColorStyle.fromStorageKey(
       ref.watch(settingsProvider.select((s) => s.deckColorStyle)),
     );
@@ -735,86 +714,66 @@ class _NodeEditorSheetState extends ConsumerState<_NodeEditorSheet> {
       scheme: scheme,
     );
 
-    final historyTitles = axisState.usedNodeTitles.isNotEmpty
-        ? axisState.usedNodeTitles
+    final historyTitles = usedNodeTitles.isNotEmpty
+        ? usedNodeTitles
         : EventAxisState.quickTriggers;
-    final currentTrimmed = _titleCtrl.text.trim();
-    final maxSheetHeight = MediaQuery.sizeOf(context).height * 0.88;
     final animDuration = AppMotion.resolve(context, AppMotion.fast);
 
-    return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: ConstrainedBox(
-        key: const Key('nodeEditorSheet'),
-        constraints: BoxConstraints(maxHeight: maxSheetHeight),
-        child: GestureDetector(
-          behavior: HitTestBehavior.translucent,
-          onTap: () => _titleFocusNode.unfocus(),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              // 顶部拖手
-              Padding(
-                padding: const EdgeInsets.only(top: 10, bottom: 4),
-                child: Center(
-                  child: Container(
-                    width: 36,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: scheme.outlineVariant,
-                      borderRadius: BorderRadius.circular(999),
+    return GestureDetector(
+      key: const Key('nodeEditorSheet'),
+      behavior: HitTestBehavior.translucent,
+      onTap: () => _titleFocusNode.unfocus(),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          // 顶栏：取消 / 标题 / 保存
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 8, 12, 6),
+            child: Row(
+              children: <Widget>[
+                TextButton(
+                  key: const Key('nodeEditorCancelBtn'),
+                  style: TextButton.styleFrom(
+                    minimumSize: Size(minTarget, minTarget),
+                    foregroundColor: scheme.onSurfaceVariant,
+                  ),
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('取消'),
+                ),
+                Expanded(
+                  child: Text(
+                    widget.sheetTitle,
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: scheme.onSurface,
                     ),
                   ),
                 ),
-              ),
-              // 顶栏：取消 / 标题 / 保存
-              Padding(
-                padding: const EdgeInsets.fromLTRB(8, 2, 12, 8),
-                child: Row(
-                  children: <Widget>[
-                    TextButton(
-                      key: const Key('nodeEditorCancelBtn'),
-                      style: TextButton.styleFrom(
-                        minimumSize: Size(minTarget, minTarget),
-                        foregroundColor: scheme.onSurfaceVariant,
-                      ),
-                      onPressed: () => Navigator.of(context).pop(),
-                      child: const Text('取消'),
-                    ),
-                    Expanded(
-                      child: Text(
-                        widget.sheetTitle,
-                        textAlign: TextAlign.center,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                          color: scheme.onSurface,
-                        ),
-                      ),
-                    ),
-                    FilledButton(
-                      key: const Key('nodeEditorSaveBtn'),
-                      style: FilledButton.styleFrom(
-                        minimumSize: Size(64, math.max(38.0, minTarget - 8)),
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        shape: const StadiumBorder(),
-                      ),
-                      onPressed: _handleSave,
-                      child: const Text(
-                        '保存',
-                        style: TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                  ],
+                FilledButton(
+                  key: const Key('nodeEditorSaveBtn'),
+                  style: FilledButton.styleFrom(
+                    minimumSize: Size(64, math.max(38.0, minTarget - 8)),
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    shape: const StadiumBorder(),
+                  ),
+                  onPressed: _handleSave,
+                  child: const Text(
+                    '保存',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
                 ),
-              ),
-              Divider(height: 1, thickness: 1, color: scheme.outlineVariant),
-              // 主滚动内容区
-              Flexible(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 22),
+              ],
+            ),
+          ),
+          Divider(height: 1, thickness: 1, color: scheme.outlineVariant),
+          // 主滚动内容区
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 18),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
@@ -930,17 +889,22 @@ class _NodeEditorSheetState extends ConsumerState<_NodeEditorSheet> {
                                     ),
                                   ),
                                   const SizedBox(width: 4),
-                                  InkWell(
-                                    key: const Key('nodeEditorInlineEditCue'),
-                                    borderRadius: BorderRadius.circular(999),
-                                    onTap: _focusTitleInput,
-                                    child: Padding(
-                                      padding: const EdgeInsets.all(4),
-                                      child: Icon(
-                                        Icons.edit_outlined,
-                                        size: 15,
-                                        color: visual.iconColor.withValues(
-                                          alpha: _isTitleFocused ? 0.95 : 0.6,
+                                  ListenableBuilder(
+                                    listenable: _titleFocusNode,
+                                    builder: (context, _) => InkWell(
+                                      key: const Key('nodeEditorInlineEditCue'),
+                                      borderRadius: BorderRadius.circular(999),
+                                      onTap: _focusTitleInput,
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(4),
+                                        child: Icon(
+                                          Icons.edit_outlined,
+                                          size: 15,
+                                          color: visual.iconColor.withValues(
+                                            alpha: _titleFocusNode.hasFocus
+                                                ? 0.95
+                                                : 0.6,
+                                          ),
                                         ),
                                       ),
                                     ),
@@ -1008,26 +972,32 @@ class _NodeEditorSheetState extends ConsumerState<_NodeEditorSheet> {
                         ],
                       ),
                       const SizedBox(height: 8),
-                      Wrap(
-                        key: const Key('nodeEditorHistoryWrap'),
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: <Widget>[
-                          for (final item in historyTitles)
-                            _HistoryNameChip(
-                              chipKey: ValueKey<String>(
-                                'nodeEditorHistoryChip-$item',
-                              ),
-                              label: item,
-                              selected: currentTrimmed == item,
-                              selectedFill: visual.fill,
-                              selectedBorder: visual.border,
-                              selectedText: visual.textColor,
-                              dark: dark,
-                              scheme: scheme,
-                              onTap: () => _pickHistoryTitle(item),
-                            ),
-                        ],
+                      ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: _titleCtrl,
+                        builder: (context, value, _) {
+                          final currentTrimmed = value.text.trim();
+                          return Wrap(
+                            key: const Key('nodeEditorHistoryWrap'),
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: <Widget>[
+                              for (final item in historyTitles)
+                                _HistoryNameChip(
+                                  chipKey: ValueKey<String>(
+                                    'nodeEditorHistoryChip-$item',
+                                  ),
+                                  label: item,
+                                  selected: currentTrimmed == item,
+                                  selectedFill: visual.fill,
+                                  selectedBorder: visual.border,
+                                  selectedText: visual.textColor,
+                                  dark: dark,
+                                  scheme: scheme,
+                                  onTap: () => _pickHistoryTitle(item),
+                                ),
+                            ],
+                          );
+                        },
                       ),
 
                       if (widget.allowTimeRange) ...<Widget>[
@@ -1312,9 +1282,7 @@ class _NodeEditorSheetState extends ConsumerState<_NodeEditorSheet> {
               ),
             ],
           ),
-        ),
-      ),
-    );
+        );
   }
 }
 

@@ -1,22 +1,37 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/utils/coalesced_prefs_writer.dart';
 import '../data/models/item_meta_model.dart';
 import '../data/models/settings_model.dart';
 import 'providers.dart';
 
-/// 事项 16 项扩展元数据管理器：持久化至 SharedPreferences，并维护前置/后续双向关联。
+/// 事项 16 项扩展元数据管理器：持久化至 SharedPreferences（合批防抖落盘），并维护前置/后续双向关联。
 class ItemMetaNotifier extends Notifier<ItemMetaState> {
   static const _prefKey = '${AppSettings.keyPrefix}item_meta_v1';
+
+  CoalescedPrefsWriter? _writer;
 
   @override
   ItemMetaState build() {
     final prefs = ref.watch(sharedPreferencesProvider);
+    final writer = CoalescedPrefsWriter();
+    _writer = writer;
+    ref.onDispose(() {
+      writer.dispose();
+      if (identical(_writer, writer)) _writer = null;
+    });
     return ItemMetaState.fromJsonString(prefs.getString(_prefKey));
   }
 
   void _save(ItemMetaState next) {
     state = next;
-    ref.read(sharedPreferencesProvider).setString(_prefKey, next.toJsonString());
+    final prefs = ref.read(sharedPreferencesProvider);
+    final writer = _writer;
+    if (writer != null) {
+      writer.schedule(prefs, _prefKey, () => next.toJsonString());
+    } else {
+      prefs.setString(_prefKey, next.toJsonString());
+    }
   }
 
   ItemMeta metaFor(String refKey) => state.metaFor(refKey);
@@ -94,7 +109,21 @@ class ItemMetaNotifier extends Notifier<ItemMetaState> {
       }
     }
 
-    _save(ItemMetaState(byRef: Map<String, ItemMeta>.unmodifiable(nextMap)));
+    final newlyAddedTags = cleanTags
+        .where((t) => !previous.tags.contains(t))
+        .toList(growable: false);
+    final nextHistory = _mergeTagHistory(
+      existing: state.tagHistory,
+      prioritized: newlyAddedTags,
+      fallback: cleanTags,
+    );
+
+    _save(
+      ItemMetaState(
+        byRef: Map<String, ItemMeta>.unmodifiable(nextMap),
+        tagHistory: nextHistory,
+      ),
+    );
   }
 
   /// 复制属性至新创建的副本（克隆优先级/重复/提醒/起止/标签/链接/图片，不克隆前后置以免造成意外环依赖）。
@@ -107,7 +136,9 @@ class ItemMetaNotifier extends Notifier<ItemMetaState> {
     if (cloned.isEmpty) return;
     final nextMap = Map<String, ItemMeta>.from(state.byRef);
     _putOrRemove(nextMap, toRefKey, cloned);
-    _save(ItemMetaState(byRef: Map<String, ItemMeta>.unmodifiable(nextMap)));
+    _save(
+      state.copyWith(byRef: Map<String, ItemMeta>.unmodifiable(nextMap)),
+    );
   }
 
   /// 批量设置优先级（合并为单次持久化），返回修改前快照供撤销使用。
@@ -131,7 +162,9 @@ class ItemMetaNotifier extends Notifier<ItemMetaState> {
       changed = true;
     }
     if (!changed) return snapshot;
-    _save(ItemMetaState(byRef: Map<String, ItemMeta>.unmodifiable(nextMap)));
+    _save(
+      state.copyWith(byRef: Map<String, ItemMeta>.unmodifiable(nextMap)),
+    );
     return snapshot;
   }
 
@@ -159,7 +192,9 @@ class ItemMetaNotifier extends Notifier<ItemMetaState> {
         nextMap[entry.key] = cleaned;
       }
     }
-    _save(ItemMetaState(byRef: Map<String, ItemMeta>.unmodifiable(nextMap)));
+    _save(
+      state.copyWith(byRef: Map<String, ItemMeta>.unmodifiable(nextMap)),
+    );
     return snapshot;
   }
 
@@ -181,7 +216,9 @@ class ItemMetaNotifier extends Notifier<ItemMetaState> {
         nextMap[entry.key] = cleaned;
       }
     }
-    _save(ItemMetaState(byRef: Map<String, ItemMeta>.unmodifiable(nextMap)));
+    _save(
+      state.copyWith(byRef: Map<String, ItemMeta>.unmodifiable(nextMap)),
+    );
     return snapshot;
   }
 
@@ -199,6 +236,29 @@ class ItemMetaNotifier extends Notifier<ItemMetaState> {
     } else {
       map[key] = value;
     }
+  }
+
+  static List<String> _mergeTagHistory({
+    required List<String> existing,
+    required List<String> prioritized,
+    required List<String> fallback,
+  }) {
+    final seen = <String>{};
+    final out = <String>[];
+    void appendAll(Iterable<String> source) {
+      for (final raw in source) {
+        final trimmed = raw.trim();
+        if (trimmed.isNotEmpty && seen.add(trimmed)) {
+          out.add(trimmed);
+          if (out.length >= ItemMetaState.maxTagHistory) return;
+        }
+      }
+    }
+
+    appendAll(prioritized);
+    if (out.length < ItemMetaState.maxTagHistory) appendAll(existing);
+    if (out.length < ItemMetaState.maxTagHistory) appendAll(fallback);
+    return List<String>.unmodifiable(out);
   }
 
   static List<String> _dedupeStrings(List<String> input) {

@@ -3,7 +3,6 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../core/constants/app_constants.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/app_ui_kit.dart';
@@ -192,52 +191,63 @@ Future<ItemPriority?> showBatchPrioritySheet(
     ItemPriority.none,
   ];
 
-  return showModalBottomSheet<ItemPriority>(
+  return showAppFloatingPanel<ItemPriority>(
     context: context,
-    useSafeArea: true,
-    sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
-        ? AnimationStyle.noAnimation
-        : null,
-    builder: (sheetContext) => Padding(
-      padding: const EdgeInsets.fromLTRB(
-        AppConstants.lg,
-        AppConstants.sm,
-        AppConstants.lg,
-        AppConstants.lg,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          AppSheetHeader(
-            title: '设置 $selectedCount 项优先级',
-            onClose: () => Navigator.of(sheetContext).pop(),
-          ),
-          const SizedBox(height: AppConstants.xs),
-          for (final priority in options)
-            ListTile(
-              key: ValueKey<String>('batchPriority-${priority.storageKey}'),
-              minTileHeight: target,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(AppConstants.cardRadius),
+    barrierLabel: '关闭优先级设置面板',
+    maxWidth: 360,
+    aboveBottomNav: true,
+    builder: (sheetContext) => Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        AppFloatingPanelHeader(
+          icon: Icons.flag_outlined,
+          title: '设置 $selectedCount 项优先级',
+          onClose: () => Navigator.of(sheetContext).pop(),
+        ),
+        Flexible(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
+            child: AppFloatingPanelCard(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  for (int i = 0; i < options.length; i++) ...<Widget>[
+                    if (i > 0)
+                      Divider(
+                        height: 1,
+                        thickness: 0.8,
+                        indent: 14,
+                        endIndent: 14,
+                        color: scheme.outlineVariant,
+                      ),
+                    ListTile(
+                      key: ValueKey<String>(
+                        'batchPriority-${options[i].storageKey}',
+                      ),
+                      minTileHeight: target,
+                      leading: Icon(
+                        options[i].flagIcon,
+                        color: options[i].accentColor ?? scheme.onSurfaceVariant,
+                      ),
+                      title: Text(
+                        options[i].label,
+                        style: TextStyle(
+                          color: options[i].accentColor ?? scheme.onSurface,
+                          fontWeight: options[i] == ItemPriority.none
+                              ? FontWeight.w500
+                              : FontWeight.w600,
+                        ),
+                      ),
+                      onTap: () => Navigator.of(sheetContext).pop(options[i]),
+                    ),
+                  ],
+                ],
               ),
-              leading: Icon(
-                priority.flagIcon,
-                color: priority.accentColor ?? scheme.onSurfaceVariant,
-              ),
-              title: Text(
-                priority.label,
-                style: TextStyle(
-                  color: priority.accentColor ?? scheme.onSurface,
-                  fontWeight: priority == ItemPriority.none
-                      ? FontWeight.w500
-                      : FontWeight.w600,
-                ),
-              ),
-              onTap: () => Navigator.of(sheetContext).pop(priority),
             ),
-        ],
-      ),
+          ),
+        ),
+      ],
     ),
   );
 }

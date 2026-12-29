@@ -304,15 +304,26 @@ class ChainDayData {
     this.nodes = const <TriggerNode>[],
   });
 
+  static final Expando<List<TriggerNode>> _activeCache =
+      Expando<List<TriggerNode>>('chainDayActiveNodes');
+  static final Expando<List<TriggerNode>> _archivedCache =
+      Expando<List<TriggerNode>>('chainDayArchivedNodes');
+
   final String dateKey;
   final String? inheritedFromDateKey;
   final List<TriggerNode> nodes;
 
   List<TriggerNode> get activeNodes =>
-      nodes.where((n) => !n.archived).toList(growable: false);
+      _activeCache[this] ??
+      (_activeCache[this] = List<TriggerNode>.unmodifiable(
+        nodes.where((n) => !n.archived),
+      ));
 
   List<TriggerNode> get archivedNodes =>
-      nodes.where((n) => n.archived).toList(growable: false);
+      _archivedCache[this] ??
+      (_archivedCache[this] = List<TriggerNode>.unmodifiable(
+        nodes.where((n) => n.archived),
+      ));
 
   ChainDayData copyWith({
     String? dateKey,
@@ -538,7 +549,6 @@ class ChainTemplate {
       'note': note,
       'builtin': builtin,
       'nodes': resolvedNodes.map((n) => n.toJson()).toList(growable: false),
-      'triggers': resolvedNodes.map((n) => n.title).toList(growable: false),
     };
   }
 
@@ -649,7 +659,7 @@ class EventAxisState {
       label: '上午',
       startMinutes: 360,
       endMinutes: 720,
-      colorArgb: 0xFF4A90D9,
+      colorArgb: 0xFFF5A623,
       iconIndex: 0,
     ),
     PeriodSlot(
@@ -657,7 +667,7 @@ class EventAxisState {
       label: '下午',
       startMinutes: 720,
       endMinutes: 1080,
-      colorArgb: 0xFF4A90D9,
+      colorArgb: 0xFFE74C3C,
       iconIndex: 1,
     ),
     PeriodSlot(
@@ -665,7 +675,7 @@ class EventAxisState {
       label: '晚上',
       startMinutes: 1080,
       endMinutes: 1440,
-      colorArgb: 0xFF4A90D9,
+      colorArgb: 0xFF34495E,
       iconIndex: 3,
     ),
   ];
@@ -728,18 +738,6 @@ class EventAxisState {
       ],
     ),
     ChainTemplate(
-      id: 'tpl-weekend',
-      name: '周末松弛恢复流',
-      note: '不设时间压力，按心情推进散步、阅读与休息',
-      builtin: true,
-      nodes: <ChainTemplateNode>[
-        ChainTemplateNode(title: '自然醒后', colorArgb: 0xFFF5A623, iconIndex: 1),
-        ChainTemplateNode(title: '户外散步', colorArgb: 0xFF1ABC9C, iconIndex: 8),
-        ChainTemplateNode(title: '阅读灵感', colorArgb: 0xFFE74C3C, iconIndex: 7),
-        ChainTemplateNode(title: '晚间听歌', colorArgb: 0xFF9B59B6, iconIndex: 10),
-      ],
-    ),
-    ChainTemplate(
       id: 'tpl-create',
       name: '深度创作冲刺',
       note: '写稿与设计日专用，上午全块专注输出',
@@ -755,6 +753,18 @@ class EventAxisState {
         ),
         ChainTemplateNode(title: '午休恢复', colorArgb: 0xFF50C878, iconIndex: 4),
         ChainTemplateNode(title: '复盘收尾', colorArgb: 0xFF9B59B6, iconIndex: 3),
+      ],
+    ),
+    ChainTemplate(
+      id: 'tpl-weekend',
+      name: '周末松弛恢复流',
+      note: '不设时间压力，按心情推进散步、阅读与休息',
+      builtin: true,
+      nodes: <ChainTemplateNode>[
+        ChainTemplateNode(title: '自然醒后', colorArgb: 0xFFF5A623, iconIndex: 1),
+        ChainTemplateNode(title: '户外散步', colorArgb: 0xFF1ABC9C, iconIndex: 8),
+        ChainTemplateNode(title: '阅读灵感', colorArgb: 0xFFE74C3C, iconIndex: 7),
+        ChainTemplateNode(title: '晚间听歌', colorArgb: 0xFF9B59B6, iconIndex: 10),
       ],
     ),
   ];
@@ -779,6 +789,11 @@ class EventAxisState {
     return List<String>.unmodifiable(result);
   }
 
+  static final Expando<List<PeriodSlot>> _activePeriodsCache =
+      Expando<List<PeriodSlot>>('axisActivePeriods');
+  static final Expando<List<PeriodSlot>> _archivedPeriodsCache =
+      Expando<List<PeriodSlot>>('axisArchivedPeriods');
+
   final Set<String> doneEventIds;
   final Map<String, int> doneEventTimestampsMs;
   final Set<String> explicitTimedEventIds;
@@ -795,10 +810,16 @@ class EventAxisState {
   final List<String> usedNodeTitles;
 
   List<PeriodSlot> get activePeriodSlots =>
-      periodSlots.where((p) => !p.archived).toList(growable: false);
+      _activePeriodsCache[this] ??
+      (_activePeriodsCache[this] = List<PeriodSlot>.unmodifiable(
+        periodSlots.where((p) => !p.archived),
+      ));
 
   List<PeriodSlot> get archivedPeriodSlots =>
-      periodSlots.where((p) => p.archived).toList(growable: false);
+      _archivedPeriodsCache[this] ??
+      (_archivedPeriodsCache[this] = List<PeriodSlot>.unmodifiable(
+        periodSlots.where((p) => p.archived),
+      ));
 
   EventAxisState copyWith({
     Set<String>? doneEventIds,
@@ -837,30 +858,56 @@ class EventAxisState {
     usedNodeTitles: usedNodeTitles ?? this.usedNodeTitles,
   );
 
-  String toJsonString() => jsonEncode(<String, Object?>{
-    'doneEventIds': doneEventIds.toList(growable: false),
-    'doneEventTimestampsMs': doneEventTimestampsMs,
-    'explicitTimedEventIds': explicitTimedEventIds.toList(growable: false),
-    'explicitDurationMinutes': explicitDurationMinutes,
-    'periodSlots': periodSlots
-        .map((p) => p.toJson())
-        .toList(growable: false),
-    'nodeCategories': nodeCategories
-        .map((c) => c.toJson())
-        .toList(growable: false),
-    'eventCategoryIds': eventCategoryIds,
-    'chainDays': chainDays.map((k, v) => MapEntry(k, v.toJson())),
-    'templates': templates.map((t) => t.toJson()).toList(growable: false),
-    'templateHistory': templateHistory
-        .map((h) => h.toJson())
-        .toList(growable: false),
-    'skipTemplateApplyConfirm': skipTemplateApplyConfirm,
-    'unifiedNodeOrder': unifiedNodeOrder,
-    'collapsedPeriodSlotIds': collapsedPeriodSlotIds.toList(growable: false),
-    'usedNodeTitles': usedNodeTitles,
-  });
+  String toJsonString({bool includeTemplateHistory = true}) =>
+      jsonEncode(<String, Object?>{
+        'doneEventIds': doneEventIds.toList(growable: false),
+        'doneEventTimestampsMs': doneEventTimestampsMs,
+        'explicitTimedEventIds': explicitTimedEventIds.toList(growable: false),
+        'explicitDurationMinutes': explicitDurationMinutes,
+        'periodSlots': periodSlots
+            .map((p) => p.toJson())
+            .toList(growable: false),
+        'nodeCategories': nodeCategories
+            .map((c) => c.toJson())
+            .toList(growable: false),
+        'eventCategoryIds': eventCategoryIds,
+        'chainDays': chainDays.map((k, v) => MapEntry(k, v.toJson())),
+        'templates': templates.map((t) => t.toJson()).toList(growable: false),
+        if (includeTemplateHistory)
+          'templateHistory': templateHistory
+              .map((h) => h.toJson())
+              .toList(growable: false),
+        'skipTemplateApplyConfirm': skipTemplateApplyConfirm,
+        'unifiedNodeOrder': unifiedNodeOrder,
+        'collapsedPeriodSlotIds': collapsedPeriodSlotIds.toList(
+          growable: false,
+        ),
+        'usedNodeTitles': usedNodeTitles,
+      });
 
-  factory EventAxisState.fromJsonString(String? raw) {
+  static String encodeTemplateHistory(List<TemplateHistoryEntry> history) =>
+      jsonEncode(history.map((h) => h.toJson()).toList(growable: false));
+
+  static List<TemplateHistoryEntry> decodeTemplateHistory(String? raw) {
+    if (raw == null || raw.isEmpty) return const <TemplateHistoryEntry>[];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const <TemplateHistoryEntry>[];
+      return decoded
+          .whereType<Map>()
+          .map((m) => TemplateHistoryEntry.fromJson(m.cast<String, Object?>()))
+          .where((h) => h.id.isNotEmpty)
+          .take(maxTemplateHistory)
+          .toList(growable: false);
+    } catch (_) {
+      return const <TemplateHistoryEntry>[];
+    }
+  }
+
+  factory EventAxisState.fromJsonString(
+    String? raw, {
+    String? templateHistoryRaw,
+  }) {
     if (raw == null || raw.isEmpty) return EventAxisState.initial();
     try {
       final decoded = jsonDecode(raw);
@@ -951,17 +998,22 @@ class EventAxisState {
           : builtinTemplates;
 
       final rawHistory = map['templateHistory'];
-      final templateHistory = rawHistory is List
-          ? rawHistory
-                .whereType<Map>()
-                .map(
-                  (m) =>
-                      TemplateHistoryEntry.fromJson(m.cast<String, Object?>()),
-                )
-                .where((h) => h.id.isNotEmpty)
-                .take(maxTemplateHistory)
-                .toList(growable: false)
-          : const <TemplateHistoryEntry>[];
+      final List<TemplateHistoryEntry> templateHistory;
+      if (templateHistoryRaw != null && templateHistoryRaw.isNotEmpty) {
+        templateHistory = decodeTemplateHistory(templateHistoryRaw);
+      } else {
+        templateHistory = rawHistory is List
+            ? rawHistory
+                  .whereType<Map>()
+                  .map(
+                    (m) =>
+                        TemplateHistoryEntry.fromJson(m.cast<String, Object?>()),
+                  )
+                  .where((h) => h.id.isNotEmpty)
+                  .take(maxTemplateHistory)
+                  .toList(growable: false)
+            : const <TemplateHistoryEntry>[];
+      }
 
       final skipTemplateApplyConfirm =
           (map['skipTemplateApplyConfirm'] as bool?) ?? false;

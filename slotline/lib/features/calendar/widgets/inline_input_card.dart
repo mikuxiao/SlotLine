@@ -132,7 +132,7 @@ class InlineEventCardFrame extends StatelessWidget {
               width: borderWidth ?? AppConstants.selectedBorderWidth,
             ),
           ),
-          clipBehavior: Clip.antiAlias,
+          clipBehavior: showStripe ? Clip.antiAlias : Clip.none,
           child: showStripe
               ? Stack(
                   children: <Widget>[
@@ -181,11 +181,21 @@ class _InlineInputCardState extends ConsumerState<InlineInputCard> {
   @override
   void initState() {
     super.initState();
-    _text.text = ref.read(inlineInputProvider)?.draft ?? '';
+    _text.text = ref.read(inlineInputProvider.notifier).draft;
     _text.addListener(_pushDraft);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _focusNode.requestFocus();
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant InlineInputCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusNode == null && widget.focusNode != null) {
+      if (_ownedFocusNode?.hasFocus == true) _ownedFocusNode!.unfocus();
+      _ownedFocusNode?.dispose();
+      _ownedFocusNode = null;
+    }
   }
 
   void _pushDraft() =>

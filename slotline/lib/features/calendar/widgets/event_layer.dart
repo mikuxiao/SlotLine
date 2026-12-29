@@ -37,10 +37,64 @@ List<LibEvent> toLibEvents(List<Event> events) =>
 
 Event? domainOf(LibEvent libEvent) => libEvent.event;
 
+/// 缓存一次重叠分列结果：双指缩放 60/120Hz 仅改 `heightPerMinute` 时，
+/// 无需重做事件裁剪、排序与重叠连通块计算，直接 O(N) 线性换算像素坐标。
+class _CachedArrangement {
+  const _CachedArrangement({
+    required this.dayKey,
+    required this.startHour,
+    required this.signature,
+    required this.entries,
+  });
+
+  final int dayKey;
+  final int startHour;
+  final int signature;
+  final List<_ArrangedSlot> entries;
+}
+
+class _ArrangedSlot {
+  const _ArrangedSlot({
+    required this.lib,
+    required this.startTime,
+    required this.endTime,
+    required this.startMinute,
+    required this.endMinute,
+    required this.column,
+    required this.columns,
+  });
+
+  final LibEvent lib;
+  final DateTime startTime;
+  final DateTime endTime;
+  final int startMinute;
+  final int endMinute;
+  final int column;
+  final int columns;
+}
+
 /// 并排布局：传递合并分组（§11.4）＋ 列数＝最大并发（上限 3，D11）。
 /// OrganizedCalendarEventData 的 bottom/right 是距远边的内缩量。
 class DayOverlapArranger extends cv.EventArranger<Event> {
   const DayOverlapArranger();
+
+  static _CachedArrangement? _lastCache;
+
+  static int _computeSignature(List<LibEvent> events) {
+    var hash = events.length;
+    for (final lib in events) {
+      final d = domainOf(lib);
+      if (d == null) continue;
+      hash = Object.hash(
+        hash,
+        d.id,
+        d.startTime.microsecondsSinceEpoch,
+        d.endTime.microsecondsSinceEpoch,
+        identityHashCode(lib),
+      );
+    }
+    return hash;
+  }
 
   @override
   List<LibOrganizedEvent> arrange({
@@ -51,78 +105,108 @@ class DayOverlapArranger extends cv.EventArranger<Event> {
     required int startHour,
     required DateTime calendarViewDate,
   }) {
-    final day = TimeUtils.dayStartOf(calendarViewDate);
-    final dayEnd = DateTime(day.year, day.month, day.day + 1);
-    final viewStart = DateTime(day.year, day.month, day.day, startHour);
-    final visible = <({LibEvent lib, Event clipped})>[];
-    for (final lib in events) {
-      final domain = domainOf(lib);
-      if (domain == null) continue;
-      final start = domain.startTime.isBefore(viewStart)
-          ? viewStart
-          : domain.startTime;
-      final end = domain.endTime.isAfter(dayEnd) ? dayEnd : domain.endTime;
-      if (!end.isAfter(start)) continue;
-      visible.add((
-        lib: lib,
-        clipped: domain.copyWith(
-          startTime: start,
-          endTime: end,
-          updatedAt: domain.updatedAt,
-        ),
-      ));
-    }
+    if (events.isEmpty) return const <LibOrganizedEvent>[];
+    final dayKey =
+        calendarViewDate.year * 10000 +
+        calendarViewDate.month * 100 +
+        calendarViewDate.day;
+    final signature = _computeSignature(events);
+    final cached = _lastCache;
+    final List<_ArrangedSlot> slots;
 
-    // 裁剪后的区间才参与并发计算；相同时段按 id 排序，输入顺序不影响列位。
-    visible.sort((a, b) {
-      final byStart = a.clipped.startTime.compareTo(b.clipped.startTime);
-      if (byStart != 0) return byStart;
-      final byEnd = a.clipped.endTime.compareTo(b.clipped.endTime);
-      return byEnd != 0 ? byEnd : a.clipped.id.compareTo(b.clipped.id);
-    });
-    final groups = buildOverlapGroups(visible.map((e) => e.clipped).toList());
-    final placement = <String, _Placement>{};
-    for (final group in groups) {
-      for (final entry in group.columnOf.entries) {
-        // 超过三列的成员叠在末列，不让 right 变负、块溢出画布。
-        placement[entry.key] = _Placement(
-          entry.value.clamp(0, group.columns - 1),
-          group.columns,
-        );
+    if (cached != null &&
+        cached.dayKey == dayKey &&
+        cached.startHour == startHour &&
+        cached.signature == signature) {
+      slots = cached.entries;
+    } else {
+      final day = TimeUtils.dayStartOf(calendarViewDate);
+      final dayEnd = DateTime(day.year, day.month, day.day + 1);
+      final viewStart = DateTime(day.year, day.month, day.day, startHour);
+      final visible = <({LibEvent lib, Event clipped})>[];
+      for (final lib in events) {
+        final domain = domainOf(lib);
+        if (domain == null) continue;
+        final start = domain.startTime.isBefore(viewStart)
+            ? viewStart
+            : domain.startTime;
+        final end = domain.endTime.isAfter(dayEnd) ? dayEnd : domain.endTime;
+        if (!end.isAfter(start)) continue;
+        final clipped =
+            (start == domain.startTime && end == domain.endTime)
+            ? domain
+            : domain.copyWith(
+                startTime: start,
+                endTime: end,
+                updatedAt: domain.updatedAt,
+              );
+        visible.add((lib: lib, clipped: clipped));
       }
+
+      // 裁剪后的区间才参与并发计算；相同时段按 id 排序，输入顺序不影响列位。
+      visible.sort((a, b) {
+        final byStart = a.clipped.startTime.compareTo(b.clipped.startTime);
+        if (byStart != 0) return byStart;
+        final byEnd = a.clipped.endTime.compareTo(b.clipped.endTime);
+        return byEnd != 0 ? byEnd : a.clipped.id.compareTo(b.clipped.id);
+      });
+      final groups = buildOverlapGroups(
+        <Event>[for (final item in visible) item.clipped],
+      );
+      final placement = <String, ({int col, int cols})>{};
+      for (final group in groups) {
+        for (final entry in group.columnOf.entries) {
+          placement[entry.key] = (
+            col: entry.value.clamp(0, group.columns - 1),
+            cols: group.columns,
+          );
+        }
+      }
+
+      slots = List<_ArrangedSlot>.generate(visible.length, (i) {
+        final entry = visible[i];
+        final event = entry.clipped;
+        final p = placement[event.id]!;
+        final startMinute = event.startTime.hour * 60 + event.startTime.minute;
+        final endMinute = event.endTime == dayEnd
+            ? AppConstants.minutesPerDay
+            : event.endTime.hour * 60 + event.endTime.minute;
+        return _ArrangedSlot(
+          lib: entry.lib,
+          startTime: event.startTime,
+          endTime: event.endTime,
+          startMinute: startMinute,
+          endMinute: endMinute,
+          column: p.col,
+          columns: p.cols,
+        );
+      }, growable: false);
+
+      _lastCache = _CachedArrangement(
+        dayKey: dayKey,
+        startHour: startHour,
+        signature: signature,
+        entries: slots,
+      );
     }
 
-    return visible
-        .map((entry) {
-          final event = entry.clipped;
-          final p = placement[event.id]!;
-          final startMinute =
-              event.startTime.hour * 60 + event.startTime.minute;
-          final endMinute = event.endTime == dayEnd
-              ? AppConstants.minutesPerDay
-              : event.endTime.hour * 60 + event.endTime.minute;
-          final top = (startMinute - startHour * 60) * heightPerMinute;
-          final endY = (endMinute - startHour * 60) * heightPerMinute;
-          return LibOrganizedEvent(
-            events: [entry.lib],
-            calendarViewDate: calendarViewDate,
-            startDuration: event.startTime,
-            endDuration: event.endTime,
-            top: top.clamp(0.0, height),
-            bottom: (height - endY).clamp(0.0, height),
-            left: width * p.column / p.columns,
-            right: width - width * (p.column + 1) / p.columns,
-          );
-        })
-        .toList(growable: false);
+    final startOffsetMin = startHour * 60;
+    return List<LibOrganizedEvent>.generate(slots.length, (i) {
+      final s = slots[i];
+      final top = (s.startMinute - startOffsetMin) * heightPerMinute;
+      final endY = (s.endMinute - startOffsetMin) * heightPerMinute;
+      return LibOrganizedEvent(
+        events: <LibEvent>[s.lib],
+        calendarViewDate: calendarViewDate,
+        startDuration: s.startTime,
+        endDuration: s.endTime,
+        top: top.clamp(0.0, height),
+        bottom: (height - endY).clamp(0.0, height),
+        left: width * s.column / s.columns,
+        right: width - width * (s.column + 1) / s.columns,
+      );
+    }, growable: false);
   }
-}
-
-class _Placement {
-  const _Placement(this.column, this.columns);
-
-  final int column;
-  final int columns;
 }
 
 /// 记录块层：把库的 Event 还原成我们的 Event 再渲染（T9／T57）。

@@ -15,15 +15,20 @@ class InlineInputBar extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final state = ref.watch(inlineInputProvider);
-    if (state == null) return const SizedBox.shrink();
+    // 仅订阅起止时间范围（Dart Record 值相等），彻底杜绝打字期间重建底部悬浮完成条。
+    final range = ref.watch(
+      inlineInputProvider.select(
+        (s) => s == null ? null : (start: s.start, end: s.end),
+      ),
+    );
+    if (range == null) return const SizedBox.shrink();
 
     final minimum = UiScale.minTouchTargetOf(context);
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final shadows = context.dragShadows;
-    final start = TimeUtils.hhmm(state.start);
-    final end = TimeUtils.hhmm(state.end);
+    final start = TimeUtils.hhmm(range.start);
+    final end = TimeUtils.hhmm(range.end);
 
     return Align(
       alignment: Alignment.bottomCenter,

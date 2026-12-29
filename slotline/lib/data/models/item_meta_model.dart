@@ -271,31 +271,53 @@ class ItemMeta {
 
 /// 全部日程与文件栏待办的扩展元数据聚合状态。
 class ItemMetaState {
-  const ItemMetaState({this.byRef = const <String, ItemMeta>{}});
+  const ItemMetaState({
+    this.byRef = const <String, ItemMeta>{},
+    this.tagHistory = const <String>[],
+  });
 
   static const empty = ItemMetaState();
+  static final Expando<List<String>> _allTagsCache = Expando<List<String>>(
+    'itemMetaAllTags',
+  );
+
+  /// 持久化历史标签上限，避免无限制膨胀。
+  static const int maxTagHistory = 50;
 
   final Map<String, ItemMeta> byRef;
 
+  /// 按最近使用倒序记录的历史标签列表（最近使用排在最前）。
+  final List<String> tagHistory;
+
   ItemMeta metaFor(String refKey) => byRef[refKey] ?? ItemMeta.empty;
 
-  /// 汇总全局已出现过的标签集合，供编辑器快速点选复用。
+  /// 汇总全局已出现过的标签集合（惰性缓存，避免每次 build 全库遍历 `byRef.values`）。
   List<String> get allTags {
-    final ordered = <String>{};
+    final cached = _allTagsCache[this];
+    if (cached != null) return cached;
+    final ordered = <String>{...tagHistory};
     for (final meta in byRef.values) {
       ordered.addAll(meta.tags);
     }
-    return ordered.toList(growable: false);
+    final result = List<String>.unmodifiable(ordered);
+    _allTagsCache[this] = result;
+    return result;
   }
 
-  ItemMetaState copyWith({Map<String, ItemMeta>? byRef}) =>
-      ItemMetaState(byRef: byRef ?? this.byRef);
+  ItemMetaState copyWith({
+    Map<String, ItemMeta>? byRef,
+    List<String>? tagHistory,
+  }) => ItemMetaState(
+    byRef: byRef ?? this.byRef,
+    tagHistory: tagHistory ?? this.tagHistory,
+  );
 
   String toJsonString() => jsonEncode(<String, Object?>{
     'byRef': <String, Object?>{
       for (final entry in byRef.entries)
         if (!entry.value.isEmpty) entry.key: entry.value.toJson(),
     },
+    if (tagHistory.isNotEmpty) 'tagHistory': tagHistory,
   });
 
   static ItemMetaState fromJsonString(String? raw) {
@@ -304,17 +326,34 @@ class ItemMetaState {
       final decoded = jsonDecode(raw);
       if (decoded is! Map<String, Object?>) return empty;
       final rawByRef = decoded['byRef'];
-      if (rawByRef is! Map) return empty;
       final parsed = <String, ItemMeta>{};
-      for (final entry in rawByRef.entries) {
-        final key = entry.key;
-        final val = entry.value;
-        if (key is String && val is Map) {
-          final meta = ItemMeta.fromJson(Map<String, Object?>.from(val));
-          if (!meta.isEmpty) parsed[key] = meta;
+      if (rawByRef is Map) {
+        for (final entry in rawByRef.entries) {
+          final key = entry.key;
+          final val = entry.value;
+          if (key is String && val is Map) {
+            final meta = ItemMeta.fromJson(Map<String, Object?>.from(val));
+            if (!meta.isEmpty) parsed[key] = meta;
+          }
         }
       }
-      return ItemMetaState(byRef: Map<String, ItemMeta>.unmodifiable(parsed));
+      final rawHistory = decoded['tagHistory'];
+      final historySeen = <String>{};
+      final parsedHistory = <String>[];
+      if (rawHistory is List) {
+        for (final item in rawHistory) {
+          if (item is! String) continue;
+          final trimmed = item.trim();
+          if (trimmed.isNotEmpty && historySeen.add(trimmed)) {
+            parsedHistory.add(trimmed);
+            if (parsedHistory.length >= maxTagHistory) break;
+          }
+        }
+      }
+      return ItemMetaState(
+        byRef: Map<String, ItemMeta>.unmodifiable(parsed),
+        tagHistory: List<String>.unmodifiable(parsedHistory),
+      );
     } catch (_) {
       return empty;
     }

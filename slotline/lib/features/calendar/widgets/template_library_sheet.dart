@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -12,6 +13,9 @@ import '../../../core/constants/colors.dart';
 import '../../../core/theme/app_motion.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/time_utils.dart';
+import '../../../core/widgets/app_ui_kit.dart';
+import '../../../core/widgets/horizontal_slide_switcher.dart';
+import '../../../core/widgets/swipe_right_back_scope.dart';
 import '../../../core/widgets/ui_scale.dart';
 import '../../../data/models/event_axis_models.dart';
 import '../../../providers/event_axis_provider.dart';
@@ -42,23 +46,17 @@ Future<void> showChainTemplatesSheet({
 Future<T?> _presentTemplateModal<T>(
   BuildContext context, {
   required WidgetBuilder builder,
+  bool enableSwipeBack = false,
+  String barrierLabel = '关闭模板库面板',
+  double maxWidth = 416,
+  double maxHeightFactor = 0.86,
 }) {
-  final scheme = Theme.of(context).colorScheme;
-  final dark = context.isDark;
-  return showModalBottomSheet<T>(
+  return showAppFloatingPanel<T>(
     context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    backgroundColor: dark
-        ? scheme.surfaceContainerLow
-        : scheme.surfaceContainerLowest,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
-    ),
-    clipBehavior: Clip.antiAlias,
-    sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
-        ? AnimationStyle.noAnimation
-        : null,
+    barrierLabel: barrierLabel,
+    maxWidth: maxWidth,
+    maxHeightFactor: maxHeightFactor,
+    enableSwipeBack: enableSwipeBack,
     builder: builder,
   );
 }
@@ -126,19 +124,38 @@ class _ChainTemplatesSheetState extends ConsumerState<_ChainTemplatesSheet> {
     } else {
       changed = axis.updateTemplateNote(tplId, rawValue);
     }
-    if (mounted) {
+    if (!mounted) return;
+    final clearInline = _inlineTplId == tplId && _inlineField == field;
+    if (changed) {
+      final message = field == _InlineEditField.name
+          ? '模板名称已自动保存'
+          : '模板备注已自动保存';
+      final latestHistoryId =
+          ref.read(eventAxisProvider).templateHistory.firstOrNull?.id;
+      _toastTimer?.cancel();
+      // 合并清理内联态与弹出提示为单次 setState，消除 3 次连续级联重建
       setState(() {
-        if (_inlineTplId == tplId && _inlineField == field) {
+        if (clearInline) {
           _inlineTplId = null;
           _inlineField = null;
           _flushInlineEditCallback = null;
         }
+        _toastMessage = message;
+        _toastUndoHistoryId = latestHistoryId;
       });
-    }
-    if (changed) {
-      _showToastWithLatestUndo(
-        field == _InlineEditField.name ? '模板名称已自动保存' : '模板备注已自动保存',
-      );
+      _toastTimer = Timer(AppConstants.undoSnackbarDuration, () {
+        if (!mounted) return;
+        setState(() {
+          _toastMessage = null;
+          _toastUndoHistoryId = null;
+        });
+      });
+    } else if (clearInline) {
+      setState(() {
+        _inlineTplId = null;
+        _inlineField = null;
+        _flushInlineEditCallback = null;
+      });
     }
   }
 
@@ -242,6 +259,10 @@ class _ChainTemplatesSheetState extends ConsumerState<_ChainTemplatesSheet> {
     unawaited(HapticFeedback.selectionClick());
     final restored = await _presentTemplateModal<TemplateHistoryEntry>(
       context,
+      enableSwipeBack: true,
+      barrierLabel: '关闭模板修改历史',
+      maxWidth: 384,
+      maxHeightFactor: 0.78,
       builder: (_) => const _TemplateHistorySheet(),
     );
     if (!mounted || restored == null) return;
@@ -459,22 +480,23 @@ class _ChainTemplatesSheetState extends ConsumerState<_ChainTemplatesSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final axisState = ref.watch(eventAxisProvider);
+    // 精确选择模板列表与历史条数，隔绝日程打卡/节点折叠等无关状态引发弹层重建
+    final (templates, historyCount) = ref.watch(
+      eventAxisProvider.select((s) => (s.templates, s.templateHistory.length)),
+    );
     final colorStyle = DeckColorStyle.fromStorageKey(
       ref.watch(settingsProvider.select((s) => s.deckColorStyle)),
     );
-    final scheme = Theme.of(context).colorScheme;
-    final dark = context.isDark;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
     final maxSheetHeight = MediaQuery.sizeOf(context).height * 0.9;
     final minSheetHeight = MediaQuery.sizeOf(context).height * 0.68;
 
     final activeTpl = _activeTemplateId == null
         ? null
-        : axisState.templates
-              .where((t) => t.id == _activeTemplateId)
-              .firstOrNull;
+        : templates.where((t) => t.id == _activeTemplateId).firstOrNull;
     final inChainEditor = activeTpl != null;
-    final historyCount = axisState.templateHistory.length;
 
     return PopScope(
       canPop: !inChainEditor,
@@ -483,8 +505,18 @@ class _ChainTemplatesSheetState extends ConsumerState<_ChainTemplatesSheet> {
           _closeTemplateEditor();
         }
       },
-      child: Padding(
-        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SwipeRightBackScope(
+        translateFactor: 0.25,
+        resetImmediatelyOnFalse: true,
+        onSwipeBack: () async {
+          _flushInlineEdit();
+          if (inChainEditor) {
+            _closeTemplateEditor();
+            return false;
+          }
+          if (!context.mounted) return true;
+          return Navigator.of(context).maybePop();
+        },
         child: ConstrainedBox(
           key: const Key('templateLibrarySheet'),
           constraints: BoxConstraints(
@@ -500,42 +532,35 @@ class _ChainTemplatesSheetState extends ConsumerState<_ChainTemplatesSheet> {
                   mainAxisSize: MainAxisSize.max,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    // 顶部居中拖手条
-                    Padding(
-                      padding: const EdgeInsets.only(top: 10, bottom: 2),
-                      child: Center(
-                        child: Container(
-                          width: 36,
-                          height: 4,
-                          decoration: BoxDecoration(
-                            color: scheme.outlineVariant,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                        ),
-                      ),
-                    ),
+                    const SizedBox(height: 6),
                     Expanded(
-                      child: AnimatedSwitcher(
-                        duration: AppMotion.resolve(context, AppMotion.fast),
-                        switchInCurve: AppMotion.emphasized,
-                        switchOutCurve: AppMotion.exit,
-                        child: inChainEditor
-                            ? _buildChainEditorPage(
-                                context: context,
-                                tpl: activeTpl,
-                                historyCount: historyCount,
-                                colorStyle: colorStyle,
-                                scheme: scheme,
-                                dark: dark,
-                              )
-                            : _buildTemplateListPage(
-                                context: context,
-                                templates: axisState.templates,
-                                historyCount: historyCount,
-                                colorStyle: colorStyle,
-                                scheme: scheme,
-                                dark: dark,
-                              ),
+                      child: HorizontalSlideSwitcher(
+                        pageKey: inChainEditor
+                            ? 'tplChain:${activeTpl.id}'
+                            : 'tplList',
+                        orderIndex: inChainEditor ? 1 : 0,
+                        style: HorizontalSlideStyle.drill,
+                        duration: AppMotion.subPageSlide,
+                        child: ColoredBox(
+                          color: scheme.surfaceContainerHigh,
+                          child: inChainEditor
+                              ? _buildChainEditorPage(
+                                  context: context,
+                                  tpl: activeTpl,
+                                  historyCount: historyCount,
+                                  colorStyle: colorStyle,
+                                  scheme: scheme,
+                                  dark: dark,
+                                )
+                              : _buildTemplateListPage(
+                                  context: context,
+                                  templates: templates,
+                                  historyCount: historyCount,
+                                  colorStyle: colorStyle,
+                                  scheme: scheme,
+                                  dark: dark,
+                                ),
+                        ),
                       ),
                     ),
                   ],
@@ -978,27 +1003,25 @@ class _ChainTemplatesSheetState extends ConsumerState<_ChainTemplatesSheet> {
             ],
           ),
         ),
-        // 主界面画风（52dp 左侧垂直引导细线 + 彩色圆点 + 节点行 + 底部等宽虚线「＋ 添加节点…」）
+        // 主界面画风（CustomScrollView + SliverReorderableList 彻底消除 shrinkWrap: true 全量布局）
         Expanded(
-          child: ListView(
-            key: const Key('tplChainTimelineBody'),
-            padding: const EdgeInsets.fromLTRB(0, 12, 0, 76),
-            children: <Widget>[
-              if (tpl.nodes.isNotEmpty)
-                SlidableAutoCloseBehavior(
-                  child: ReorderableListView.builder(
+          child: SlidableAutoCloseBehavior(
+            child: CustomScrollView(
+              key: const Key('tplChainTimelineBody'),
+              slivers: <Widget>[
+                const SliverToBoxAdapter(child: SizedBox(height: 12)),
+                if (tpl.nodes.isNotEmpty)
+                  SliverReorderableList(
                     key: const Key('tplNodeReorderList'),
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    buildDefaultDragHandles: false,
+                    itemCount: tpl.nodes.length,
                     proxyDecorator: (child, index, animation) => Material(
                       color: Colors.transparent,
                       elevation: 6,
                       borderRadius: BorderRadius.circular(12),
                       child: child,
                     ),
-                    itemCount: tpl.nodes.length,
                     onReorderItem: (oldIndex, newIndex) {
+                      if (oldIndex == newIndex) return;
                       _flushInlineEdit();
                       unawaited(HapticFeedback.selectionClick());
                       axis.reorderTemplateNodes(tpl.id, oldIndex, newIndex);
@@ -1007,7 +1030,9 @@ class _ChainTemplatesSheetState extends ConsumerState<_ChainTemplatesSheet> {
                     itemBuilder: (context, index) {
                       final node = tpl.nodes[index];
                       return _TemplateTimelineNodeRow(
-                        key: ObjectKey(node),
+                        key: ValueKey<String>(
+                          'tplNodeRow-${tpl.id}-$index-${node.title}',
+                        ),
                         tplId: tpl.id,
                         node: node,
                         index: index,
@@ -1024,17 +1049,22 @@ class _ChainTemplatesSheetState extends ConsumerState<_ChainTemplatesSheet> {
                       );
                     },
                   ),
+                // 底部主界面同款等宽虚线新增行「＋ 添加节点…」
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 76),
+                    child: _TemplateQuickAddRow(
+                      hasUpperNodes: tpl.nodes.isNotEmpty,
+                      guideLineColor: guideLineColor,
+                      scaffoldBg: scaffoldBg,
+                      scheme: scheme,
+                      dark: dark,
+                      onTap: () => unawaited(_openNodeEditorForTemplate(tpl)),
+                    ),
+                  ),
                 ),
-              // 底部主界面同款等宽虚线新增行「＋ 添加节点…」
-              _TemplateQuickAddRow(
-                hasUpperNodes: tpl.nodes.isNotEmpty,
-                guideLineColor: guideLineColor,
-                scaffoldBg: scaffoldBg,
-                scheme: scheme,
-                dark: dark,
-                onTap: () => unawaited(_openNodeEditorForTemplate(tpl)),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ],
@@ -1976,51 +2006,49 @@ class _TemplateTimelineNodeRow extends StatelessWidget {
       ),
     );
 
-    return IntrinsicHeight(
-      child: Padding(
-        padding: const EdgeInsets.only(right: AppConstants.lg),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            // 左侧 52dp 垂直引导细线 + 居中彩色圆点（线头严格与圆点中心对齐）
-            SizedBox(
-              width: AppConstants.timeAxisWidth,
-              child: Stack(
-                alignment: Alignment.center,
+    return Stack(
+      children: <Widget>[
+        // 左侧 52dp 垂直引导细线 + 居中彩色圆点（高度随右侧卡片自然撑开，避免 IntrinsicHeight 与内部 LayoutBuilder 冲突）
+        Positioned(
+          left: 0,
+          top: 0,
+          bottom: 0,
+          width: AppConstants.timeAxisWidth,
+          child: Stack(
+            alignment: Alignment.center,
+            children: <Widget>[
+              Column(
                 children: <Widget>[
-                  Column(
-                    children: <Widget>[
-                      Expanded(
-                        child: isFirst
-                            ? const SizedBox.shrink()
-                            : Container(width: 1, color: guideLineColor),
-                      ),
-                      Expanded(child: Container(width: 1, color: guideLineColor)),
-                    ],
+                  Expanded(
+                    child: isFirst
+                        ? const SizedBox.shrink()
+                        : Container(width: 1, color: guideLineColor),
                   ),
-                  Container(
-                    width: 10,
-                    height: 10,
-                    decoration: BoxDecoration(
-                      color: accent,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: scaffoldBg, width: 1.6),
-                    ),
-                  ),
+                  Expanded(child: Container(width: 1, color: guideLineColor)),
                 ],
               ),
-            ),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  vertical: AppConstants.cardGap / 2,
+              Container(
+                width: 10,
+                height: 10,
+                decoration: BoxDecoration(
+                  color: accent,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: scaffoldBg, width: 1.6),
                 ),
-                child: cardContent,
               ),
-            ),
-          ],
+            ],
+          ),
         ),
-      ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+            AppConstants.timeAxisWidth,
+            AppConstants.cardGap / 2,
+            AppConstants.lg,
+            AppConstants.cardGap / 2,
+          ),
+          child: cardContent,
+        ),
+      ],
     );
   }
 }
@@ -2054,98 +2082,97 @@ class _TemplateQuickAddRow extends StatelessWidget {
         : const Color(0xFFF8FAFC);
     final hintColor = scheme.onSurfaceVariant;
 
-    return IntrinsicHeight(
-      child: Padding(
-        padding: const EdgeInsets.only(right: AppConstants.lg),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            SizedBox(
-              width: AppConstants.timeAxisWidth,
-              child: Stack(
-                alignment: Alignment.center,
-                children: <Widget>[
-                  if (hasUpperNodes)
-                    Column(
-                      children: <Widget>[
-                        Expanded(
-                          child: Container(width: 1, color: guideLineColor),
-                        ),
-                        const Expanded(child: SizedBox.shrink()),
-                      ],
+    return Stack(
+      children: <Widget>[
+        // 左侧 52dp 垂直引导细线 + 居中空心圆点（高度随右侧按钮自然撑开，避免 IntrinsicHeight 额外布局开销）
+        Positioned(
+          left: 0,
+          top: 0,
+          bottom: 0,
+          width: AppConstants.timeAxisWidth,
+          child: Stack(
+            alignment: Alignment.center,
+            children: <Widget>[
+              if (hasUpperNodes)
+                Column(
+                  children: <Widget>[
+                    Expanded(
+                      child: Container(width: 1, color: guideLineColor),
                     ),
-                  Container(
-                    width: 8,
-                    height: 8,
-                    decoration: BoxDecoration(
-                      color: scaffoldBg,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: guideLineColor, width: 1.5),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  vertical: AppConstants.cardGap / 2,
+                    const Expanded(child: SizedBox.shrink()),
+                  ],
                 ),
-                child: Container(
-                  height: rowHeight,
-                  decoration: BoxDecoration(
-                    color: fillColor,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: CustomPaint(
-                    painter: _TemplateDashedRRectPainter(
-                      color: dashColor,
-                      radius: 10,
-                      strokeWidth: 1.4,
-                    ),
-                    child: Material(
-                      color: Colors.transparent,
-                      borderRadius: BorderRadius.circular(10),
-                      clipBehavior: Clip.antiAlias,
-                      child: InkWell(
-                        key: const Key('tplAddNodeRowBtn'),
-                        borderRadius: BorderRadius.circular(10),
-                        onTap: onTap,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 14),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: <Widget>[
-                              Icon(
-                                Icons.add_outlined,
-                                size: 17,
-                                color: hintColor,
-                              ),
-                              const SizedBox(width: 6),
-                              Flexible(
-                                child: Text(
-                                  '添加节点…',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.labelLarge
-                                      ?.copyWith(
-                                        color: hintColor,
-                                        fontWeight: FontWeight.w600,
-                                      ),
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  color: scaffoldBg,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: guideLineColor, width: 1.5),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+            AppConstants.timeAxisWidth,
+            AppConstants.cardGap / 2,
+            AppConstants.lg,
+            AppConstants.cardGap / 2,
+          ),
+          child: Container(
+            height: rowHeight,
+            decoration: BoxDecoration(
+              color: fillColor,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: CustomPaint(
+              painter: _TemplateDashedRRectPainter(
+                color: dashColor,
+                radius: 10,
+                strokeWidth: 1.4,
+              ),
+              child: Material(
+                color: Colors.transparent,
+                borderRadius: BorderRadius.circular(10),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  key: const Key('tplAddNodeRowBtn'),
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: onTap,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: <Widget>[
+                        Icon(
+                          Icons.add_outlined,
+                          size: 17,
+                          color: hintColor,
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            '添加节点…',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelLarge
+                                ?.copyWith(
+                                  color: hintColor,
+                                  fontWeight: FontWeight.w600,
                                 ),
-                              ),
-                            ],
                           ),
                         ),
-                      ),
+                      ],
                     ),
                   ),
                 ),
               ),
             ),
-          ],
+          ),
         ),
-      ),
+      ],
     );
   }
 }
@@ -2161,29 +2188,56 @@ class _TemplateDashedRRectPainter extends CustomPainter {
   final double radius;
   final double strokeWidth;
 
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = strokeWidth
-      ..style = PaintingStyle.stroke;
+  static const int _maxCacheEntries = 24;
+  static final LinkedHashMap<(int, int, double, double), Path> _pathCache =
+      LinkedHashMap<(int, int, double, double), Path>();
+
+  static Path _resolveDashedPath(Size size, double radius, double strokeWidth) {
+    final key = (
+      (size.width * 10).round(),
+      (size.height * 10).round(),
+      radius,
+      strokeWidth,
+    );
+    final cached = _pathCache.remove(key);
+    if (cached != null) {
+      _pathCache[key] = cached;
+      return cached;
+    }
 
     final rrect = RRect.fromRectAndRadius(
       Offset.zero & size,
       Radius.circular(radius),
     ).deflate(strokeWidth / 2);
-    final path = Path()..addRRect(rrect);
+    final basePath = Path()..addRRect(rrect);
+    final dashedPath = Path();
 
     const dashWidth = 5.0;
     const dashGap = 4.0;
-    for (final metric in path.computeMetrics()) {
+    for (final metric in basePath.computeMetrics()) {
       var distance = 0.0;
       while (distance < metric.length) {
         final end = math.min(distance + dashWidth, metric.length);
-        canvas.drawPath(metric.extractPath(distance, end), paint);
+        dashedPath.addPath(metric.extractPath(distance, end), Offset.zero);
         distance += dashWidth + dashGap;
       }
     }
+
+    _pathCache[key] = dashedPath;
+    while (_pathCache.length > _maxCacheEntries) {
+      _pathCache.remove(_pathCache.keys.first);
+    }
+    return dashedPath;
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = strokeWidth
+      ..style = PaintingStyle.stroke;
+    canvas.drawPath(_resolveDashedPath(size, radius, strokeWidth), paint);
   }
 
   @override
@@ -2314,12 +2368,11 @@ class _HistoryPillButton extends StatelessWidget {
 class _TemplateHistorySheet extends ConsumerWidget {
   const _TemplateHistorySheet();
 
-  static String _formatHistoryTime(int timestampMs) {
+  static String _formatHistoryTime(int timestampMs, DateTime now) {
     if (timestampMs <= 0) return '';
     final dt = DateTime.fromMillisecondsSinceEpoch(timestampMs);
-    final now = DateTime.now();
-    String two(int v) => v.toString().padLeft(2, '0');
-    final hms = '${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';
+    final hms =
+        '${TimeUtils.twoDigit(dt.hour)}:${TimeUtils.twoDigit(dt.minute)}:${TimeUtils.twoDigit(dt.second)}';
     if (TimeUtils.isSameDay(dt, now)) {
       return hms;
     }
@@ -2331,88 +2384,43 @@ class _TemplateHistorySheet extends ConsumerWidget {
     final history = ref.watch(
       eventAxisProvider.select((s) => s.templateHistory),
     );
+    final now = DateTime.now();
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final dark = context.isDark;
+    final dark = theme.brightness == Brightness.dark;
     final minTarget = UiScale.minTouchTargetOf(context);
-    final maxHeight = MediaQuery.sizeOf(context).height * 0.78;
-
-    return ConstrainedBox(
+    return Column(
       key: const Key('templateHistorySheet'),
-      constraints: BoxConstraints(maxHeight: maxHeight),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.only(top: 10, bottom: 4),
-            child: Center(
-              child: Container(
-                width: 36,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: scheme.outlineVariant,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 8, 8),
-            child: Row(
-              children: <Widget>[
-                Icon(Icons.history_outlined, size: 20, color: scheme.primary),
-                const SizedBox(width: 8),
-                Expanded(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        AppFloatingPanelHeader(
+          icon: Icons.history_outlined,
+          title: '模板修改历史',
+          closeButtonKey: const Key('closeTemplateHistoryBtn'),
+          trailing: history.isNotEmpty
+              ? Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: scheme.secondaryContainer,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
                   child: Text(
-                    '模板修改历史',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium?.copyWith(
+                    '${history.length}',
+                    style: theme.textTheme.labelMedium?.copyWith(
                       fontWeight: FontWeight.w700,
-                      color: scheme.onSurface,
+                      fontFeatures: AppTextStyles.tabularFigures,
+                      color: scheme.onSecondaryContainer,
                     ),
                   ),
-                ),
-                if (history.isNotEmpty) ...<Widget>[
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: scheme.secondaryContainer,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      '${history.length}',
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                        fontFeatures: AppTextStyles.tabularFigures,
-                        color: scheme.onSecondaryContainer,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                ],
-                IconButton(
-                  key: const Key('closeTemplateHistoryBtn'),
-                  tooltip: '关闭',
-                  style: IconButton.styleFrom(
-                    minimumSize: Size(minTarget, minTarget),
-                  ),
-                  onPressed: () => Navigator.of(context).pop(),
-                  icon: Icon(
-                    Icons.close_rounded,
-                    size: 20,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Divider(height: 1, thickness: 1, color: scheme.outlineVariant),
-          Flexible(
+                )
+              : null,
+          onClose: () => Navigator.of(context).pop(),
+        ),
+        Flexible(
             child: history.isEmpty
                 ? SingleChildScrollView(
                     padding: const EdgeInsets.fromLTRB(24, 30, 24, 34),
@@ -2454,13 +2462,16 @@ class _TemplateHistorySheet extends ConsumerWidget {
                     ),
                   )
                 : ListView.separated(
-                    shrinkWrap: true,
+                    shrinkWrap: history.length <= 8,
                     padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
                     itemCount: history.length,
                     separatorBuilder: (_, _) => const SizedBox(height: 8),
                     itemBuilder: (context, index) {
                       final item = history[index];
-                      final timeText = _formatHistoryTime(item.timestampMs);
+                      final timeText = _formatHistoryTime(
+                        item.timestampMs,
+                        now,
+                      );
                       return Container(
                         key: ValueKey<String>('tplHistoryItem-${item.id}'),
                         padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
@@ -2526,23 +2537,22 @@ class _TemplateHistorySheet extends ConsumerWidget {
                                     .restoreTemplateHistory(item.id);
                                 Navigator.of(context).pop(restored);
                               },
-                              child: const Text(
-                                '撤回',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
+                                child: const Text(
+                                  '撤回',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
                               ),
-                            ),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
-          ),
-        ],
-      ),
-    );
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        );
   }
 }
 

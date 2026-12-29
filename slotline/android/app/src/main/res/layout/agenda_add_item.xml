@@ -1,0 +1,30 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/agenda_list_add_row"
+    android:layout_width="match_parent"
+    android:layout_height="42dp"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="11dp"
+    android:paddingEnd="10dp"
+    android:background="@drawable/agenda_action"
+    android:contentDescription="@string/agenda_widget_add">
+
+    <ImageView
+        android:id="@+id/agenda_list_add_plus"
+        android:layout_width="18dp"
+        android:layout_height="18dp"
+        android:src="@drawable/agenda_add_plus"
+        android:importantForAccessibility="no" />
+
+    <TextView
+        android:id="@+id/agenda_list_add_hint"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:layout_marginStart="11dp"
+        android:text="@string/agenda_widget_add_hint"
+        android:textSize="13.5sp"
+        android:textColor="#6B7280"
+        android:maxLines="1"
+        android:ellipsize="end" />
+</LinearLayout>

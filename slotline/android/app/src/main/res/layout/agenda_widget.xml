@@ -1,0 +1,274 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/agenda_panel"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:paddingHorizontal="12dp"
+    android:paddingTop="8dp"
+    android:paddingBottom="6dp"
+    android:background="@drawable/agenda_paper">
+
+    <!-- 一级界面：对标清单页的当前节点待办卡片 -->
+    <LinearLayout
+        android:id="@+id/agenda_primary"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical">
+
+        <!-- 顶栏：节点徽章 + 节点名⌄ + 时段 + 右上角刷新与进入主页 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <LinearLayout
+                android:id="@+id/agenda_header_node"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:contentDescription="@string/agenda_switch_node">
+
+                <ImageView
+                    android:id="@+id/agenda_badge"
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:importantForAccessibility="no" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="8dp"
+                    android:orientation="vertical">
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/agenda_title"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/agenda_widget_name"
+                            android:textSize="15sp"
+                            android:textStyle="bold"
+                            android:textColor="#1F2937"
+                            android:maxLines="1"
+                            android:ellipsize="end"
+                            android:includeFontPadding="false" />
+
+                        <ImageView
+                            android:id="@+id/agenda_title_chevron"
+                            android:layout_width="17dp"
+                            android:layout_height="17dp"
+                            android:layout_marginStart="2dp"
+                            android:src="@drawable/agenda_down"
+                            android:importantForAccessibility="no" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/agenda_range"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="1dp"
+                        android:textSize="11sp"
+                        android:textColor="#6B7280"
+                        android:maxLines="1"
+                        android:ellipsize="end"
+                        android:includeFontPadding="false"
+                        android:visibility="gone" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <ImageView
+                android:id="@+id/agenda_refresh"
+                android:layout_width="34dp"
+                android:layout_height="40dp"
+                android:scaleType="center"
+                android:src="@drawable/agenda_refresh"
+                android:contentDescription="@string/agenda_refresh" />
+
+            <ImageView
+                android:id="@+id/agenda_open_home"
+                android:layout_width="34dp"
+                android:layout_height="40dp"
+                android:scaleType="center"
+                android:src="@drawable/agenda_open_app"
+                android:contentDescription="@string/agenda_open_home" />
+        </LinearLayout>
+
+        <!-- 可上下滚动的清单待办卡片列表（尾部内嵌虚线新建行与空白点击承接区） -->
+        <ListView
+            android:id="@+id/agenda_task_list"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:layout_marginTop="4dp"
+            android:divider="@android:color/transparent"
+            android:dividerHeight="5dp"
+            android:listSelector="@android:color/transparent"
+            android:cacheColorHint="@android:color/transparent"
+            android:scrollbars="none"
+            android:visibility="gone" />
+
+        <!-- 空列表时展示的清单同款虚线新建行（紧贴顶栏下方，有待办时交由列表尾项呈现） -->
+        <LinearLayout
+            android:id="@+id/agenda_add_row"
+            android:layout_width="match_parent"
+            android:layout_height="42dp"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:paddingStart="11dp"
+            android:paddingEnd="10dp"
+            android:background="@drawable/agenda_action"
+            android:contentDescription="@string/agenda_widget_add">
+
+            <ImageView
+                android:id="@+id/agenda_add_plus"
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:src="@drawable/agenda_add_plus"
+                android:importantForAccessibility="no" />
+
+            <TextView
+                android:id="@+id/agenda_add_hint"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="11dp"
+                android:text="@string/agenda_widget_add_hint"
+                android:textSize="13.5sp"
+                android:textColor="#6B7280"
+                android:maxLines="1"
+                android:ellipsize="end" />
+        </LinearLayout>
+
+        <!-- 空列表时承接剩余高度，点击空白区同样在上方虚线行原位唤起输入 -->
+        <FrameLayout
+            android:id="@+id/agenda_empty_spacer"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:background="@android:color/transparent"
+            android:contentDescription="@string/agenda_widget_add" />
+
+        <!-- 轻量化底栏：左状态提示（有待办时留白），右保留「记想法」 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="34dp"
+            android:layout_marginTop="2dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/agenda_footer_hint"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:gravity="center_vertical"
+                android:paddingStart="2dp"
+                android:paddingEnd="6dp"
+                android:text="@string/agenda_empty"
+                android:textSize="12sp"
+                android:textColor="#6B7280"
+                android:maxLines="1"
+                android:ellipsize="end" />
+
+            <FrameLayout
+                android:id="@+id/agenda_btn_idea"
+                android:layout_width="38dp"
+                android:layout_height="match_parent"
+                android:contentDescription="@string/agenda_idea">
+
+                <ImageView
+                    android:id="@+id/agenda_idea_icon"
+                    android:layout_width="30dp"
+                    android:layout_height="28dp"
+                    android:layout_gravity="center"
+                    android:scaleType="center"
+                    android:background="@drawable/agenda_shortcut_light"
+                    android:src="@drawable/agenda_idea"
+                    android:importantForAccessibility="no" />
+            </FrameLayout>
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- 二级界面：节点面板（回到此刻 + 新建节点 + 组件设置 + 返回） -->
+    <LinearLayout
+        android:id="@+id/agenda_secondary"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/agenda_secondary_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:paddingStart="4dp"
+                android:text="@string/agenda_node_panel"
+                android:textSize="15sp"
+                android:textStyle="bold"
+                android:textColor="#1F2937"
+                android:maxLines="1"
+                android:ellipsize="end" />
+
+            <ImageView
+                android:id="@+id/agenda_btn_now"
+                android:layout_width="34dp"
+                android:layout_height="40dp"
+                android:scaleType="center"
+                android:src="@drawable/agenda_now"
+                android:contentDescription="@string/agenda_back_now" />
+
+            <ImageView
+                android:id="@+id/agenda_btn_node"
+                android:layout_width="34dp"
+                android:layout_height="40dp"
+                android:scaleType="center"
+                android:src="@drawable/agenda_node"
+                android:contentDescription="@string/agenda_node" />
+
+            <ImageView
+                android:id="@+id/agenda_btn_settings"
+                android:layout_width="34dp"
+                android:layout_height="40dp"
+                android:scaleType="center"
+                android:src="@drawable/agenda_settings"
+                android:contentDescription="@string/agenda_settings" />
+
+            <ImageView
+                android:id="@+id/agenda_btn_back"
+                android:layout_width="34dp"
+                android:layout_height="40dp"
+                android:scaleType="center"
+                android:src="@drawable/agenda_close"
+                android:contentDescription="@string/agenda_back_list" />
+        </LinearLayout>
+
+        <!-- 可滚动彩色节点卡片列表（对标清单左滑节点面板） -->
+        <ListView
+            android:id="@+id/agenda_node_list"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:layout_marginTop="4dp"
+            android:divider="@android:color/transparent"
+            android:dividerHeight="6dp"
+            android:listSelector="@android:color/transparent"
+            android:cacheColorHint="@android:color/transparent"
+            android:scrollbars="none" />
+    </LinearLayout>
+</LinearLayout>

@@ -62,15 +62,9 @@ class EventBlock extends ConsumerWidget {
         );
     final triggerTitle = draggable
         ? ref.watch(
-            eventAxisProvider.select((s) {
-              final key = formatAxisDateKey(event.startTime);
-              final dayData = s.chainDays[key];
-              if (dayData == null) return null;
-              for (final n in dayData.activeNodes) {
-                if (n.eventIds.contains(event.id)) return n.title;
-              }
-              return null;
-            }),
+            dayTriggerTitleMapProvider(
+              formatAxisDateKey(event.startTime),
+            ).select((map) => map[event.id]),
           )
         : null;
     final visual = _visual(
@@ -87,6 +81,8 @@ class EventBlock extends ConsumerWidget {
       dragStateProvider.select((s) => s.isSourceOf(event.id)),
     );
     final notifier = ref.read(dragStateProvider.notifier);
+
+    final Widget blockBody = ExcludeSemantics(child: visual);
 
     return Semantics(
       container: true,
@@ -122,11 +118,13 @@ class EventBlock extends ConsumerWidget {
                   ..onLongPressCancel = () => notifier.cancelFromLongPress(),
               ),
         },
-        child: Opacity(
-          // 拖动中的原块压淡，副本由 DragOverlay 画（§8.5）
-          opacity: isSource ? AppConstants.dragSourceOpacity : 1,
-          child: ExcludeSemantics(child: visual),
-        ),
+        // 仅在真正处于拖拽源状态时才套 Opacity，静态态省去全部 RenderOpacity 节点
+        child: isSource
+            ? Opacity(
+                opacity: AppConstants.dragSourceOpacity,
+                child: blockBody,
+              )
+            : blockBody,
       ),
     );
   }
@@ -172,7 +170,13 @@ class EventBlock extends ConsumerWidget {
     final fullHeight = AppConstants.blockFullHeight * textScale;
     // <17dp（按当前字号倍率等比放大）＝色条：不画左条与外环
     final isSliver = height < titleOnlyHeight;
-    final fill = EventBlockStyle.fill(base, dark: dark, sliver: isSliver);
+    final rawFill = EventBlockStyle.fill(base, dark: dark, sliver: isSliver);
+    final rawStripe = EventBlockStyle.stripe(base, dark: dark);
+    // 已完成块直接调淡各色值 alpha 替代整块 Opacity(0.58)，彻底消灭每块 1 次 GPU 离屏 saveLayer。
+    final fill = isDone ? rawFill.withValues(alpha: rawFill.a * 0.58) : rawFill;
+    final stripeColor = isDone
+        ? rawStripe.withValues(alpha: rawStripe.a * 0.58)
+        : rawStripe;
     final radius = BorderRadius.circular(
       _radiusFor(
         height,
@@ -182,19 +186,15 @@ class EventBlock extends ConsumerWidget {
     );
     final vPadding = _verticalPaddingFor(height, rangeHeight: rangeHeight);
 
-    final card = Container(
+    return Container(
       height: height,
       width: width,
-      decoration: BoxDecoration(
-        color: fill,
-        borderRadius: radius,
-      ),
+      decoration: BoxDecoration(color: fill, borderRadius: radius),
       clipBehavior: Clip.antiAlias,
       child: isSliver
           ? const SizedBox.expand()
           : _Stripe(
-              color: EventBlockStyle.stripe(base, dark: dark),
-              radius: radius,
+              color: stripeColor,
               child: Padding(
                 padding: EdgeInsets.fromLTRB(
                   AppConstants.blockPaddingHorizontal +
@@ -218,7 +218,6 @@ class EventBlock extends ConsumerWidget {
               ),
             ),
     );
-    return isDone ? Opacity(opacity: 0.58, child: card) : card;
   }
 
   static double _radiusFor(
@@ -249,8 +248,14 @@ class EventBlock extends ConsumerWidget {
     bool isDone = false,
     String? triggerTitle,
   }) {
-    final titleColor = EventBlockStyle.titleColor(base, dark: dark);
-    final metaColor = EventBlockStyle.metaColor(base, dark: dark);
+    final rawTitleColor = EventBlockStyle.titleColor(base, dark: dark);
+    final rawMetaColor = EventBlockStyle.metaColor(base, dark: dark);
+    final titleColor = isDone
+        ? rawTitleColor.withValues(alpha: rawTitleColor.a * 0.58)
+        : rawTitleColor;
+    final metaColor = isDone
+        ? rawMetaColor.withValues(alpha: rawMetaColor.a * 0.58)
+        : rawMetaColor;
     final titleDecoration = isDone ? TextDecoration.lineThrough : null;
     // 块高 < titleOnlyHeight 一律不写字（§9.3 降级档位）
     if (height < titleOnlyHeight) {
@@ -379,18 +384,11 @@ class EventBlock extends ConsumerWidget {
   }
 }
 
-/// 3dp 实色左条。备案5 的 CSS 口径是 `inset box-shadow`；Flutter 的 BoxShadow
-/// 画在 background 之下（实心底会把它整条盖掉），故用裁圆角的子层实现同一观感，
-/// 依然不用 border＋伪元素那套（D42）。
+/// 3dp 实色左条：外层容器已设圆角抗锯齿裁剪，此处省略重复 `ClipRRect` 以免双层裁剪开销。
 class _Stripe extends StatelessWidget {
-  const _Stripe({
-    required this.color,
-    required this.radius,
-    required this.child,
-  });
+  const _Stripe({required this.color, required this.child});
 
   final Color color;
-  final BorderRadius radius;
   final Widget child;
 
   @override
@@ -403,10 +401,7 @@ class _Stripe extends StatelessWidget {
           top: 0,
           bottom: 0,
           width: AppConstants.blockStripeWidth,
-          child: ClipRRect(
-            borderRadius: radius,
-            child: ColoredBox(color: color),
-          ),
+          child: ColoredBox(color: color),
         ),
         child,
       ],

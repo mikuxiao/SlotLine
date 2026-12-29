@@ -1,4 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">SlotLine</string>
+    <string name="agenda_widget_name">今日安排</string>
+    <string name="agenda_widget_add">添加日程</string>
+    <string name="agenda_widget_add_hint">点击写下安排…</string>
+    <string name="agenda_empty">暂无待办</string>
+    <string name="agenda_refresh">刷新日程</string>
+    <string name="agenda_done">完成这项待办</string>
+    <string name="agenda_open_home">打开轻刻主页</string>
+    <string name="agenda_settings">桌面小组件设置</string>
+    <string name="agenda_next_badge">下一步</string>
+    <string name="agenda_node">新建节点</string>
+    <string name="agenda_idea">记想法</string>
+    <string name="agenda_switch_node">切换节点</string>
+    <string name="agenda_node_panel">节点面板</string>
+    <string name="agenda_back_now">回到此刻</string>
+    <string name="agenda_back_list">返回清单</string>
 </resources>

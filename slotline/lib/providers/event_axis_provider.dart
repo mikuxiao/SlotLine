@@ -3,10 +3,12 @@ import 'package:uuid/uuid.dart';
 
 import '../core/constants/app_constants.dart';
 import '../core/constants/colors.dart';
+import '../core/utils/coalesced_prefs_writer.dart';
 import '../data/models/event_axis_models.dart';
 import '../data/models/event_model.dart';
 import '../data/models/settings_model.dart';
 import 'providers.dart';
+import 'settings_provider.dart';
 
 /// 当前主视图模式（刻度轴 / 统一清单），持久化至 SharedPreferences。
 class TimelineViewModeNotifier extends Notifier<TimelineViewMode> {
@@ -18,7 +20,9 @@ class TimelineViewModeNotifier extends Notifier<TimelineViewMode> {
   @override
   TimelineViewMode build() {
     final prefs = ref.watch(sharedPreferencesProvider);
-    return _normalize(TimelineViewMode.fromStorageKey(prefs.getString(_prefKey)));
+    return _normalize(
+      TimelineViewMode.fromStorageKey(prefs.getString(_prefKey)),
+    );
   }
 
   Future<void> setMode(TimelineViewMode mode) async {
@@ -47,7 +51,9 @@ class LastChecklistModeNotifier extends Notifier<TimelineViewMode> {
   TimelineViewMode build() {
     final prefs = ref.watch(sharedPreferencesProvider);
     final parsed = TimelineViewMode.fromStorageKey(prefs.getString(_prefKey));
-    return parsed.isChecklist ? TimelineViewMode.period : TimelineViewMode.period;
+    return parsed.isChecklist
+        ? TimelineViewMode.period
+        : TimelineViewMode.period;
   }
 
   Future<void> setMode(TimelineViewMode mode) async {
@@ -130,17 +136,86 @@ final moreCalendarExpandedProvider =
 /// 事件轴扩展状态（完成态、跨日触发点骨架、模板库）唯一管理入口。
 class EventAxisNotifier extends Notifier<EventAxisState> {
   static const _prefKey = '${AppSettings.keyPrefix}event_axis_v1';
+  static const _templateHistoryPrefKey =
+      '${AppSettings.keyPrefix}event_axis_template_history_v1';
   static const _uuid = Uuid();
+
+  CoalescedPrefsWriter? _writer;
+  EventAxisState? _cacheOwner;
+  Map<String, ChainDayData>? _chainDaysOwner;
+  List<String>? _sortedActiveChainKeys;
+  final Map<String, ChainDayData> _resolvedDayCache = <String, ChainDayData>{};
+  final Map<String, List<UnifiedFlowNode>> _unifiedNodesCache =
+      <String, List<UnifiedFlowNode>>{};
 
   @override
   EventAxisState build() {
     final prefs = ref.watch(sharedPreferencesProvider);
-    return EventAxisState.fromJsonString(prefs.getString(_prefKey));
+    final writer = CoalescedPrefsWriter();
+    _writer = writer;
+    ref.onDispose(() {
+      writer.dispose();
+      if (identical(_writer, writer)) _writer = null;
+    });
+    _invalidateCaches();
+    return EventAxisState.fromJsonString(
+      prefs.getString(_prefKey),
+      templateHistoryRaw: prefs.getString(_templateHistoryPrefKey),
+    );
   }
 
-  void _save(EventAxisState next) {
+  void _invalidateCaches() {
+    _cacheOwner = null;
+    _chainDaysOwner = null;
+    _sortedActiveChainKeys = null;
+    _resolvedDayCache.clear();
+    _unifiedNodesCache.clear();
+  }
+
+  void _syncCaches() {
+    if (!identical(_cacheOwner, state)) {
+      _cacheOwner = state;
+      _unifiedNodesCache.clear();
+    }
+    if (!identical(_chainDaysOwner, state.chainDays)) {
+      _chainDaysOwner = state.chainDays;
+      _sortedActiveChainKeys = null;
+      _resolvedDayCache.clear();
+    }
+  }
+
+  void _save(EventAxisState next, {bool templateHistoryChanged = false}) {
+    final prevHistory = state.templateHistory;
+    final historyDirty =
+        templateHistoryChanged || !identical(prevHistory, next.templateHistory);
     state = next;
-    ref.read(sharedPreferencesProvider).setString(_prefKey, next.toJsonString());
+    final prefs = ref.read(sharedPreferencesProvider);
+    final writer = _writer;
+    if (writer != null) {
+      writer.schedule(
+        prefs,
+        _prefKey,
+        () => next.toJsonString(includeTemplateHistory: false),
+      );
+      if (historyDirty) {
+        writer.schedule(
+          prefs,
+          _templateHistoryPrefKey,
+          () => EventAxisState.encodeTemplateHistory(next.templateHistory),
+        );
+      }
+    } else {
+      prefs.setString(
+        _prefKey,
+        next.toJsonString(includeTemplateHistory: false),
+      );
+      if (historyDirty) {
+        prefs.setString(
+          _templateHistoryPrefKey,
+          EventAxisState.encodeTemplateHistory(next.templateHistory),
+        );
+      }
+    }
   }
 
   static bool _stringListEquals(List<String> a, List<String> b) {
@@ -151,10 +226,7 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     return true;
   }
 
-  static List<String> _prependUsedTitle(
-    List<String> current,
-    String rawTitle,
-  ) {
+  static List<String> _prependUsedTitle(List<String> current, String rawTitle) {
     final trimmed = rawTitle.trim();
     if (trimmed.isEmpty) return current;
     final next = EventAxisState.normalizeUsedNodeTitles(<String>[
@@ -183,6 +255,156 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
         : nextTimed.remove(eventId);
     if (!changed) return;
     _save(state.copyWith(explicitTimedEventIds: nextTimed));
+  }
+
+  /// 批量更新多条日程的显式时刻标记（单次状态更新与落盘）。
+  void setExplicitTimes(Iterable<String> eventIds, bool hasTime) {
+    final ids = eventIds.toSet();
+    if (ids.isEmpty) return;
+    final nextTimed = Set<String>.from(state.explicitTimedEventIds);
+    var changed = false;
+    for (final id in ids) {
+      final didChange = hasTime ? nextTimed.add(id) : nextTimed.remove(id);
+      if (didChange) changed = true;
+    }
+    if (!changed) return;
+    _save(state.copyWith(explicitTimedEventIds: nextTimed));
+  }
+
+  /// 单次原子写入显式时刻与显式时长，避免拖拽/内联创建/编辑保存连续触发两次状态广播。
+  void registerExplicitTimedEvent(String eventId, int? durationMinutes) {
+    final hasTimed = state.explicitTimedEventIds.contains(eventId);
+    final prevDur = state.explicitDurationMinutes[eventId];
+    final validDur = durationMinutes != null && durationMinutes > 0
+        ? durationMinutes
+        : null;
+    if (hasTimed && prevDur == validDur) return;
+    final nextTimed = hasTimed
+        ? state.explicitTimedEventIds
+        : (Set<String>.from(state.explicitTimedEventIds)..add(eventId));
+    Map<String, int>? nextDurations;
+    if (prevDur != validDur) {
+      nextDurations = Map<String, int>.from(state.explicitDurationMinutes);
+      if (validDur == null) {
+        nextDurations.remove(eventId);
+      } else {
+        nextDurations[eventId] = validDur;
+      }
+    }
+    _save(
+      state.copyWith(
+        explicitTimedEventIds: nextTimed,
+        explicitDurationMinutes: nextDurations,
+      ),
+    );
+  }
+
+  /// 编辑页保存单次合批写入：同步更新显式时刻、可选显式时长与跨日/同日触发器节点绑定（最多 1 次 state 广播）。
+  void commitEventEditMeta({
+    required DateTime day,
+    required String eventId,
+    required bool hasExplicitTime,
+    bool updateExplicitDuration = false,
+    int? explicitDurationMinutes,
+    DateTime? detachFromDay,
+    String? bindTriggerNodeId,
+    bool detachFromNodes = false,
+  }) {
+    var nextTimed = state.explicitTimedEventIds;
+    if (hasExplicitTime != nextTimed.contains(eventId)) {
+      final copy = Set<String>.from(nextTimed);
+      if (hasExplicitTime) {
+        copy.add(eventId);
+      } else {
+        copy.remove(eventId);
+      }
+      nextTimed = copy;
+    }
+
+    var nextDurations = state.explicitDurationMinutes;
+    if (updateExplicitDuration) {
+      final normalizedDur =
+          (explicitDurationMinutes != null && explicitDurationMinutes > 0)
+          ? explicitDurationMinutes
+          : null;
+      if (nextDurations[eventId] != normalizedDur) {
+        final copy = Map<String, int>.from(nextDurations);
+        if (normalizedDur == null) {
+          copy.remove(eventId);
+        } else {
+          copy[eventId] = normalizedDur;
+        }
+        nextDurations = copy;
+      }
+    }
+
+    var nextDays = state.chainDays;
+    final dayKey = formatAxisDateKey(day);
+
+    void detachOnDay(DateTime targetDay) {
+      final targetKey = formatAxisDateKey(targetDay);
+      final current = nextDays[targetKey];
+      if (current == null) return;
+      var changed = false;
+      final nextNodes = current.nodes
+          .map((n) {
+            if (!n.eventIds.contains(eventId)) return n;
+            changed = true;
+            return n.copyWith(
+              eventIds: n.eventIds
+                  .where((id) => id != eventId)
+                  .toList(growable: false),
+            );
+          })
+          .toList(growable: false);
+      if (changed) {
+        if (identical(nextDays, state.chainDays)) {
+          nextDays = Map<String, ChainDayData>.from(state.chainDays);
+        }
+        nextDays[targetKey] = current.copyWith(nodes: nextNodes);
+      }
+    }
+
+    if (detachFromDay != null) {
+      detachOnDay(detachFromDay);
+    }
+
+    if (bindTriggerNodeId != null && bindTriggerNodeId.isNotEmpty) {
+      final current = nextDays[dayKey] ?? _readOrInitDay(day);
+      final nextNodes = current.nodes
+          .map((n) {
+            final filtered = n.eventIds
+                .where((id) => id != eventId)
+                .toList(growable: true);
+            if (n.id == bindTriggerNodeId) {
+              filtered.add(eventId);
+              return n.copyWith(collapsed: false, eventIds: filtered);
+            }
+            return filtered.length == n.eventIds.length
+                ? n
+                : n.copyWith(eventIds: filtered);
+          })
+          .toList(growable: false);
+      if (identical(nextDays, state.chainDays)) {
+        nextDays = Map<String, ChainDayData>.from(state.chainDays);
+      }
+      nextDays[dayKey] = current.copyWith(nodes: nextNodes);
+    } else if (detachFromNodes) {
+      detachOnDay(day);
+    }
+
+    if (identical(nextTimed, state.explicitTimedEventIds) &&
+        identical(nextDurations, state.explicitDurationMinutes) &&
+        identical(nextDays, state.chainDays)) {
+      return;
+    }
+    _save(
+      state.copyWith(
+        explicitTimedEventIds: nextTimed,
+        explicitDurationMinutes: nextDurations,
+        chainDays: nextDays,
+      ),
+    );
   }
 
   int? explicitDurationOf(String eventId) =>
@@ -250,12 +472,18 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     );
   }
 
-  /// 纯只读解析：若目标日尚未建立骨架，则向上查找最近一个有触发点的历史日并派生骨架预览。
+  /// 纯只读解析（带状态版本号记忆化与二分查找 O(log D)）：
+  /// 若目标日尚未建立骨架，则向上查找最近一个有触发点的历史日并派生骨架预览。
   ChainDayData resolveDay(DateTime day) {
+    _syncCaches();
     final key = formatAxisDateKey(day);
     final existing = state.chainDays[key];
     if (existing != null) return existing;
-    return _inheritFromPrevious(key) ?? ChainDayData(dateKey: key);
+    final cached = _resolvedDayCache[key];
+    if (cached != null) return cached;
+    final resolved = _inheritFromPrevious(key) ?? ChainDayData(dateKey: key);
+    _resolvedDayCache[key] = resolved;
+    return resolved;
   }
 
   static String _inheritedNodeId(String targetKey, String sourceNodeId) {
@@ -263,45 +491,61 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     return 'inh:$targetKey:$baseId';
   }
 
-  ChainDayData? _inheritFromPrevious(String targetKey) {
-    final earlierKeys =
-        state.chainDays.keys
-            .where((k) => k.compareTo(targetKey) < 0)
-            .toList(growable: false)
-          ..sort((a, b) => b.compareTo(a));
-    for (final k in earlierKeys) {
-      final candidate = state.chainDays[k];
-      final activeNodes = candidate?.activeNodes ?? const <TriggerNode>[];
-      if (activeNodes.isNotEmpty) {
-        return ChainDayData(
-          dateKey: targetKey,
-          inheritedFromDateKey: k,
-          nodes: activeNodes
-              .map(
-                (n) => TriggerNode(
-                  id: _inheritedNodeId(targetKey, n.id),
-                  title: n.title,
-                  colorArgb: n.colorArgb,
-                  iconIndex: n.iconIndex,
-                  periodSlotId: n.periodSlotId,
-                ),
-              )
-              .toList(growable: false),
-        );
-      }
-    }
-    return null;
+  List<String> _getSortedActiveChainKeys() {
+    _syncCaches();
+    final cached = _sortedActiveChainKeys;
+    if (cached != null) return cached;
+    final keys = <String>[
+      for (final entry in state.chainDays.entries)
+        if (entry.value.activeNodes.isNotEmpty) entry.key,
+    ]..sort();
+    _sortedActiveChainKeys = keys;
+    return keys;
   }
 
-  ChainDayData _ensureDayData(DateTime day) {
+  ChainDayData? _inheritFromPrevious(String targetKey) {
+    final sortedKeys = _getSortedActiveChainKeys();
+    if (sortedKeys.isEmpty) return null;
+    var lo = 0;
+    var hi = sortedKeys.length - 1;
+    var bestIdx = -1;
+    while (lo <= hi) {
+      final mid = (lo + hi) >> 1;
+      if (sortedKeys[mid].compareTo(targetKey) < 0) {
+        bestIdx = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    if (bestIdx < 0) return null;
+    final sourceKey = sortedKeys[bestIdx];
+    final activeNodes =
+        state.chainDays[sourceKey]?.activeNodes ?? const <TriggerNode>[];
+    if (activeNodes.isEmpty) return null;
+    return ChainDayData(
+      dateKey: targetKey,
+      inheritedFromDateKey: sourceKey,
+      nodes: List<TriggerNode>.unmodifiable(<TriggerNode>[
+        for (final n in activeNodes)
+          TriggerNode(
+            id: _inheritedNodeId(targetKey, n.id),
+            title: n.title,
+            colorArgb: n.colorArgb,
+            iconIndex: n.iconIndex,
+            periodSlotId: n.periodSlotId,
+          ),
+      ]),
+    );
+  }
+
+  /// 纯内存读取或派生当日骨架（不触发额外 `_save`，彻底消除 17 处写方法的双次持久化）。
+  ChainDayData _readOrInitDay(DateTime day) {
+    _syncCaches();
     final key = formatAxisDateKey(day);
     final existing = state.chainDays[key];
     if (existing != null) return existing;
-    final resolved = _inheritFromPrevious(key) ?? ChainDayData(dateKey: key);
-    final nextDays = Map<String, ChainDayData>.from(state.chainDays)
-      ..[key] = resolved;
-    _save(state.copyWith(chainDays: nextDays));
-    return resolved;
+    return _inheritFromPrevious(key) ?? ChainDayData(dateKey: key);
   }
 
   void _updateDay(DateTime day, ChainDayData updated) {
@@ -322,7 +566,7 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     bool inferPeriod = true,
   }) {
     final trimmed = title.trim();
-    final current = _ensureDayData(day);
+    final current = _readOrInitDay(day);
     final resolvedPeriodId = periodSlotId != null
         ? (periodSlotId.isEmpty ? null : periodSlotId)
         : (inferPeriod
@@ -372,7 +616,7 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
   }) {
     final trimmed = title.trim();
     if (trimmed.isEmpty) return;
-    final current = _ensureDayData(day);
+    final current = _readOrInitDay(day);
     final nextNodes = current.nodes
         .map(
           (n) => n.id == nodeId
@@ -407,7 +651,10 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
   }) {
     final trimmed = label.trim();
     final safeStart = startMinutes.clamp(0, AppConstants.minutesPerDay - 30);
-    final safeEnd = endMinutes.clamp(safeStart + 30, AppConstants.minutesPerDay);
+    final safeEnd = endMinutes.clamp(
+      safeStart + 30,
+      AppConstants.minutesPerDay,
+    );
     final slot = PeriodSlot(
       id: _uuid.v4(),
       label: trimmed.isEmpty ? '新时段' : trimmed,
@@ -423,7 +670,9 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
       final orderCopy = List<String>.from(nextOrder);
       final newKey = UnifiedFlowNode.period(slot).orderKey;
       if (!orderCopy.contains(newKey)) {
-        final activeSorted = next.where((p) => !p.archived).toList(growable: false);
+        final activeSorted = next
+            .where((p) => !p.archived)
+            .toList(growable: false);
         final idxInActive = activeSorted.indexWhere((p) => p.id == slot.id);
         var insertAt = orderCopy.length;
         if (idxInActive >= 0 && idxInActive + 1 < activeSorted.length) {
@@ -457,7 +706,10 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     final trimmed = label.trim();
     if (trimmed.isEmpty) return;
     final safeStart = startMinutes.clamp(0, AppConstants.minutesPerDay - 30);
-    final safeEnd = endMinutes.clamp(safeStart + 30, AppConstants.minutesPerDay);
+    final safeEnd = endMinutes.clamp(
+      safeStart + 30,
+      AppConstants.minutesPerDay,
+    );
     final next = state.periodSlots
         .map(
           (p) => p.id == slotId
@@ -488,8 +740,9 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     required int iconIndex,
     List<Event> dayEvents = const <Event>[],
   }) {
-    final existingSlot =
-        state.periodSlots.where((p) => p.id == slotId).firstOrNull;
+    final existingSlot = state.periodSlots
+        .where((p) => p.id == slotId)
+        .firstOrNull;
     if (existingSlot == null) return null;
 
     final trimmed = title.trim().isEmpty ? existingSlot.label : title.trim();
@@ -512,21 +765,19 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
       eventIds: migratedEventIds,
     );
 
-    final dayData = _ensureDayData(day);
+    final dayData = _readOrInitDay(day);
     final dayKey = formatAxisDateKey(day);
     final nextDays = Map<String, ChainDayData>.from(state.chainDays);
-    for (final entry in nextDays.entries.toList(growable: false)) {
-      var changed = false;
+    for (final entry in state.chainDays.entries) {
+      if (!entry.value.nodes.any((n) => n.periodSlotId == slotId)) continue;
       final cleanedNodes = entry.value.nodes
-          .map((n) {
-            if (n.periodSlotId != slotId) return n;
-            changed = true;
-            return n.copyWith(clearPeriodSlotId: true);
-          })
+          .map(
+            (n) => n.periodSlotId == slotId
+                ? n.copyWith(clearPeriodSlotId: true)
+                : n,
+          )
           .toList(growable: false);
-      if (changed) {
-        nextDays[entry.key] = entry.value.copyWith(nodes: cleanedNodes);
-      }
+      nextDays[entry.key] = entry.value.copyWith(nodes: cleanedNodes);
     }
 
     final targetDayData = nextDays[dayKey] ?? dayData;
@@ -572,16 +823,23 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     required int iconIndex,
     List<Event> dayEvents = const <Event>[],
     Future<void> Function(String eventId, DateTime start, DateTime end)?
-        rescheduleEvent,
+    rescheduleEvent,
+    Future<void> Function(
+      Map<String, ({DateTime start, DateTime end})> updates,
+    )?
+    rescheduleBatch,
     int defaultDurationMinutes = AppConstants.defaultDurationMinutes,
   }) async {
-    final dayData = _ensureDayData(day);
+    final dayData = _readOrInitDay(day);
     final trigger = dayData.nodes.where((n) => n.id == nodeId).firstOrNull;
     if (trigger == null) return null;
 
     final trimmed = label.trim().isEmpty ? trigger.title : label.trim();
     final safeStart = startMinutes.clamp(0, AppConstants.minutesPerDay - 30);
-    final safeEnd = endMinutes.clamp(safeStart + 30, AppConstants.minutesPerDay);
+    final safeEnd = endMinutes.clamp(
+      safeStart + 30,
+      AppConstants.minutesPerDay,
+    );
     final baseOrder = state.unifiedNodeOrder.isNotEmpty
         ? List<String>.from(state.unifiedNodeOrder)
         : resolveUnifiedFlowNodes(day).map((n) => n.orderKey).toList();
@@ -628,17 +886,16 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
       ),
     );
 
-    if (rescheduleEvent != null &&
+    if ((rescheduleBatch != null || rescheduleEvent != null) &&
         trigger.eventIds.isNotEmpty &&
         dayEvents.isNotEmpty) {
-      final eventsById = <String, Event>{
-        for (final ev in dayEvents) ev.id: ev,
-      };
+      final eventsById = <String, Event>{for (final ev in dayEvents) ev.id: ev};
       final nextActiveSlots = nextPeriods
           .where((p) => !p.archived)
           .toList(growable: false);
       final dayStart = DateTime(day.year, day.month, day.day);
       var slotInsertCount = 0;
+      final batchUpdates = <String, ({DateTime start, DateTime end})>{};
 
       for (final evId in trigger.eventIds) {
         final ev = eventsById[evId];
@@ -673,7 +930,16 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
             }
           }
         }
-        await rescheduleEvent(ev.id, range.start, range.end);
+        batchUpdates[ev.id] = range;
+      }
+      if (batchUpdates.isNotEmpty) {
+        if (rescheduleBatch != null) {
+          await rescheduleBatch(batchUpdates);
+        } else if (rescheduleEvent != null) {
+          for (final entry in batchUpdates.entries) {
+            await rescheduleEvent(entry.key, entry.value.start, entry.value.end);
+          }
+        }
       }
     }
 
@@ -748,7 +1014,7 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     _save(state.copyWith(periodSlots: next));
   }
 
-  /// 根据事件开始时间匹配对应的动态时段（列表为空时返回 null；重叠时优先时间跨度更精准者）。
+  /// 根据事件开始时间匹配对应的动态时段（列表为空时返回 null；重叠时优先时间跨度更精准者，O(P) 零分配）。
   static PeriodSlot? matchPeriodSlotOrNull(
     DateTime time,
     List<PeriodSlot> slots,
@@ -757,7 +1023,11 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     final mins = time.hour * 60 + time.minute;
     PeriodSlot? matched;
     var bestSpan = AppConstants.minutesPerDay + 1;
+    var earliest = slots.first;
+    var latest = slots.first;
     for (final slot in slots) {
+      if (slot.startMinutes < earliest.startMinutes) earliest = slot;
+      if (slot.startMinutes > latest.startMinutes) latest = slot;
       if (mins >= slot.startMinutes && mins < slot.endMinutes) {
         final span = slot.endMinutes - slot.startMinutes;
         if (span < bestSpan) {
@@ -767,10 +1037,8 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
       }
     }
     if (matched != null) return matched;
-    final sorted = List<PeriodSlot>.from(slots)
-      ..sort((a, b) => a.startMinutes.compareTo(b.startMinutes));
-    if (mins < sorted.first.startMinutes) return sorted.first;
-    return sorted.last;
+    if (mins < earliest.startMinutes) return earliest;
+    return latest;
   }
 
   /// 根据事件开始时间匹配对应的动态时段（列表为空时回退默认时段，供排程建议安全计算时间范围）。
@@ -787,7 +1055,10 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     int durationMinutes, {
     int existingCountInSlot = 0,
   }) {
-    final safeStart = slot.startMinutes.clamp(0, AppConstants.minutesPerDay - 30);
+    final safeStart = slot.startMinutes.clamp(
+      0,
+      AppConstants.minutesPerDay - 30,
+    );
     final safeEnd = slot.endMinutes.clamp(
       safeStart + 15,
       AppConstants.minutesPerDay - 1,
@@ -811,7 +1082,7 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
   void renameTrigger(DateTime day, String nodeId, String title) {
     final trimmed = title.trim();
     if (trimmed.isEmpty) return;
-    final current = _ensureDayData(day);
+    final current = _readOrInitDay(day);
     final nextNodes = current.nodes
         .map((n) => n.id == nodeId ? n.copyWith(title: trimmed) : n)
         .toList(growable: false);
@@ -827,7 +1098,7 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
   }
 
   TriggerNode? deleteTrigger(DateTime day, String nodeId) {
-    final current = _ensureDayData(day);
+    final current = _readOrInitDay(day);
     TriggerNode? removed;
     final nextNodes = <TriggerNode>[];
     for (final n in current.nodes) {
@@ -843,7 +1114,7 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
   }
 
   void moveTrigger(DateTime day, String nodeId, int delta) {
-    final current = _ensureDayData(day);
+    final current = _readOrInitDay(day);
     final oldIdx = current.nodes.indexWhere((n) => n.id == nodeId);
     if (oldIdx < 0) return;
     final newIdx = (oldIdx + delta).clamp(0, current.nodes.length - 1);
@@ -856,7 +1127,7 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
 
   /// 支持 `ReorderableListView`（`onReorderItem` 已修正索引）重排当日活跃触发点顺序。
   void reorderTriggers(DateTime day, int oldIndex, int newIndex) {
-    final current = _ensureDayData(day);
+    final current = _readOrInitDay(day);
     final active = current.nodes.where((n) => !n.archived).toList();
     final archived = current.nodes
         .where((n) => n.archived)
@@ -866,12 +1137,15 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     if (targetIndex == oldIndex) return;
     final moved = active.removeAt(oldIndex);
     active.insert(targetIndex, moved);
-    _updateDay(day, current.copyWith(nodes: <TriggerNode>[...active, ...archived]));
+    _updateDay(
+      day,
+      current.copyWith(nodes: <TriggerNode>[...active, ...archived]),
+    );
   }
 
   /// 归档或恢复当日指定触发点节点。
   bool setTriggerArchived(DateTime day, String nodeId, bool archived) {
-    final current = _ensureDayData(day);
+    final current = _readOrInitDay(day);
     final idx = current.nodes.indexWhere((n) => n.id == nodeId);
     if (idx < 0) return false;
     final nextNodes = current.nodes
@@ -883,7 +1157,7 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
 
   /// 快捷更新当日指定触发点卡片颜色。
   void updateTriggerColor(DateTime day, String nodeId, int colorArgb) {
-    final current = _ensureDayData(day);
+    final current = _readOrInitDay(day);
     final nextNodes = current.nodes
         .map((n) => n.id == nodeId ? n.copyWith(colorArgb: colorArgb) : n)
         .toList(growable: false);
@@ -891,7 +1165,7 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
   }
 
   void toggleCollapsed(DateTime day, String nodeId) {
-    final current = _ensureDayData(day);
+    final current = _readOrInitDay(day);
     final nextNodes = current.nodes
         .map((n) => n.id == nodeId ? n.copyWith(collapsed: !n.collapsed) : n)
         .toList(growable: false);
@@ -913,8 +1187,83 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     _save(snapshot);
   }
 
+  Future<bool> createNodeEvent(
+    DateTime day,
+    String nodeKey,
+    String rawText,
+    List<Event> dayEvents,
+  ) async {
+    final repo = ref.read(eventRepositoryProvider);
+    final settings = ref.read(settingsProvider);
+
+    final axisState = state;
+    final allNodes = resolveUnifiedFlowNodes(day);
+    final targetNode = allNodes.where((n) => n.nodeKey == nodeKey).firstOrNull;
+    if (targetNode == null) return false;
+
+    final slots = axisState.activePeriodSlots;
+    final grouped = EventAxisNotifier.groupEventsByUnifiedNodes(
+      dayEvents,
+      allNodes,
+      axisState,
+    );
+    final existingCount =
+        (grouped[targetNode.nodeKey] ?? const <Event>[]).length;
+
+    final ({DateTime start, DateTime end}) range;
+    if (targetNode.isPeriod) {
+      range = EventAxisNotifier.buildSlotEventRange(
+        day,
+        targetNode.periodSlot!,
+        settings.defaultDurationMinutes,
+        existingCountInSlot: existingCount,
+      );
+    } else {
+      final trig = targetNode.triggerNode!;
+      final linkedSlot =
+          (trig.periodSlotId != null && trig.periodSlotId!.isNotEmpty)
+          ? slots.where((s) => s.id == trig.periodSlotId).firstOrNull
+          : null;
+      if (linkedSlot != null) {
+        range = EventAxisNotifier.buildSlotEventRange(
+          day,
+          linkedSlot,
+          settings.defaultDurationMinutes,
+          existingCountInSlot: existingCount,
+        );
+      } else {
+        final trigNodes = allNodes
+            .where((n) => n.isTrigger)
+            .toList(growable: false);
+        final rawIdx = trigNodes.indexWhere((n) => n.id == trig.id);
+        final trigIdx = rawIdx < 0 ? 0 : rawIdx;
+        range = EventAxisNotifier.buildChainEventRange(
+          day,
+          trigIdx,
+          trigNodes.length,
+          existingCount,
+          settings.defaultDurationMinutes,
+        );
+      }
+    }
+
+    final created = Event.create(
+      title: rawText,
+      startTime: range.start,
+      endTime: range.end,
+      color: targetNode.isTrigger
+          ? targetNode.colorArgb
+          : settings.defaultEventColor,
+    );
+    await repo.createEvent(created);
+    if (targetNode.isTrigger) {
+      bindEventToNode(day, targetNode.triggerNode!.id, created.id);
+    }
+    return true;
+  }
+
   void bindEventToNode(DateTime day, String nodeId, String eventId) {
-    final current = _ensureDayData(day);
+    final current = _readOrInitDay(day);
     final nextNodes = current.nodes
         .map((n) {
           final filtered = n.eventIds
@@ -924,6 +1273,29 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
             filtered.add(eventId);
             return n.copyWith(collapsed: false, eventIds: filtered);
           }
+          return filtered.length == n.eventIds.length
+              ? n
+              : n.copyWith(eventIds: filtered);
+        })
+        .toList(growable: false);
+    _updateDay(day, current.copyWith(nodes: nextNodes));
+  }
+
+  /// 将 [orderedIds] 按给定顺序写入目标触发点，并从其他触发点中移出这些日程（拖拽排序/跨节点移动）。
+  void setNodeEventOrder(DateTime day, String nodeId, List<String> orderedIds) {
+    final current = _readOrInitDay(day);
+    final idSet = orderedIds.toSet();
+    final nextNodes = current.nodes
+        .map((n) {
+          if (n.id == nodeId) {
+            return n.copyWith(
+              collapsed: false,
+              eventIds: List<String>.from(orderedIds),
+            );
+          }
+          final filtered = n.eventIds
+              .where((id) => !idSet.contains(id))
+              .toList(growable: false);
           return filtered.length == n.eventIds.length
               ? n
               : n.copyWith(eventIds: filtered);
@@ -1098,10 +1470,7 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
         if (entry.value != categoryId) entry.key: entry.value,
     };
     _save(
-      state.copyWith(
-        nodeCategories: nextCats,
-        eventCategoryIds: nextEventCats,
-      ),
+      state.copyWith(nodeCategories: nextCats, eventCategoryIds: nextEventCats),
     );
   }
 
@@ -1147,7 +1516,7 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     bindEventToNode(day, toNodeId, eventId);
   }
 
-  /// 支持多选后批量将一组动作移入目标触发点，并自动展开目标触发点。
+  /// 支持多选后批量将一组动作移入目标触发点，并自动展开目标触发点（O(M) 线性去重）。
   void moveEventsToNode(
     DateTime day,
     String toNodeId,
@@ -1155,17 +1524,18 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
   ) {
     final moveList = eventIds.toSet();
     if (moveList.isEmpty) return;
-    final current = _ensureDayData(day);
+    final current = _readOrInitDay(day);
     final orderedToAdd = <String>[];
+    final seen = <String>{};
     for (final n in current.nodes) {
       for (final id in n.eventIds) {
-        if (moveList.contains(id) && !orderedToAdd.contains(id)) {
+        if (moveList.contains(id) && seen.add(id)) {
           orderedToAdd.add(id);
         }
       }
     }
     for (final id in eventIds) {
-      if (moveList.contains(id) && !orderedToAdd.contains(id)) {
+      if (moveList.contains(id) && seen.add(id)) {
         orderedToAdd.add(id);
       }
     }
@@ -1194,7 +1564,7 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     int oldIndex,
     int newIndex,
   ) {
-    final current = _ensureDayData(day);
+    final current = _readOrInitDay(day);
     final nextNodes = current.nodes
         .map((n) {
           if (n.id != nodeId) return n;
@@ -1216,7 +1586,7 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     String eventId,
     int delta,
   ) {
-    final current = _ensureDayData(day);
+    final current = _readOrInitDay(day);
     final nextNodes = current.nodes
         .map((n) {
           if (n.id != nodeId) return n;
@@ -1243,9 +1613,10 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
       summary: summary,
       snapshot: state.templates,
     );
-    final nextHistory = <TemplateHistoryEntry>[entry, ...state.templateHistory]
-        .take(EventAxisState.maxTemplateHistory)
-        .toList(growable: false);
+    final nextHistory = <TemplateHistoryEntry>[
+      entry,
+      ...state.templateHistory,
+    ].take(EventAxisState.maxTemplateHistory).toList(growable: false);
     _save(
       state.copyWith(templates: nextTemplates, templateHistory: nextHistory),
     );
@@ -1275,8 +1646,7 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
             : ChainTemplateNode(
                 title: item.triggerNode!.title,
                 colorArgb:
-                    item.triggerNode!.colorArgb ??
-                    AppColors.nodePaletteArgb[0],
+                    item.triggerNode!.colorArgb ?? AppColors.nodePaletteArgb[0],
                 iconIndex: item.triggerNode!.iconIndex,
               ),
     ];
@@ -1287,10 +1657,10 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
       builtin: false,
       nodes: tplNodes,
     );
-    _saveTemplatesWithHistory(
-      <ChainTemplate>[tpl, ...state.templates],
-      '将今日存为新模板「$trimmed」',
-    );
+    _saveTemplatesWithHistory(<ChainTemplate>[
+      tpl,
+      ...state.templates,
+    ], '将今日存为新模板「$trimmed」');
     return tpl;
   }
 
@@ -1305,10 +1675,7 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
 
     final next = List<ChainTemplate>.from(state.templates);
     next[idx] = target.copyWith(name: trimmed);
-    _saveTemplatesWithHistory(
-      next,
-      '修改模板名「${target.name}」→「$trimmed」',
-    );
+    _saveTemplatesWithHistory(next, '修改模板名「${target.name}」→「$trimmed」');
     return true;
   }
 
@@ -1360,10 +1727,10 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
         .where((t) => !existingIds.contains(t.id))
         .toList(growable: false);
     if (missing.isEmpty) return;
-    _saveTemplatesWithHistory(
-      <ChainTemplate>[...state.templates, ...missing],
-      '恢复默认内置模板',
-    );
+    _saveTemplatesWithHistory(<ChainTemplate>[
+      ...state.templates,
+      ...missing,
+    ], '恢复默认内置模板');
   }
 
   /// 向指定模板末尾新增一个结构化节点并记录历史。
@@ -1496,9 +1863,7 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     String templateId, {
     required bool replace,
   }) {
-    final tpl = state.templates
-        .where((t) => t.id == templateId)
-        .firstOrNull;
+    final tpl = state.templates.where((t) => t.id == templateId).firstOrNull;
     if (tpl == null) return null;
     final key = formatAxisDateKey(day);
     final previousSnapshot = state.chainDays[key];
@@ -1552,7 +1917,9 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
         ? 11
         : (period == DayPeriod.afternoon ? 17 : 23);
     final clampedHour = (baseHour + hourShift).clamp(
-      period == DayPeriod.morning ? 6 : (period == DayPeriod.afternoon ? 12 : 18),
+      period == DayPeriod.morning
+          ? 6
+          : (period == DayPeriod.afternoon ? 12 : 18),
       maxHour,
     );
     return clampSameDayRange(
@@ -1678,12 +2045,18 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
       }
     }
 
+    final occupied = <({int start, int end})>[
+      for (final other in scheduledEvents)
+        if (other.id != event.id)
+          (
+            start: other.startTime.difference(dayStart).inMinutes,
+            end: other.endTime.difference(dayStart).inMinutes,
+          ),
+    ];
+
     bool overlaps(int startMin, int endMin) {
-      final s = dayStart.add(Duration(minutes: startMin));
-      final e = dayStart.add(Duration(minutes: endMin));
-      for (final other in scheduledEvents) {
-        if (other.id == event.id) continue;
-        if (other.startTime.isBefore(e) && other.endTime.isAfter(s)) {
+      for (final other in occupied) {
+        if (other.start < endMin && other.end > startMin) {
           return true;
         }
       }
@@ -1700,7 +2073,11 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
       }
     }
     if (!foundFree) {
-      for (int m = slotStart; m < candidateStart && m + duration <= slotEnd; m += 30) {
+      for (
+        int m = slotStart;
+        m < candidateStart && m + duration <= slotEnd;
+        m += 30
+      ) {
         if (!overlaps(m, m + duration)) {
           chosenStart = m;
           foundFree = true;
@@ -1708,7 +2085,12 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
         }
       }
     }
-    return clampSameDayRange(day, chosenStart ~/ 60, chosenStart % 60, duration);
+    return clampSameDayRange(
+      day,
+      chosenStart ~/ 60,
+      chosenStart % 60,
+      duration,
+    );
   }
 
   void togglePeriodSlotCollapsed(String slotId) {
@@ -1744,8 +2126,13 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     return copy;
   }
 
-  /// 解析当日统一节点流（时间段与触发器同一级别、可自由混排）。
+  /// 解析当日统一节点流（带按状态版本号记忆化，避免单帧多组件重复组装与正则剥离）。
   List<UnifiedFlowNode> resolveUnifiedFlowNodes(DateTime day) {
+    _syncCaches();
+    final dayKey = formatAxisDateKey(day);
+    final cached = _unifiedNodesCache[dayKey];
+    if (cached != null) return cached;
+
     final activePeriods = state.activePeriodSlots;
     final activeTriggers = resolveDay(day).activeNodes;
     final periodItems = <UnifiedFlowNode>[
@@ -1772,7 +2159,6 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
       }
     }
 
-    // 尚未登记顺序的新时段按 startMinutes 插入（无历史顺序时直接奠定基础骨架）
     for (final pItem in periodItems) {
       if (!placedKeys.add(pItem.orderKey)) continue;
       final slot = pItem.periodSlot!;
@@ -1788,7 +2174,6 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
       result.insert(insertAt, pItem);
     }
 
-    // 尚未登记顺序的触发器按所属时段插入自然动线位置
     for (final tItem in triggerItems) {
       if (!placedKeys.add(tItem.orderKey)) continue;
       final trig = tItem.triggerNode!;
@@ -1809,12 +2194,14 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
       result.add(tItem);
     }
 
-    return result;
+    final unmodifiable = List<UnifiedFlowNode>.unmodifiable(result);
+    _unifiedNodesCache[dayKey] = unmodifiable;
+    return unmodifiable;
   }
 
   /// 在统一节点流中调整任意时间段或触发器的前后顺序并持久化。
   void reorderUnifiedNodes(DateTime day, int oldIndex, int newIndex) {
-    final current = resolveUnifiedFlowNodes(day);
+    final current = List<UnifiedFlowNode>.of(resolveUnifiedFlowNodes(day));
     if (oldIndex < 0 || oldIndex >= current.length) return;
     final targetIndex = newIndex.clamp(0, current.length - 1);
     if (targetIndex == oldIndex) return;
@@ -1823,7 +2210,6 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     current.insert(targetIndex, moved);
     final nextOrder = current.map((n) => n.orderKey).toList(growable: false);
 
-    // 同步维护各自底层列表的活跃顺序
     final reorderedActivePeriods = <PeriodSlot>[
       for (final n in current)
         if (n.isPeriod) n.periodSlot!,
@@ -1834,7 +2220,7 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
       ...archivedPeriods,
     ];
 
-    final dayData = _ensureDayData(day);
+    final dayData = _readOrInitDay(day);
     final reorderedActiveTriggers = <TriggerNode>[
       for (final n in current)
         if (n.isTrigger) n.triggerNode!,
@@ -1861,24 +2247,33 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     EventAxisState axisState,
   ) {
     if (items.length <= 1) return List<Event>.from(items);
-    final indexed = <({Event event, int idx})>[
-      for (int i = 0; i < items.length; i++) (event: items[i], idx: i),
-    ];
-    indexed.sort((a, b) {
-      final aTimed = axisState.explicitTimedEventIds.contains(a.event.id);
-      final bTimed = axisState.explicitTimedEventIds.contains(b.event.id);
-      if (aTimed && bTimed) {
-        final aMin = a.event.startTime.hour * 60 + a.event.startTime.minute;
-        final bMin = b.event.startTime.hour * 60 + b.event.startTime.minute;
-        if (aMin != bMin) return aMin.compareTo(bMin);
-        final cmp = a.event.startTime.compareTo(b.event.startTime);
-        if (cmp != 0) return cmp;
-        return a.idx.compareTo(b.idx);
+    final timed = <({Event event, int minute, int idx})>[];
+    final untimed = <Event>[];
+    final explicitIds = axisState.explicitTimedEventIds;
+    for (int i = 0; i < items.length; i++) {
+      final ev = items[i];
+      if (explicitIds.contains(ev.id)) {
+        timed.add((
+          event: ev,
+          minute: ev.startTime.hour * 60 + ev.startTime.minute,
+          idx: i,
+        ));
+      } else {
+        untimed.add(ev);
       }
-      if (aTimed != bTimed) return aTimed ? -1 : 1;
-      return a.idx.compareTo(b.idx);
-    });
-    return <Event>[for (final entry in indexed) entry.event];
+    }
+    if (timed.isEmpty) return untimed;
+    if (timed.length > 1) {
+      timed.sort((a, b) {
+        if (a.minute != b.minute) return a.minute.compareTo(b.minute);
+        final cmp = a.event.startTime.compareTo(b.event.startTime);
+        return cmp != 0 ? cmp : a.idx.compareTo(b.idx);
+      });
+    }
+    return <Event>[
+      for (final entry in timed) entry.event,
+      ...untimed,
+    ];
   }
 
   /// 将当日事件按统一节点流分组，并对每个节点执行时间升序排序：
@@ -1892,9 +2287,7 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
     final grouped = <String, List<Event>>{
       for (final node in nodes) node.nodeKey: <Event>[],
     };
-    final eventsById = <String, Event>{
-      for (final ev in dayEvents) ev.id: ev,
-    };
+    final eventsById = <String, Event>{for (final ev in dayEvents) ev.id: ev};
     final assignedIds = <String>{};
 
     for (final node in nodes) {
@@ -1921,8 +2314,11 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
       }
     }
 
-    for (final entry in grouped.entries.toList(growable: false)) {
-      grouped[entry.key] = sortNodeEvents(entry.value, axisState);
+    for (final key in grouped.keys) {
+      final bucket = grouped[key]!;
+      if (bucket.length > 1) {
+        grouped[key] = sortNodeEvents(bucket, axisState);
+      }
     }
     return grouped;
   }
@@ -1949,7 +2345,25 @@ class EventAxisNotifier extends Notifier<EventAxisState> {
   }
 }
 
-final eventAxisProvider =
-    NotifierProvider<EventAxisNotifier, EventAxisState>(
-      EventAxisNotifier.new,
-    );
+final eventAxisProvider = NotifierProvider<EventAxisNotifier, EventAxisState>(
+  EventAxisNotifier.new,
+);
+
+/// 按 `YYYY-MM-DD` 日期键派生的 `eventId -> 触发点标题` O(1) 映射，
+/// 避免时间轴上每个 `EventBlock` 各自在 selector 内 O(T×E) 扫描与重复分配 `activeNodes`。
+final dayTriggerTitleMapProvider = Provider.autoDispose
+    .family<Map<String, String>, String>((ref, dateKey) {
+      final dayData = ref.watch(
+        eventAxisProvider.select((s) => s.chainDays[dateKey]),
+      );
+      if (dayData == null) return const <String, String>{};
+      final activeNodes = dayData.activeNodes;
+      if (activeNodes.isEmpty) return const <String, String>{};
+      final map = <String, String>{};
+      for (final node in activeNodes) {
+        for (final eventId in node.eventIds) {
+          map.putIfAbsent(eventId, () => node.title);
+        }
+      }
+      return Map<String, String>.unmodifiable(map);
+    });

@@ -4,9 +4,11 @@ import '../constants/app_constants.dart';
 
 /// 方案 A：保留真实屏宽与真实 dp 坐标系，仅对文字做分层限幅缩放。
 ///
-/// - 默认外层按 `textScaleMode` 收敛文字倍率（跟随系统时限幅在 0.9 ~ 1.30x），
-///   避免系统超高字体倍率（如 1.6x）把窄屏挤成“手表宽度”或撑爆按钮；
-/// - 时间轴主舞台可通过 [timelineScope] 进一步收敛到 1.15x，保证短块档位稳定。
+/// 零重建性能优化：
+/// - 优先通过细粒度 `MediaQuery.textScalerOf(context)` 仅订阅文字缩放，
+///   彻底阻断软键盘升降（`viewInsets` 每帧变化）触发全应用与 `DayViewPage` 重建；
+/// - 当系统缩放值已处于合法限幅区间时直接透传 `child`，零多余 `MediaQuery` 包装；
+/// - [timelineScope] 返回独立 Widget，避免把 `MediaQuery` 依赖泄露给调用方 `BuildContext`。
 class UiScale extends StatelessWidget {
   const UiScale({super.key, this.textScaleMode = 'system', required this.child});
 
@@ -21,11 +23,8 @@ class UiScale extends StatelessWidget {
           .toDouble();
 
   /// 画布缩放系数：方案 A 不再对整棵 UI 做画布压缩/拉伸，坐标系恒为 1.0 真实 dp。
-  /// 通过依赖 [_UiScaleScope] 确保文字模式切换时相关监听方能感知重建。
-  static double factorOf(BuildContext context) {
-    context.dependOnInheritedWidgetOfExactType<_UiScaleScope>();
-    return 1.0;
-  }
+  /// 零 InheritedWidget 树遍历，确保拖拽/滚动热路径 O(1) 无开销。
+  static double factorOf(BuildContext context) => 1.0;
 
   /// 当前上下文实际生效的文字缩放倍率（相对基准字号 14sp）。
   static double textScaleOf(BuildContext context) =>
@@ -37,24 +36,13 @@ class UiScale extends StatelessWidget {
       AppConstants.minTouchTarget;
 
   /// 屏幕坐标 → 子树 dp 坐标（真实坐标系下恒等映射）。
-  static Offset screenToLocal(BuildContext context, Offset global) =>
-      global / factorOf(context);
+  static Offset screenToLocal(BuildContext context, Offset global) => global;
 
-  /// 时间轴主舞台局部字号护栏：在当前生效文字缩放的基础上进一步限幅至 0.9 ~ 1.15x。
+  /// 时间轴主舞台局部字号护栏：独立隔离 `BuildContext`，不向调用方泄漏 `MediaQuery` 依赖。
   static Widget timelineScope({
     required BuildContext context,
     required Widget child,
-  }) {
-    final mq = MediaQuery.of(context);
-    final clamped = mq.textScaler.clamp(
-      minScaleFactor: AppConstants.textScaleMin,
-      maxScaleFactor: AppConstants.timelineTextScaleMax,
-    );
-    return MediaQuery(
-      data: mq.copyWith(textScaler: clamped),
-      child: child,
-    );
-  }
+  }) => _TimelineTextScaleScope(child: child);
 
   TextScaler _resolveTextScaler(TextScaler systemScaler) =>
       switch (textScaleMode) {
@@ -68,28 +56,45 @@ class UiScale extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final mq = MediaQuery.of(context);
-    final resolvedScaler = _resolveTextScaler(mq.textScaler);
-    final effectiveTextScale =
-        resolvedScaler.scale(AppConstants.uiScaleRefFontSize) /
-        AppConstants.uiScaleRefFontSize;
-
-    return _UiScaleScope(
-      textScale: effectiveTextScale,
-      child: MediaQuery(
-        data: mq.copyWith(textScaler: resolvedScaler),
-        child: child,
-      ),
-    );
+    final systemScaler = MediaQuery.textScalerOf(context);
+    final resolvedScaler = _resolveTextScaler(systemScaler);
+    // 系统缩放已在安全区间且无需覆写时直接透传，键盘动画期间 0 次顶层重建。
+    if (resolvedScaler == systemScaler) {
+      return child;
+    }
+    return _TextScalerOverride(textScaler: resolvedScaler, child: child);
   }
 }
 
-class _UiScaleScope extends InheritedWidget {
-  const _UiScaleScope({required this.textScale, required super.child});
+class _TimelineTextScaleScope extends StatelessWidget {
+  const _TimelineTextScaleScope({required this.child});
 
-  final double textScale;
+  final Widget child;
 
   @override
-  bool updateShouldNotify(_UiScaleScope oldWidget) =>
-      oldWidget.textScale != textScale;
+  Widget build(BuildContext context) {
+    final current = MediaQuery.textScalerOf(context);
+    final clamped = current.clamp(
+      minScaleFactor: AppConstants.textScaleMin,
+      maxScaleFactor: AppConstants.timelineTextScaleMax,
+    );
+    if (clamped == current) return child;
+    return _TextScalerOverride(textScaler: clamped, child: child);
+  }
+}
+
+class _TextScalerOverride extends StatelessWidget {
+  const _TextScalerOverride({required this.textScaler, required this.child});
+
+  final TextScaler textScaler;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final mq = MediaQuery.of(context);
+    return MediaQuery(
+      data: mq.copyWith(textScaler: textScaler),
+      child: child,
+    );
+  }
 }

@@ -19,6 +19,9 @@
 | `path_provider` | 2.1.6 | BSD-3-Clause | 应用私有目录路径 |
 | `uuid` | 4.6.0 | MIT | 事件唯一标识符生成 |
 | `intl` | 0.19.0 | BSD-3-Clause | 日期与时间格式化 |
+| `archive` | 4.8.3 | MIT | `.slotline.zip` 完整备份容器流式编解码 |
+| `crypto` | 3.0.8 | BSD-3-Clause | 备份清单 SHA-256 完整性校验与附件内容寻址 |
+| `cryptography` | 2.9.0 | Apache-2.0 | `.slbak.enc` 端到端加密（AES-256-GCM + PBKDF2-HMAC-SHA256） |
 | `cupertino_icons` | 1.0.9 | MIT | 图标资源 |
 | `flutter_lints` (dev) | 6.0.0 | BSD-3-Clause | 静态代码检查规则 |
 | `build_runner` (dev) | 2.17.1 | BSD-3-Clause | 代码生成驱动 |

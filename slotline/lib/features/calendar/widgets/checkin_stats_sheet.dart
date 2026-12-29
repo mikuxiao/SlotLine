@@ -10,16 +10,14 @@ import '../../../core/widgets/app_ui_kit.dart';
 import '../../../core/widgets/ui_scale.dart';
 import '../../../providers/checkin_stats_provider.dart';
 
-/// 原风格打卡统计底部抽屉（M3 + AppSurfaceCard + tabularFigures + 双主题适配）。
+/// 原风格打卡统计悬浮卡片面板（与「更多」面板统一风格 + 双主题适配）。
 Future<void> showCheckinStatsSheet(BuildContext context) {
-  return showModalBottomSheet<void>(
+  return showAppFloatingPanel<void>(
     context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
-        ? AnimationStyle.noAnimation
-        : null,
-    builder: (sheetContext) => const _CheckinStatsSheet(),
+    barrierLabel: '关闭打卡统计',
+    maxWidth: 380,
+    aboveBottomNav: true,
+    builder: (_) => const _CheckinStatsSheet(),
   );
 }
 
@@ -39,23 +37,23 @@ class _CheckinStatsSheet extends ConsumerWidget {
       stats.last7Days.fold<int>(0, (prev, p) => math.max(prev, p.count)),
     );
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(
-        AppConstants.lg,
-        AppConstants.sm,
-        AppConstants.lg,
-        AppConstants.xl,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          AppSheetHeader(
-            title: '打卡统计',
-            onClose: () => Navigator.of(context).pop(),
-          ),
-          const SizedBox(height: AppConstants.sm),
-          Row(
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        AppFloatingPanelHeader(
+          icon: Icons.bar_chart_rounded,
+          title: '打卡统计',
+          onClose: () => Navigator.of(context).pop(),
+        ),
+        Flexible(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Row(
             children: <Widget>[
               Expanded(
                 child: _MetricTile(
@@ -91,69 +89,81 @@ class _CheckinStatsSheet extends ConsumerWidget {
             ],
           ),
           const SizedBox(height: AppConstants.md),
-          AppSurfaceCard(
-            color: cardFill,
-            padding: const EdgeInsets.all(AppConstants.md),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: Text(
-                        '近 7 日完成趋势',
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    Text(
-                      '${stats.weekTotal} 项',
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: tokens.axisLabel,
-                        fontFeatures: AppTextStyles.tabularFigures,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: AppConstants.md),
-                SizedBox(
-                  height: 118,
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: cardFill,
+              borderRadius: BorderRadius.circular(AppRadius.input),
+              border: Border.all(color: scheme.outlineVariant),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(AppConstants.md),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Row(
                     children: <Widget>[
-                      for (final point in stats.last7Days)
-                        Expanded(
-                          child: _DailyBarColumn(
-                            point: point,
-                            maxCount: maxCount,
+                      Expanded(
+                        child: Text(
+                          '近 7 日完成趋势',
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
+                      ),
+                      Text(
+                        '${stats.weekTotal} 项',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: tokens.axisLabel,
+                          fontFeatures: AppTextStyles.tabularFigures,
+                        ),
+                      ),
                     ],
                   ),
-                ),
-              ],
+                  const SizedBox(height: AppConstants.md),
+                  SizedBox(
+                    height: 118,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: <Widget>[
+                        for (final point in stats.last7Days)
+                          Expanded(
+                            child: _DailyBarColumn(
+                              point: point,
+                              maxCount: maxCount,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: AppConstants.md),
-          AppSurfaceCard(
-            color: cardFill,
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppConstants.md,
-              vertical: AppConstants.sm,
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: cardFill,
+              borderRadius: BorderRadius.circular(AppRadius.input),
+              border: Border.all(color: scheme.outlineVariant),
             ),
-            child: Column(
-              children: <Widget>[
-                _InfoRow(
-                  label: '历史最长连续',
-                  value: '${stats.bestStreakDays} 天',
-                ),
-                const Divider(height: 1),
-                _InfoRow(
-                  label: '已记录完成总数',
-                  value: '${stats.totalRecordedDone} 项',
-                ),
-              ],
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppConstants.md,
+                vertical: AppConstants.sm,
+              ),
+              child: Column(
+                children: <Widget>[
+                  _InfoRow(
+                    label: '历史最长连续',
+                    value: '${stats.bestStreakDays} 天',
+                  ),
+                  const Divider(height: 1),
+                  _InfoRow(
+                    label: '已记录完成总数',
+                    value: '${stats.totalRecordedDone} 项',
+                  ),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: AppConstants.sm),
@@ -163,8 +173,11 @@ class _CheckinStatsSheet extends ConsumerWidget {
               color: tokens.axisLabel,
             ),
           ),
-        ],
-      ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -187,51 +200,58 @@ class _MetricTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final tokens = context.timelineTokens;
-    return AppSurfaceCard(
-      color: fill,
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppConstants.sm,
-        vertical: AppConstants.md,
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: fill,
+        borderRadius: BorderRadius.circular(AppRadius.input),
+        border: Border.all(color: scheme.outlineVariant),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.labelMedium?.copyWith(
-              color: tokens.axisLabel,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppConstants.sm,
+          vertical: AppConstants.md,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: tokens.axisLabel,
+              ),
             ),
-          ),
-          const SizedBox(height: 4),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.baseline,
-              textBaseline: TextBaseline.alphabetic,
-              children: <Widget>[
-                Text(
-                  value,
-                  style: theme.textTheme.headlineSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
-                    color: accent,
-                    fontFeatures: AppTextStyles.tabularFigures,
+            const SizedBox(height: 4),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: <Widget>[
+                  Text(
+                    value,
+                    style: theme.textTheme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: accent,
+                      fontFeatures: AppTextStyles.tabularFigures,
+                    ),
                   ),
-                ),
-                const SizedBox(width: 2),
-                Text(
-                  unit,
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: tokens.axisLabel,
+                  const SizedBox(width: 2),
+                  Text(
+                    unit,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: tokens.axisLabel,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

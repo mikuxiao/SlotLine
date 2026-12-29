@@ -96,51 +96,256 @@ class AppSettings {
 
   /// 改了即生效并立即回写，无保存按钮（§6.4）
   Future<void> save(SharedPreferences prefs) async {
-    await prefs.setInt(
-      '${keyPrefix}defaultDurationMinutes',
-      defaultDurationMinutes,
-    );
-    await prefs.setString('${keyPrefix}snapGranularity', snapGranularity);
-    await prefs.setInt('${keyPrefix}fixedSnapMinutes', fixedSnapMinutes);
-    await prefs.setString('${keyPrefix}timelineRange', timelineRange);
-    _writeInt(prefs, 'customStartHour', customStartHour);
-    _writeInt(prefs, 'customEndHour', customEndHour);
-    await prefs.setInt('${keyPrefix}firstDayOfWeek', firstDayOfWeek);
-    await prefs.setString('${keyPrefix}themeMode', themeMode);
-    await prefs.setInt('${keyPrefix}defaultEventColor', defaultEventColor);
-    await prefs.setDouble('${keyPrefix}zoomLevel', zoomLevel);
-    await prefs.setString('${keyPrefix}blockIconMode', blockIconMode);
-    await prefs.setString('${keyPrefix}deckColorStyle', deckColorStyle);
-    await prefs.setBool(
-      '${keyPrefix}timelineSwipeDayEnabled',
-      timelineSwipeDayEnabled,
-    );
-    await prefs.setString('${keyPrefix}textScaleMode', textScaleMode);
-    await prefs.setBool(
-      '${keyPrefix}checkinStatsEnabled',
-      checkinStatsEnabled,
-    );
+    await Future.wait<Object?>(<Future<Object?>>[
+      prefs.setInt('${keyPrefix}defaultDurationMinutes', defaultDurationMinutes),
+      prefs.setString('${keyPrefix}snapGranularity', snapGranularity),
+      prefs.setInt('${keyPrefix}fixedSnapMinutes', fixedSnapMinutes),
+      prefs.setString('${keyPrefix}timelineRange', timelineRange),
+      _writeInt(prefs, 'customStartHour', customStartHour),
+      _writeInt(prefs, 'customEndHour', customEndHour),
+      prefs.setInt('${keyPrefix}firstDayOfWeek', firstDayOfWeek),
+      prefs.setString('${keyPrefix}themeMode', themeMode),
+      prefs.setInt('${keyPrefix}defaultEventColor', defaultEventColor),
+      prefs.setDouble('${keyPrefix}zoomLevel', zoomLevel),
+      prefs.setString('${keyPrefix}blockIconMode', blockIconMode),
+      prefs.setString('${keyPrefix}deckColorStyle', deckColorStyle),
+      prefs.setBool(
+        '${keyPrefix}timelineSwipeDayEnabled',
+        timelineSwipeDayEnabled,
+      ),
+      prefs.setString('${keyPrefix}textScaleMode', textScaleMode),
+      prefs.setBool('${keyPrefix}checkinStatsEnabled', checkinStatsEnabled),
+    ]);
   }
 
-  static void _writeInt(SharedPreferences prefs, String name, int? value) {
-    if (value == null) {
-      prefs.remove('$keyPrefix$name');
+  /// 差量持久化：仅并行写入较 [previous] 实际变更的字段，将单次设置的 I/O 次数从 15 降为 1。
+  Future<void> saveDiff(
+    SharedPreferences prefs,
+    AppSettings previous,
+  ) async {
+    final ops = <Future<Object?>>[];
+    if (defaultDurationMinutes != previous.defaultDurationMinutes) {
+      ops.add(
+        prefs.setInt(
+          '${keyPrefix}defaultDurationMinutes',
+          defaultDurationMinutes,
+        ),
+      );
+    }
+    if (snapGranularity != previous.snapGranularity) {
+      ops.add(prefs.setString('${keyPrefix}snapGranularity', snapGranularity));
+    }
+    if (fixedSnapMinutes != previous.fixedSnapMinutes) {
+      ops.add(prefs.setInt('${keyPrefix}fixedSnapMinutes', fixedSnapMinutes));
+    }
+    if (timelineRange != previous.timelineRange) {
+      ops.add(prefs.setString('${keyPrefix}timelineRange', timelineRange));
+    }
+    if (customStartHour != previous.customStartHour) {
+      ops.add(_writeInt(prefs, 'customStartHour', customStartHour));
+    }
+    if (customEndHour != previous.customEndHour) {
+      ops.add(_writeInt(prefs, 'customEndHour', customEndHour));
+    }
+    if (firstDayOfWeek != previous.firstDayOfWeek) {
+      ops.add(prefs.setInt('${keyPrefix}firstDayOfWeek', firstDayOfWeek));
+    }
+    if (themeMode != previous.themeMode) {
+      ops.add(prefs.setString('${keyPrefix}themeMode', themeMode));
+    }
+    if (defaultEventColor != previous.defaultEventColor) {
+      ops.add(prefs.setInt('${keyPrefix}defaultEventColor', defaultEventColor));
+    }
+    if (zoomLevel != previous.zoomLevel) {
+      ops.add(prefs.setDouble('${keyPrefix}zoomLevel', zoomLevel));
+    }
+    if (blockIconMode != previous.blockIconMode) {
+      ops.add(prefs.setString('${keyPrefix}blockIconMode', blockIconMode));
+    }
+    if (deckColorStyle != previous.deckColorStyle) {
+      ops.add(prefs.setString('${keyPrefix}deckColorStyle', deckColorStyle));
+    }
+    if (timelineSwipeDayEnabled != previous.timelineSwipeDayEnabled) {
+      ops.add(
+        prefs.setBool(
+          '${keyPrefix}timelineSwipeDayEnabled',
+          timelineSwipeDayEnabled,
+        ),
+      );
+    }
+    if (textScaleMode != previous.textScaleMode) {
+      ops.add(prefs.setString('${keyPrefix}textScaleMode', textScaleMode));
+    }
+    if (checkinStatsEnabled != previous.checkinStatsEnabled) {
+      ops.add(
+        prefs.setBool(
+          '${keyPrefix}checkinStatsEnabled',
+          checkinStatsEnabled,
+        ),
+      );
+    }
+    if (ops.isEmpty) return;
+    if (ops.length == 1) {
+      await ops.first;
     } else {
-      prefs.setInt('$keyPrefix$name', value);
+      await Future.wait<Object?>(ops);
     }
   }
 
-  /// JSON 导出里的 settings 节（§5.4）
-  Map<String, Object> toJsonMap() => <String, Object>{
+  static Future<bool> _writeInt(
+    SharedPreferences prefs,
+    String name,
+    int? value,
+  ) {
+    if (value == null) {
+      return prefs.remove('$keyPrefix$name');
+    }
+    return prefs.setInt('$keyPrefix$name', value);
+  }
+
+  /// JSON 导出与完整备份里的全部 15 项设置字段（§5.4）
+  Map<String, Object?> toJsonMap() => <String, Object?>{
     'defaultDurationMinutes': defaultDurationMinutes,
     'snapGranularity': snapGranularity,
     'fixedSnapMinutes': fixedSnapMinutes,
     'timelineRange': timelineRange,
+    if (customStartHour != null) 'customStartHour': customStartHour,
+    if (customEndHour != null) 'customEndHour': customEndHour,
+    'firstDayOfWeek': firstDayOfWeek,
     'themeMode': themeMode,
+    'defaultEventColor': defaultEventColor,
+    'zoomLevel': zoomLevel,
+    'blockIconMode': blockIconMode,
+    'deckColorStyle': deckColorStyle,
     'timelineSwipeDayEnabled': timelineSwipeDayEnabled,
     'textScaleMode': textScaleMode,
     'checkinStatsEnabled': checkinStatsEnabled,
   };
+
+  /// 从 JSON 映射安全反序列化全部 15 项设置，字段缺失或非法时回退至 [fallback]。
+  static AppSettings fromJsonMap(
+    Map<String, Object?> json, {
+    AppSettings fallback = const AppSettings(),
+  }) {
+    int? parseOptionalHour(Object? raw, int min, int max) {
+      if (raw is! num) return null;
+      return raw.toInt().clamp(min, max);
+    }
+
+    final rawDuration = (json['defaultDurationMinutes'] as num?)?.toInt();
+    final duration = rawDuration != null
+        ? rawDuration.clamp(5, 120)
+        : fallback.defaultDurationMinutes;
+
+    final rawSnapMode = json['snapGranularity'] as String?;
+    final snapMode =
+        (rawSnapMode == 'fixed' || rawSnapMode == 'zoom_based')
+        ? rawSnapMode!
+        : fallback.snapGranularity;
+
+    final rawFixedSnap = (json['fixedSnapMinutes'] as num?)?.toInt();
+    final fixedSnap =
+        (rawFixedSnap == 5 ||
+            rawFixedSnap == 10 ||
+            rawFixedSnap == 15 ||
+            rawFixedSnap == 30)
+        ? rawFixedSnap!
+        : fallback.fixedSnapMinutes;
+
+    final rawRange = json['timelineRange'] as String?;
+    final timelineRange = (rawRange == 'full_24h' || rawRange == 'custom')
+        ? rawRange!
+        : fallback.timelineRange;
+
+    final startHour = json.containsKey('customStartHour')
+        ? parseOptionalHour(json['customStartHour'], 0, 23)
+        : fallback.customStartHour;
+    final endHour = json.containsKey('customEndHour')
+        ? parseOptionalHour(json['customEndHour'], 1, 24)
+        : fallback.customEndHour;
+    final safeStartHour =
+        (startHour != null && endHour != null && startHour >= endHour)
+        ? 8
+        : startHour;
+    final safeEndHour =
+        (startHour != null && endHour != null && startHour >= endHour)
+        ? 22
+        : endHour;
+
+    final rawFirstDay = (json['firstDayOfWeek'] as num?)?.toInt();
+    final firstDayOfWeek = rawFirstDay != null
+        ? rawFirstDay.clamp(1, 7)
+        : fallback.firstDayOfWeek;
+
+    final rawTheme = json['themeMode'] as String?;
+    final themeMode =
+        (rawTheme == 'light' || rawTheme == 'dark' || rawTheme == 'system')
+        ? rawTheme!
+        : fallback.themeMode;
+
+    final rawColor = json['defaultEventColor'];
+    final defaultEventColor = rawColor is num
+        ? rawColor.toInt()
+        : (rawColor is String
+              ? (int.tryParse(rawColor.replaceFirst('0x', ''), radix: 16) ??
+                    fallback.defaultEventColor)
+              : fallback.defaultEventColor);
+
+    final rawZoom = (json['zoomLevel'] as num?)?.toDouble();
+    final zoomLevel = (rawZoom != null && rawZoom.isFinite)
+        ? rawZoom.clamp(0.38, 3.5)
+        : fallback.zoomLevel;
+
+    final rawBlockIcon = json['blockIconMode'] as String?;
+    final blockIconMode =
+        (rawBlockIcon == 'none' ||
+            rawBlockIcon == 'svg' ||
+            rawBlockIcon == 'emoji')
+        ? rawBlockIcon!
+        : fallback.blockIconMode;
+
+    final rawDeckStyle = json['deckColorStyle'] as String?;
+    final deckColorStyle =
+        (rawDeckStyle == 'sidebar_classic' ||
+            rawDeckStyle == 'soft_pastel' ||
+            rawDeckStyle == 'accent_border')
+        ? rawDeckStyle!
+        : fallback.deckColorStyle;
+
+    final timelineSwipeDayEnabled = json['timelineSwipeDayEnabled'] is bool
+        ? json['timelineSwipeDayEnabled']! as bool
+        : fallback.timelineSwipeDayEnabled;
+
+    final rawTextScale = json['textScaleMode'] as String?;
+    final textScaleMode =
+        (rawTextScale == 'system' ||
+            rawTextScale == 'standard' ||
+            rawTextScale == 'large')
+        ? rawTextScale!
+        : fallback.textScaleMode;
+
+    final checkinStatsEnabled = json['checkinStatsEnabled'] is bool
+        ? json['checkinStatsEnabled']! as bool
+        : fallback.checkinStatsEnabled;
+
+    return AppSettings(
+      defaultDurationMinutes: duration,
+      snapGranularity: snapMode,
+      fixedSnapMinutes: fixedSnap,
+      timelineRange: timelineRange,
+      customStartHour: safeStartHour,
+      customEndHour: safeEndHour,
+      firstDayOfWeek: firstDayOfWeek,
+      themeMode: themeMode,
+      defaultEventColor: defaultEventColor,
+      zoomLevel: zoomLevel,
+      blockIconMode: blockIconMode,
+      deckColorStyle: deckColorStyle,
+      timelineSwipeDayEnabled: timelineSwipeDayEnabled,
+      textScaleMode: textScaleMode,
+      checkinStatsEnabled: checkinStatsEnabled,
+    );
+  }
 
   AppSettings copyWith({
     int? defaultDurationMinutes,

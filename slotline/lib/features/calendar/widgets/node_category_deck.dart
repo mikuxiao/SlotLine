@@ -17,6 +17,7 @@ import '../../../core/widgets/ui_scale.dart';
 import '../../../data/models/event_axis_models.dart';
 import '../../../data/models/event_model.dart';
 import '../../../providers/event_axis_provider.dart';
+import '../../../providers/events_provider.dart';
 import '../../../providers/settings_provider.dart';
 import 'behavior_chain_view.dart';
 import 'node_editor_sheet.dart';
@@ -60,129 +61,6 @@ class SwipeNodeDeckController {
   void close() => _closeHandler?.call();
 }
 
-/// 当在「时段」或「行为链」视图选中单个节点聚焦时，在日期栏下方展示激活胶囊。
-class ActiveDeckFilterBar extends ConsumerWidget {
-  const ActiveDeckFilterBar({
-    super.key,
-    required this.viewMode,
-    required this.day,
-    required this.onOpenDeck,
-  });
-
-  final TimelineViewMode viewMode;
-  final DateTime day;
-  final VoidCallback onOpenDeck;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    if (!viewMode.isChecklist) {
-      return const SizedBox.shrink();
-    }
-
-    final activeNodeKey = ref.watch(activeUnifiedNodeKeyProvider);
-    if (activeNodeKey == null) return const SizedBox.shrink();
-
-    ref.watch(eventAxisProvider);
-    final allNodes = ref
-        .read(eventAxisProvider.notifier)
-        .resolveUnifiedFlowNodes(day);
-    final node = allNodes.where((n) => n.nodeKey == activeNodeKey).firstOrNull;
-    if (node == null) return const SizedBox.shrink();
-
-    final colorStyle = DeckColorStyle.fromStorageKey(
-      ref.watch(settingsProvider.select((s) => s.deckColorStyle)),
-    );
-    final scheme = Theme.of(context).colorScheme;
-    final dark = context.isDark;
-    final theme = Theme.of(context);
-
-    final base = Color(node.colorArgb);
-    final visual = AppColors.resolveDeckVisual(
-      style: colorStyle,
-      accent: base,
-      dark: dark,
-      selected: false,
-      scheme: scheme,
-    );
-    final bgColor = visual.fill;
-    final fgColor = visual.textColor;
-    final icon = periodSlotIconAt(node.iconIndex);
-    final label = node.isPeriod
-        ? '${node.title} · ${node.rangeLabel}'
-        : '${node.title} · 无时段';
-
-    return Padding(
-      key: const Key('activeDeckFilterBar'),
-      padding: const EdgeInsets.fromLTRB(
-        AppConstants.lg,
-        6,
-        AppConstants.lg,
-        2,
-      ),
-      child: Row(
-        children: <Widget>[
-          Flexible(
-            child: Material(
-              color: bgColor,
-              borderRadius: BorderRadius.circular(999),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                key: const Key('activeDeckFilterChip'),
-                onTap: onOpenDeck,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 6,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Icon(icon, size: 15, color: visual.iconColor),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.labelMedium?.copyWith(
-                            fontWeight: FontWeight.w600,
-                            color: fgColor,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 2),
-                      Icon(
-                        Icons.arrow_drop_down_rounded,
-                        size: 18,
-                        color: fgColor,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          TextButton(
-            key: const Key('activeDeckClearFilterBtn'),
-            style: TextButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              minimumSize: const Size(48, 32),
-              foregroundColor: scheme.primary,
-            ),
-            onPressed: () {
-              unawaited(HapticFeedback.selectionClick());
-              ref.read(activeUnifiedNodeKeyProvider.notifier).state = null;
-            },
-            child: const Text('显示全部'),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 /// 无静止把手的 1:1 全区域右滑弹性形变叠加层：
 /// - 空闲态完全隐身，左侧不留任何静态把手；
 /// - 在「时段 / 行为链」视图非卡片区域向右拖动时，胶囊把手随手指从左边缘弹出并平滑形变为左下角叠层卡片面板；
@@ -191,18 +69,23 @@ class InteractiveSwipeNodeDeck extends ConsumerStatefulWidget {
   const InteractiveSwipeNodeDeck({
     super.key,
     required this.viewMode,
-    required this.day,
-    required this.dayEvents,
+    this.day,
+    this.dayEvents,
     required this.enabled,
+    this.swipeDragEnabled = true,
     required this.child,
     this.controller,
     this.onSwipeLeft,
   });
 
   final TimelineViewMode viewMode;
-  final DateTime day;
-  final List<Event> dayEvents;
+  final DateTime? day;
+  final List<Event>? dayEvents;
   final bool enabled;
+
+  /// 是否允许在内容区通过水平拖拽手势拉出面板/触发左滑；
+  /// 当页内开启「左右滑动切天」时置 false，避免与子级 PageView 争夺水平手势竞技场导致起手吃位移。
+  final bool swipeDragEnabled;
   final Widget child;
   final SwipeNodeDeckController? controller;
   final VoidCallback? onSwipeLeft;
@@ -230,6 +113,8 @@ class _InteractiveSwipeNodeDeckState
   bool _isDragging = false;
   bool _dragAccepted = false;
   bool _crossedMorphHaptic = false;
+  bool _overlayMounted = false;
+  bool _popBlocked = false;
   double _anchorY = 0;
   double _accumDx = 0;
   double? _dragStartX;
@@ -238,12 +123,23 @@ class _InteractiveSwipeNodeDeckState
   bool _manageMode = false;
   String? _colorPickerEntryId;
 
+  // 缓存 _DeckData：弹簧动画 60/120Hz 期间 0 次重复分组与排序
+  DateTime? _deckCacheDay;
+  List<Event>? _deckCacheEvents;
+  EventAxisState? _deckCacheAxis;
+  DeckColorStyle? _deckCacheStyle;
+  String? _deckCacheActiveKey;
+  bool? _deckCacheManageMode;
+  _DeckData? _cachedDeckData;
+
   bool get _supportsDeck => widget.viewMode.isChecklist;
 
   bool get _supportsSwipeLeft => widget.onSwipeLeft != null;
 
   bool get _contentDragEnabled =>
-      widget.enabled && (_supportsDeck || _supportsSwipeLeft);
+      widget.enabled &&
+      widget.swipeDragEnabled &&
+      (_supportsDeck || _supportsSwipeLeft);
 
   bool get _isVisuallyActive => _motion.value > 0.002 || _isDragging;
 
@@ -282,11 +178,23 @@ class _InteractiveSwipeNodeDeckState
     super.dispose();
   }
 
+  void _syncOverlayVisibility() {
+    final nextMounted = _supportsDeck && _isVisuallyActive;
+    final nextBlocked = nextMounted && _motion.value > 0.5;
+    if (nextMounted != _overlayMounted || nextBlocked != _popBlocked) {
+      _overlayMounted = nextMounted;
+      _popBlocked = nextBlocked;
+      if (mounted) setState(() {});
+    }
+  }
+
   void _onMotionChanged() {
     if (!_isDragging && _motion.value <= 0.0001) {
       _anchorY = 0;
     }
-    if (mounted) setState(() {});
+    // 仅在浮层挂载/卸载或返回键拦截状态跨阈值时才触发外层 setState，
+    // 整个拖动与 420ms 弹簧动画期间 0 次外层重建。
+    _syncOverlayVisibility();
   }
 
   void _snapClosedImmediate() {
@@ -294,6 +202,7 @@ class _InteractiveSwipeNodeDeckState
     _dragAccepted = false;
     _anchorY = 0;
     _motion.value = 0.0;
+    _syncOverlayVisibility();
   }
 
   Motion _springFor(BuildContext context, {required bool opening}) {
@@ -328,14 +237,27 @@ class _InteractiveSwipeNodeDeckState
     }
     _motion.motion = _springFor(context, opening: true);
     _motion.animateTo(1.0, withVelocity: velocityProgressPerSec);
+    _syncOverlayVisibility();
   }
 
   void _closeWithSpring({double velocityProgressPerSec = 0}) {
     if (!mounted) return;
+    if (!_isVisuallyActive &&
+        _motion.value <= 0.0001 &&
+        !_manageMode &&
+        _colorPickerEntryId == null) {
+      return;
+    }
+    final resetUi = _manageMode || _colorPickerEntryId != null;
     _manageMode = false;
     _colorPickerEntryId = null;
     _motion.motion = _springFor(context, opening: false);
     _motion.animateTo(0.0, withVelocity: velocityProgressPerSec);
+    if (resetUi) {
+      setState(() {});
+    } else {
+      _syncOverlayVisibility();
+    }
   }
 
   void _onPointerDown(PointerDownEvent event) {
@@ -403,6 +325,7 @@ class _InteractiveSwipeNodeDeckState
       unawaited(HapticFeedback.selectionClick());
     }
     _motion.value = next;
+    _syncOverlayVisibility();
   }
 
   void _onContentDragEnd(DragEndDetails details) {
@@ -465,6 +388,7 @@ class _InteractiveSwipeNodeDeckState
       1.0,
     );
     _motion.value = next;
+    _syncOverlayVisibility();
   }
 
   void _onOverlayDragEnd(DragEndDetails details) {
@@ -481,9 +405,13 @@ class _InteractiveSwipeNodeDeckState
 
   @override
   Widget build(BuildContext context) {
-    final p = _motion.value.clamp(0.0, 1.0);
-    final isOpen = _motion.value > 0.5;
     final showOverlay = _supportsDeck && _isVisuallyActive;
+    _overlayMounted = showOverlay;
+    final isPopBlocked = showOverlay && _motion.value > 0.5;
+    _popBlocked = isPopBlocked;
+
+    // 浮层处于挂载状态时在此处统一计算/复用 _DeckData，避免 120Hz 动画 builder 每帧重跑业务分组
+    final deckData = showOverlay ? _collectDeckData() : null;
 
     final bodyWithGesture = Listener(
       behavior: HitTestBehavior.translucent,
@@ -509,9 +437,9 @@ class _InteractiveSwipeNodeDeckState
     // 始终维持 PopScope -> LayoutBuilder -> Stack 稳定树结构，
     // 防止从 0 启动拖拽激活叠层时销毁外层 GestureDetector 触发 cancel。
     return PopScope(
-      canPop: !showOverlay || !isOpen,
+      canPop: !isPopBlocked,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && showOverlay && isOpen) {
+        if (!didPop && _overlayMounted && _motion.value > 0.5) {
           _closeWithSpring();
         }
       },
@@ -522,8 +450,21 @@ class _InteractiveSwipeNodeDeckState
             fit: StackFit.expand,
             children: <Widget>[
               bodyWithGesture,
-              if (showOverlay) _buildScrimLayer(context, p, isOpen),
-              if (showOverlay) _buildMorphingDeckLayer(context, size, p),
+              if (showOverlay && deckData != null)
+                AnimatedBuilder(
+                  animation: _motion,
+                  builder: (context, _) {
+                    final p = _motion.value.clamp(0.0, 1.0);
+                    final isOpen = _motion.value > 0.5;
+                    return Stack(
+                      fit: StackFit.expand,
+                      children: <Widget>[
+                        _buildScrimLayer(context, p, isOpen),
+                        _buildMorphingDeckLayer(context, size, p, deckData),
+                      ],
+                    );
+                  },
+                ),
             ],
           );
         },
@@ -557,13 +498,14 @@ class _InteractiveSwipeNodeDeckState
     BuildContext context,
     Size viewport,
     double p,
+    _DeckData deckData,
   ) {
-    final scheme = Theme.of(context).colorScheme;
-    final dark = context.isDark;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
     final minTarget = UiScale.minTouchTargetOf(context);
     final bottomGap = math.max(82.0, minTarget + 24.0);
 
-    final deckData = _collectDeckData();
     final emptyHintHeight = deckData.editableEntries.isEmpty ? 52.0 : 0.0;
     final naturalContentHeight = _manageMode
         ? (deckData.pinnedEntries.length * 64.0 +
@@ -643,94 +585,106 @@ class _InteractiveSwipeNodeDeckState
     final contentOpacity = ((stage2Raw - 0.18) / 0.34).clamp(0.0, 1.0);
     final iconScale = lerpDouble(0.62, 1.06, stage1Curve)!;
 
+    final Widget panelBody = OverflowBox(
+      alignment: Alignment.topLeft,
+      minWidth: deckWidth,
+      maxWidth: deckWidth,
+      minHeight: deckHeight,
+      maxHeight: deckHeight,
+      child: Transform.scale(
+        scale: lerpDouble(0.92, 1.0, morphT)!,
+        alignment: Alignment.topLeft,
+        child: RepaintBoundary(
+          child: _buildDeckPanelBody(
+            context: context,
+            deckData: deckData,
+            spreadFactor: lerpDouble(0.76, 1.0, morphT)!,
+          ),
+        ),
+      ),
+    );
+
+    Widget materialShell = GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onHorizontalDragStart: _manageMode ? null : _onOverlayDragStart,
+      onHorizontalDragUpdate: _manageMode ? null : _onOverlayDragUpdate,
+      onHorizontalDragEnd: _manageMode ? null : _onOverlayDragEnd,
+      onHorizontalDragCancel: _manageMode
+          ? null
+          : () {
+              _isDragging = false;
+              if (_motion.value < 0.65) _closeWithSpring();
+            },
+      child: Material(
+        key: const ValueKey<String>('nodeCategoryDeckPanel'),
+        animationDuration: Duration.zero,
+        color: containerColor,
+        elevation: lerpDouble(4, 10, morphT)!,
+        shadowColor: Colors.black.withValues(alpha: dark ? 0.44 : 0.18),
+        shape: RoundedRectangleBorder(
+          borderRadius: borderRadius,
+          side: BorderSide(
+            color: scheme.outlineVariant.withValues(
+              alpha: lerpDouble(0.55, 0.78, morphT)!,
+            ),
+            width: 0.9,
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            // 过渡期胶囊层叠图标（随形变展开淡出）
+            if (pillIconOpacity > 0.01)
+              IgnorePointer(
+                child: Center(
+                  child: Transform.scale(
+                    scale: iconScale,
+                    child: Icon(
+                      Icons.layers_outlined,
+                      size: 24,
+                      color: scheme.primary.withValues(alpha: pillIconOpacity),
+                    ),
+                  ),
+                ),
+              ),
+            // 目标悬浮叠层卡片面板内容（满不透明时跳过 Opacity，彻底避免常驻 saveLayer）
+            if (contentOpacity > 0.01)
+              IgnorePointer(
+                ignoring: p < 0.55,
+                child: contentOpacity >= 0.999
+                    ? panelBody
+                    : Opacity(opacity: contentOpacity, child: panelBody),
+              ),
+          ],
+        ),
+      ),
+    );
+
+    // 仅在阶段 1 胶囊淡入时套外层 Opacity（此时 contentOpacity == 0），永不与内层嵌套 saveLayer
+    if (shellOpacity < 0.999) {
+      materialShell = Opacity(opacity: shellOpacity, child: materialShell);
+    }
+
     return Positioned(
       left: currentRect.left,
       top: currentRect.top,
       width: math.max(1.0, currentRect.width),
       height: math.max(1.0, currentRect.height),
-      child: Opacity(
-        opacity: shellOpacity,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onHorizontalDragStart: _manageMode ? null : _onOverlayDragStart,
-          onHorizontalDragUpdate: _manageMode ? null : _onOverlayDragUpdate,
-          onHorizontalDragEnd: _manageMode ? null : _onOverlayDragEnd,
-          onHorizontalDragCancel: _manageMode
-              ? null
-              : () {
-                  _isDragging = false;
-                  if (_motion.value < 0.65) _closeWithSpring();
-                },
-          child: Material(
-            key: const ValueKey<String>('nodeCategoryDeckPanel'),
-            // 关闭 Material 默认 200ms 隐式动画，避免逐帧弹簧形变时 shape 被反复打断导致圆角滞后
-            animationDuration: Duration.zero,
-            color: containerColor,
-            elevation: lerpDouble(4, 10, morphT)!,
-            shadowColor: Colors.black.withValues(alpha: dark ? 0.44 : 0.18),
-            shape: RoundedRectangleBorder(
-              borderRadius: borderRadius,
-              side: BorderSide(
-                color: scheme.outlineVariant.withValues(
-                  alpha: lerpDouble(0.55, 0.78, morphT)!,
-                ),
-                width: 0.9,
-              ),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: Stack(
-              fit: StackFit.expand,
-              children: <Widget>[
-                // 过渡期胶囊层叠图标（随形变展开淡出）
-                if (pillIconOpacity > 0.01)
-                  IgnorePointer(
-                    child: Center(
-                      child: Opacity(
-                        opacity: pillIconOpacity,
-                        child: Transform.scale(
-                          scale: iconScale,
-                          child: Icon(
-                            Icons.layers_outlined,
-                            size: 24,
-                            color: scheme.primary,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                // 目标悬浮叠层卡片面板内容（以目标宽度固定排版 + 裁剪缩放，防止过渡途中布局溢出）
-                if (contentOpacity > 0.01)
-                  IgnorePointer(
-                    ignoring: p < 0.55,
-                    child: Opacity(
-                      opacity: contentOpacity,
-                      child: OverflowBox(
-                        alignment: Alignment.topLeft,
-                        minWidth: deckWidth,
-                        maxWidth: deckWidth,
-                        minHeight: deckHeight,
-                        maxHeight: deckHeight,
-                        child: Transform.scale(
-                          scale: lerpDouble(0.92, 1.0, morphT)!,
-                          alignment: Alignment.topLeft,
-                          child: _buildDeckPanelBody(
-                            context: context,
-                            deckData: deckData,
-                            spreadFactor: lerpDouble(0.76, 1.0, morphT)!,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ),
+      child: materialShell,
     );
   }
 
+  DateTime _readDay() => widget.day ?? ref.read(currentDateProvider);
+
+  List<Event> _readDayEvents(DateTime day) =>
+      widget.dayEvents ?? (ref.read(eventsProvider(day)).value ?? const <Event>[]);
+
   _DeckData _collectDeckData() {
+    final DateTime day = widget.day ?? ref.watch(currentDateProvider);
+    final dayEvents =
+        widget.dayEvents ??
+        (ref.watch(eventsProvider(day)).value ?? const <Event>[]);
     final axisState = ref.watch(eventAxisProvider);
     final axisNotifier = ref.read(eventAxisProvider.notifier);
     final colorStyle = DeckColorStyle.fromStorageKey(
@@ -738,9 +692,20 @@ class _InteractiveSwipeNodeDeckState
     );
     final activeNodeKey = ref.watch(activeUnifiedNodeKeyProvider);
 
-    final unifiedNodes = axisNotifier.resolveUnifiedFlowNodes(widget.day);
+    final cached = _cachedDeckData;
+    if (cached != null &&
+        _deckCacheDay == day &&
+        identical(_deckCacheEvents, dayEvents) &&
+        identical(_deckCacheAxis, axisState) &&
+        _deckCacheStyle == colorStyle &&
+        _deckCacheActiveKey == activeNodeKey &&
+        _deckCacheManageMode == _manageMode) {
+      return cached;
+    }
+
+    final unifiedNodes = axisNotifier.resolveUnifiedFlowNodes(day);
     final grouped = EventAxisNotifier.groupEventsByUnifiedNodes(
-      widget.dayEvents,
+      dayEvents,
       unifiedNodes,
       axisState,
     );
@@ -793,7 +758,7 @@ class _InteractiveSwipeNodeDeckState
         id: null,
         title: '全部节点',
         subtitle:
-            '${widget.dayEvents.length} 条日程 · $activePeriodsCount 时段 · $activeTriggersCount 触发器',
+            '${dayEvents.length} 条日程 · $activePeriodsCount 时段 · $activeTriggersCount 触发器',
         icon: Icons.layers_outlined,
       ),
     ];
@@ -805,7 +770,7 @@ class _InteractiveSwipeNodeDeckState
             : buildTriggerEntry(node.triggerNode!),
     ];
 
-    return _DeckData(
+    final result = _DeckData(
       headerTitle: '节点面板',
       addTooltip: '新建节点',
       manageTooltip: _manageMode ? '完成编辑' : '编辑排序',
@@ -814,6 +779,14 @@ class _InteractiveSwipeNodeDeckState
       pinnedEntries: pinnedEntries,
       editableEntries: editableEntries,
     );
+    _deckCacheDay = day;
+    _deckCacheEvents = dayEvents;
+    _deckCacheAxis = axisState;
+    _deckCacheStyle = colorStyle;
+    _deckCacheActiveKey = activeNodeKey;
+    _deckCacheManageMode = _manageMode;
+    _cachedDeckData = result;
+    return result;
   }
 
   Widget _buildDeckPanelBody({
@@ -823,9 +796,13 @@ class _InteractiveSwipeNodeDeckState
   }) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final dark = context.isDark;
-    final animDuration = AppMotion.resolve(context, AppMotion.medium);
-    final disableAnim = MediaQuery.disableAnimationsOf(context);
+    final dark = theme.brightness == Brightness.dark;
+    // 拖动或弹簧形变进行期间禁用子卡隐式动画，彻底消除与 SingleMotionController 互搏
+    final isMorphing = _isDragging || _motion.isAnimating;
+    final animDuration = isMorphing
+        ? Duration.zero
+        : AppMotion.resolve(context, AppMotion.medium);
+    final disableAnim = isMorphing || MediaQuery.disableAnimationsOf(context);
 
     final layout = deckData.computeLayout(spreadFactor: spreadFactor);
 
@@ -951,7 +928,7 @@ class _InteractiveSwipeNodeDeckState
                     _buildEmptyEditableHint(theme, scheme),
                 ] else ...<Widget>[
                   AnimatedContainer(
-                    duration: _isDragging ? Duration.zero : animDuration,
+                    duration: animDuration,
                     curve: AppMotion.emphasized,
                     height: layout.totalHeight,
                     child: Stack(
@@ -1465,7 +1442,7 @@ class _InteractiveSwipeNodeDeckState
 
     return AnimatedPositioned(
       key: ValueKey<String>('nodeDeckCard-${entry.id ?? "all"}'),
-      duration: _isDragging ? Duration.zero : animDuration,
+      duration: animDuration,
       curve: AppMotion.emphasized,
       left: 0,
       right: 0,
@@ -1533,6 +1510,7 @@ class _InteractiveSwipeNodeDeckState
 
   Future<void> _openTemplatesFromDeck() async {
     if (!mounted) return;
+    final day = _readDay();
     final messenger = ScaffoldMessenger.of(context);
     final target = UiScale.minTouchTargetOf(context);
     final inversePrimary = Theme.of(context).colorScheme.inversePrimary;
@@ -1540,7 +1518,7 @@ class _InteractiveSwipeNodeDeckState
     await showChainTemplatesSheet(
       context: context,
       ref: ref,
-      day: widget.day,
+      day: day,
       onApplied: (tplName, previousSnapshot) {
         if (!mounted) return;
         final currentFocus = ref.read(activeUnifiedNodeKeyProvider);
@@ -1567,7 +1545,7 @@ class _InteractiveSwipeNodeDeckState
                       messenger.hideCurrentSnackBar();
                       ref
                           .read(eventAxisProvider.notifier)
-                          .restoreDay(widget.day, previousSnapshot);
+                          .restoreDay(day, previousSnapshot);
                     },
                     child: const Text('撤销'),
                   ),
@@ -1594,11 +1572,12 @@ class _InteractiveSwipeNodeDeckState
   }
 
   Future<void> _handleAddPressed() async {
+    final day = _readDay();
     final result = await showNodeEditorSheet(
       context: context,
       ref: ref,
-      day: widget.day,
-      dayEvents: widget.dayEvents,
+      day: day,
+      dayEvents: _readDayEvents(day),
     );
     if (!mounted ||
         result == null ||
@@ -1613,20 +1592,19 @@ class _InteractiveSwipeNodeDeckState
 
   Future<void> _editEntry(_DeckEntry entry) async {
     if (entry.periodSlot == null && entry.triggerNode == null) return;
+    final day = _readDay();
     final result = await showNodeEditorSheet(
       context: context,
       ref: ref,
-      day: widget.day,
-      dayEvents: widget.dayEvents,
+      day: day,
+      dayEvents: _readDayEvents(day),
       editingPeriodSlot: entry.periodSlot,
       editingTriggerNode: entry.triggerNode,
     );
     if (!mounted || result == null) return;
     if (result.action == NodeEditorAction.archived ||
         result.action == NodeEditorAction.deleted) {
-      final entryKeyId =
-          entry.periodSlot?.id ?? entry.triggerNode?.id;
-      if (entryKeyId != null && _colorPickerEntryId == entryKeyId) {
+      if (entry.id != null && _colorPickerEntryId == entry.id) {
         setState(() => _colorPickerEntryId = null);
       }
     }
@@ -1635,7 +1613,7 @@ class _InteractiveSwipeNodeDeckState
   void _reorderEditable(int oldIndex, int newIndex) {
     ref
         .read(eventAxisProvider.notifier)
-        .reorderUnifiedNodes(widget.day, oldIndex, newIndex);
+        .reorderUnifiedNodes(_readDay(), oldIndex, newIndex);
   }
 
   void _applyEntryColor(_DeckEntry entry, int colorArgb) {
@@ -1644,7 +1622,7 @@ class _InteractiveSwipeNodeDeckState
     if (entry.periodSlot != null) {
       axis.updatePeriodSlotColor(entry.periodSlot!.id, colorArgb);
     } else if (entry.triggerNode != null) {
-      axis.updateTriggerColor(widget.day, entry.triggerNode!.id, colorArgb);
+      axis.updateTriggerColor(_readDay(), entry.triggerNode!.id, colorArgb);
     }
   }
 
@@ -1659,7 +1637,7 @@ class _InteractiveSwipeNodeDeckState
       final ok = axis.setPeriodSlotArchived(slot.id, true);
       if (!ok) return;
       unawaited(HapticFeedback.lightImpact());
-      if (_colorPickerEntryId == slot.id) {
+      if (_colorPickerEntryId == 'p:${slot.id}') {
         setState(() => _colorPickerEntryId = null);
       }
       if (ref.read(activeUnifiedNodeKeyProvider) == 'p:${slot.id}') {
@@ -1697,9 +1675,10 @@ class _InteractiveSwipeNodeDeckState
 
     if (entry.triggerNode != null) {
       final node = entry.triggerNode!;
-      axis.setTriggerArchived(widget.day, node.id, true);
+      final day = _readDay();
+      axis.setTriggerArchived(day, node.id, true);
       unawaited(HapticFeedback.lightImpact());
-      if (_colorPickerEntryId == node.id) {
+      if (_colorPickerEntryId == 't:${node.id}') {
         setState(() => _colorPickerEntryId = null);
       }
       if (ref.read(activeUnifiedNodeKeyProvider) == 't:${node.id}') {
@@ -1724,7 +1703,7 @@ class _InteractiveSwipeNodeDeckState
                   ),
                   onPressed: () {
                     messenger.hideCurrentSnackBar();
-                    axis.setTriggerArchived(widget.day, node.id, false);
+                    axis.setTriggerArchived(day, node.id, false);
                   },
                   child: const Text('撤销'),
                 ),
@@ -1757,7 +1736,7 @@ class _DeckEntry {
 }
 
 class _DeckData {
-  const _DeckData({
+  _DeckData({
     required this.headerTitle,
     required this.addTooltip,
     required this.manageTooltip,
@@ -1765,7 +1744,10 @@ class _DeckData {
     required this.colorStyle,
     required this.pinnedEntries,
     required this.editableEntries,
-  });
+  }) : entries = List<_DeckEntry>.unmodifiable(<_DeckEntry>[
+         ...pinnedEntries,
+         ...editableEntries,
+       ]);
 
   final String headerTitle;
   final String addTooltip;
@@ -1774,13 +1756,11 @@ class _DeckData {
   final DeckColorStyle colorStyle;
   final List<_DeckEntry> pinnedEntries;
   final List<_DeckEntry> editableEntries;
+  final List<_DeckEntry> entries;
 
-  List<_DeckEntry> get entries => <_DeckEntry>[
-    ...pinnedEntries,
-    ...editableEntries,
-  ];
-
-  double get naturalCardsHeight => computeLayout(spreadFactor: 1.0).totalHeight;
+  double? _naturalCardsHeight;
+  double get naturalCardsHeight =>
+      _naturalCardsHeight ??= computeLayout(spreadFactor: 1.0).totalHeight;
 
   ({List<double> tops, List<double> heights, double totalHeight}) computeLayout({
     required double spreadFactor,

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -186,12 +187,12 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
   Future<void> _openEventEditor(Event event) async {
     ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
     if (_isEditing) {
-      await _commitEditor(continueFlow: false);
-      if (!mounted) return;
+      unawaited(_commitEditor(continueFlow: false));
     }
     if (_isBatchMode) {
       setState(_exitBatchMode);
     }
+    if (!mounted) return;
     await showEventEditorPage(context, event);
   }
 
@@ -347,39 +348,41 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
   Future<void> _batchMoveSelected(List<TriggerNode> allNodes) async {
     if (_selectedBatchIds.isEmpty || allNodes.isEmpty) return;
     final target = UiScale.minTouchTargetOf(context);
-    final chosenId = await showModalBottomSheet<String>(
+    final chosenId = await showAppFloatingPanel<String>(
       context: context,
-      useSafeArea: true,
-      sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
-          ? AnimationStyle.noAnimation
-          : null,
-      builder: (sheetContext) => Padding(
-        padding: const EdgeInsets.fromLTRB(
-          AppConstants.lg,
-          AppConstants.sm,
-          AppConstants.lg,
-          AppConstants.lg,
-        ),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              AppSheetHeader(
-                title: '移动 ${_selectedBatchIds.length} 项到触发点',
-                onClose: () => Navigator.of(sheetContext).pop(),
-              ),
-              for (final n in allNodes)
-                ListTile(
-                  key: ValueKey<String>('batchMoveTarget-${n.id}'),
-                  minTileHeight: target,
-                  leading: const Icon(Icons.drive_file_move_outline),
-                  title: Text(n.title),
-                  onTap: () => Navigator.of(sheetContext).pop(n.id),
-                ),
-            ],
+      barrierLabel: '关闭移动目标面板',
+      maxWidth: 360,
+      aboveBottomNav: true,
+      builder: (sheetContext) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          AppFloatingPanelHeader(
+            icon: Icons.drive_file_move_outline,
+            title: '移动 ${_selectedBatchIds.length} 项到触发点',
+            onClose: () => Navigator.of(sheetContext).pop(),
           ),
-        ),
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
+              child: AppFloatingPanelCard(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    for (final n in allNodes)
+                      ListTile(
+                        key: ValueKey<String>('batchMoveTarget-${n.id}'),
+                        minTileHeight: target,
+                        leading: const Icon(Icons.drive_file_move_outline),
+                        title: Text(n.title),
+                        onTap: () => Navigator.of(sheetContext).pop(n.id),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
     if (!mounted || chosenId == null) return;
@@ -393,9 +396,7 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
     if (_selectedBatchIds.isEmpty) return;
     final axis = ref.read(eventAxisProvider.notifier);
     final allDone = _selectedBatchIds.every(doneIds.contains);
-    for (final id in _selectedBatchIds) {
-      axis.setEventDone(id, !allDone);
-    }
+    axis.setEventsDone(_selectedBatchIds, !allDone);
     setState(_exitBatchMode);
   }
 
@@ -407,10 +408,9 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
         .where((e) => _selectedBatchIds.contains(e.id))
         .toList(growable: false);
     if (toDelete.isEmpty) return;
-    for (final ev in toDelete) {
-      await repo.deleteEvent(ev.id);
-      axis.unbindEvent(widget.day, ev.id);
-    }
+    final ids = toDelete.map((e) => e.id).toList(growable: false);
+    await repo.deleteEvents(ids);
+    axis.unbindEvents(widget.day, ids);
     if (!mounted) return;
     setState(_exitBatchMode);
     _showChainSnack(
@@ -1366,10 +1366,6 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
       metaColor = EventBlockStyle.metaColor(base, dark: dark);
     }
 
-    final meta = ref.watch(
-      itemMetaProvider.select((s) => s.metaFor(ItemRef.forEvent(event.id))),
-    );
-
     return InkWell(
       key: ValueKey<String>('chainActionTap-${event.id}'),
       borderRadius: BorderRadius.circular(_cardRadius),
@@ -1544,7 +1540,10 @@ class _BehaviorChainViewState extends ConsumerState<BehaviorChainView> {
                                 ],
                               ),
                             ],
-                            ItemMetaBadges(meta: meta, color: metaColor),
+                            _ChainEventMetaBadges(
+                              eventId: event.id,
+                              color: metaColor,
+                            ),
                           ],
                         ),
                       ),
@@ -1919,6 +1918,24 @@ class _ChainBatchActionBar extends StatelessWidget {
 }
 
 /// 行为链末尾虚线占位框绘制器（与时段视图保持同一套虚线规格）。
+class _ChainEventMetaBadges extends ConsumerWidget {
+  const _ChainEventMetaBadges({
+    required this.eventId,
+    required this.color,
+  });
+
+  final String eventId;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final meta = ref.watch(
+      itemMetaProvider.select((s) => s.metaFor(ItemRef.forEvent(eventId))),
+    );
+    return ItemMetaBadges(meta: meta, color: color);
+  }
+}
+
 class _ChainDashedRRectPainter extends CustomPainter {
   const _ChainDashedRRectPainter({
     required this.color,
@@ -1930,29 +1947,56 @@ class _ChainDashedRRectPainter extends CustomPainter {
   final double radius;
   final double strokeWidth;
 
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = strokeWidth
-      ..style = PaintingStyle.stroke;
+  static const int _maxCacheEntries = 24;
+  static final LinkedHashMap<(int, int, double, double), Path> _pathCache =
+      LinkedHashMap<(int, int, double, double), Path>();
+
+  static Path _resolveDashedPath(Size size, double radius, double strokeWidth) {
+    final key = (
+      (size.width * 10).round(),
+      (size.height * 10).round(),
+      radius,
+      strokeWidth,
+    );
+    final cached = _pathCache.remove(key);
+    if (cached != null) {
+      _pathCache[key] = cached;
+      return cached;
+    }
 
     final rrect = RRect.fromRectAndRadius(
       Offset.zero & size,
       Radius.circular(radius),
     ).deflate(strokeWidth / 2);
-    final path = Path()..addRRect(rrect);
+    final basePath = Path()..addRRect(rrect);
+    final dashedPath = Path();
 
     const dashWidth = 5.0;
     const dashGap = 4.0;
-    for (final metric in path.computeMetrics()) {
+    for (final metric in basePath.computeMetrics()) {
       var distance = 0.0;
       while (distance < metric.length) {
         final end = math.min(distance + dashWidth, metric.length);
-        canvas.drawPath(metric.extractPath(distance, end), paint);
+        dashedPath.addPath(metric.extractPath(distance, end), Offset.zero);
         distance += dashWidth + dashGap;
       }
     }
+
+    _pathCache[key] = dashedPath;
+    while (_pathCache.length > _maxCacheEntries) {
+      _pathCache.remove(_pathCache.keys.first);
+    }
+    return dashedPath;
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = strokeWidth
+      ..style = PaintingStyle.stroke;
+    canvas.drawPath(_resolveDashedPath(size, radius, strokeWidth), paint);
   }
 
   @override

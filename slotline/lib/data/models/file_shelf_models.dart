@@ -71,6 +71,8 @@ class ShelfTodo {
     this.notes,
     this.location,
     this.linkedEventId,
+    this.challengeDate,
+    this.challengeOrder = 0,
     this.sortOrder = 0,
     required this.createdAt,
   });
@@ -84,6 +86,10 @@ class ShelfTodo {
   final String? notes;
   final String? location;
   final String? linkedEventId;
+  /// 加入「今日挑战」的本地日期键（`YYYY-MM-DD`）；`null` 表示未加入任何日期的挑战。
+  final String? challengeDate;
+  /// 在「今日挑战」面板中的展示顺序。
+  final int challengeOrder;
   final int sortOrder;
   final DateTime createdAt;
 
@@ -102,6 +108,9 @@ class ShelfTodo {
     bool clearLocation = false,
     String? linkedEventId,
     bool clearLinkedEventId = false,
+    String? challengeDate,
+    bool clearChallengeDate = false,
+    int? challengeOrder,
     int? sortOrder,
     DateTime? createdAt,
   }) => ShelfTodo(
@@ -116,6 +125,10 @@ class ShelfTodo {
     linkedEventId: clearLinkedEventId
         ? null
         : (linkedEventId ?? this.linkedEventId),
+    challengeDate: clearChallengeDate
+        ? null
+        : (challengeDate ?? this.challengeDate),
+    challengeOrder: challengeOrder ?? this.challengeOrder,
     sortOrder: sortOrder ?? this.sortOrder,
     createdAt: createdAt ?? this.createdAt,
   );
@@ -130,6 +143,8 @@ class ShelfTodo {
     if (notes != null) 'notes': notes,
     if (location != null) 'location': location,
     if (linkedEventId != null) 'linkedEventId': linkedEventId,
+    if (challengeDate != null) 'challengeDate': challengeDate,
+    if (challengeOrder != 0) 'challengeOrder': challengeOrder,
     'sortOrder': sortOrder,
     'createdAt': createdAt.toIso8601String(),
   };
@@ -145,11 +160,226 @@ class ShelfTodo {
     notes: json['notes'] as String?,
     location: json['location'] as String?,
     linkedEventId: json['linkedEventId'] as String?,
+    challengeDate: json['challengeDate'] as String?,
+    challengeOrder: (json['challengeOrder'] as num?)?.toInt() ?? 0,
     sortOrder: (json['sortOrder'] as num?)?.toInt() ?? 0,
     createdAt:
         DateTime.tryParse((json['createdAt'] as String?) ?? '') ??
         DateTime.fromMillisecondsSinceEpoch(0),
   );
+}
+
+/// 「今日挑战」按所属文件夹路径归组后的目录树分组。
+class ChallengePathGroup {
+  ChallengePathGroup({
+    required this.folderId,
+    required this.breadcrumbs,
+    required this.pathLabel,
+    required this.todos,
+    int? doneCount,
+  }) : doneCount = doneCount ?? _countDone(todos);
+
+  static int _countDone(List<ShelfTodo> items) {
+    var count = 0;
+    for (final t in items) {
+      if (t.done) count++;
+    }
+    return count;
+  }
+
+  /// 归属文件夹 ID；`null` 表示文件栏根目录。
+  final String? folderId;
+
+  /// 自顶向下的完整祖先目录链（根目录为空列表）。
+  final List<ShelfFolder> breadcrumbs;
+
+  /// 完整路径展示文本（如 `高数 / 第三章` 或 `文件栏（根目录）`）。
+  final String pathLabel;
+
+  /// 该路径下加入今日挑战的待办列表（保持加入顺序）。
+  final List<ShelfTodo> todos;
+
+  ShelfFolder? get leafFolder => breadcrumbs.isEmpty ? null : breadcrumbs.last;
+
+  final int doneCount;
+
+  int get totalCount => todos.length;
+
+  bool get allDone => todos.isNotEmpty && doneCount == todos.length;
+}
+
+/// [FileShelfState] 内部惰性 O(F + T) 预计算索引：
+/// 借助 `Expando` 在完全保持 `const FileShelfState()` 兼容性的前提下，
+/// 将 `folderById` / `childFoldersOf` / `directTodosOf` / `recursiveProgressOf` /
+/// `challengeTodosForDate` 从 O(F²) ~ O(F³ + F·T) 彻底降为 O(1) 零分配查询。
+class _FileShelfIndex {
+  _FileShelfIndex(FileShelfState state) {
+    final folderMap = <String, ShelfFolder>{};
+    final childBuckets = <String?, List<ShelfFolder>>{};
+    for (final f in state.folders) {
+      folderMap[f.id] = f;
+      childBuckets.putIfAbsent(f.parentId, () => <ShelfFolder>[]).add(f);
+    }
+    for (final entry in childBuckets.entries) {
+      entry.value.sort((a, b) {
+        final cmp = a.sortOrder.compareTo(b.sortOrder);
+        return cmp != 0 ? cmp : a.createdAt.compareTo(b.createdAt);
+      });
+    }
+    folderById = folderMap;
+    childrenByParent = <String?, List<ShelfFolder>>{
+      for (final e in childBuckets.entries)
+        e.key: List<ShelfFolder>.unmodifiable(e.value),
+    };
+
+    final todoBuckets = <String?, List<ShelfTodo>>{};
+    final challengeBuckets = <String, List<ShelfTodo>>{};
+    final directDoneCount = <String, int>{};
+    final directTotalCount = <String, int>{};
+    final todoByIdMap = <String, ShelfTodo>{};
+    var totalDone = 0;
+
+    for (final t in state.todos) {
+      todoByIdMap[t.id] = t;
+      todoBuckets.putIfAbsent(t.folderId, () => <ShelfTodo>[]).add(t);
+      if (t.done) totalDone++;
+      final fid = t.folderId;
+      if (fid != null) {
+        directTotalCount[fid] = (directTotalCount[fid] ?? 0) + 1;
+        if (t.done) {
+          directDoneCount[fid] = (directDoneCount[fid] ?? 0) + 1;
+        }
+      }
+      final cDate = t.challengeDate;
+      if (cDate != null && cDate.isNotEmpty) {
+        challengeBuckets.putIfAbsent(cDate, () => <ShelfTodo>[]).add(t);
+      }
+    }
+    for (final entry in todoBuckets.entries) {
+      entry.value.sort((a, b) {
+        final cmp = a.sortOrder.compareTo(b.sortOrder);
+        return cmp != 0 ? cmp : a.createdAt.compareTo(b.createdAt);
+      });
+    }
+    for (final entry in challengeBuckets.entries) {
+      entry.value.sort((a, b) {
+        final cmp = a.challengeOrder.compareTo(b.challengeOrder);
+        return cmp != 0 ? cmp : a.createdAt.compareTo(b.createdAt);
+      });
+    }
+    todoById = todoByIdMap;
+    todosByFolder = <String?, List<ShelfTodo>>{
+      for (final e in todoBuckets.entries)
+        e.key: List<ShelfTodo>.unmodifiable(e.value),
+    };
+    challengeByDateKey = <String, List<ShelfTodo>>{
+      for (final e in challengeBuckets.entries)
+        e.key: List<ShelfTodo>.unmodifiable(e.value),
+    };
+    overallProgress = (done: totalDone, total: state.todos.length);
+
+    // 记忆化后序 DFS（带防环保护）：O(F) 一次性算出全部文件夹的递归进度
+    final progressMap = <String, ({int done, int total})>{};
+    final visiting = <String>{};
+    ({int done, int total}) computeProgress(String folderId) {
+      final cached = progressMap[folderId];
+      if (cached != null) return cached;
+      if (!visiting.add(folderId)) return (done: 0, total: 0);
+      var done = directDoneCount[folderId] ?? 0;
+      var total = directTotalCount[folderId] ?? 0;
+      final children = childrenByParent[folderId];
+      if (children != null) {
+        for (final child in children) {
+          final sub = computeProgress(child.id);
+          done += sub.done;
+          total += sub.total;
+        }
+      }
+      visiting.remove(folderId);
+      final res = (done: done, total: total);
+      progressMap[folderId] = res;
+      return res;
+    }
+
+    for (final f in state.folders) {
+      computeProgress(f.id);
+    }
+    recursiveProgressById = progressMap;
+  }
+
+  late final Map<String, ShelfFolder> folderById;
+  late final Map<String, ShelfTodo> todoById;
+  late final Map<String?, List<ShelfFolder>> childrenByParent;
+  late final Map<String?, List<ShelfTodo>> todosByFolder;
+  late final Map<String, List<ShelfTodo>> challengeByDateKey;
+  late final Map<String, ({int done, int total})> recursiveProgressById;
+  late final ({int done, int total}) overallProgress;
+  final Map<String, List<ShelfFolder>> _breadcrumbCache =
+      <String, List<ShelfFolder>>{};
+  final Map<String, String> _pathLabelCache = <String, String>{};
+  final Map<String, List<ChallengePathGroup>> _challengeGroupsCache =
+      <String, List<ChallengePathGroup>>{};
+
+  List<ShelfFolder> breadcrumbPath(String? folderId) {
+    if (folderId == null) return const <ShelfFolder>[];
+    final cached = _breadcrumbCache[folderId];
+    if (cached != null) return cached;
+    final path = <ShelfFolder>[];
+    final visited = <String>{};
+    String? cursor = folderId;
+    while (cursor != null && visited.add(cursor)) {
+      final f = folderById[cursor];
+      if (f == null) break;
+      path.add(f);
+      cursor = f.parentId;
+    }
+    final result = List<ShelfFolder>.unmodifiable(path.reversed);
+    _breadcrumbCache[folderId] = result;
+    return result;
+  }
+
+  String folderPathLabel(String? folderId) {
+    if (folderId == null) return '文件栏（根目录）';
+    final cached = _pathLabelCache[folderId];
+    if (cached != null) return cached;
+    final path = breadcrumbPath(folderId);
+    final label = path.isEmpty
+        ? '文件栏（根目录）'
+        : path.map((f) => f.name).join(' / ');
+    _pathLabelCache[folderId] = label;
+    return label;
+  }
+
+  List<ChallengePathGroup> challengePathGroupsForDateKey(String dateKey) {
+    final cached = _challengeGroupsCache[dateKey];
+    if (cached != null) return cached;
+    final items = challengeByDateKey[dateKey];
+    if (items == null || items.isEmpty) return const <ChallengePathGroup>[];
+    final result = groupItems(items);
+    _challengeGroupsCache[dateKey] = result;
+    return result;
+  }
+
+  List<ChallengePathGroup> groupItems(List<ShelfTodo> items) {
+    if (items.isEmpty) return const <ChallengePathGroup>[];
+    final grouped = <String?, List<ShelfTodo>>{};
+    for (final todo in items) {
+      final normalizedFolderId =
+          todo.folderId != null && folderById.containsKey(todo.folderId)
+          ? todo.folderId
+          : null;
+      grouped.putIfAbsent(normalizedFolderId, () => <ShelfTodo>[]).add(todo);
+    }
+    return List<ChallengePathGroup>.unmodifiable(<ChallengePathGroup>[
+      for (final entry in grouped.entries)
+        ChallengePathGroup(
+          folderId: entry.key,
+          breadcrumbs: breadcrumbPath(entry.key),
+          pathLabel: folderPathLabel(entry.key),
+          todos: List<ShelfTodo>.unmodifiable(entry.value),
+        ),
+    ]);
+  }
 }
 
 /// 跨天独立的「文件栏」聚合状态与树形结构查询工具。
@@ -160,9 +390,14 @@ class FileShelfState {
   });
 
   static const empty = FileShelfState();
+  static final Expando<_FileShelfIndex> _indexCache =
+      Expando<_FileShelfIndex>('fileShelfIndex');
 
   final List<ShelfFolder> folders;
   final List<ShelfTodo> todos;
+
+  _FileShelfIndex get _index =>
+      _indexCache[this] ?? (_indexCache[this] = _FileShelfIndex(this));
 
   FileShelfState copyWith({
     List<ShelfFolder>? folders,
@@ -172,56 +407,34 @@ class FileShelfState {
     todos: todos ?? this.todos,
   );
 
-  ShelfFolder? folderById(String? id) {
-    if (id == null) return null;
-    for (final f in folders) {
-      if (f.id == id) return f;
-    }
-    return null;
-  }
+  ShelfFolder? folderById(String? id) =>
+      id == null ? null : _index.folderById[id];
 
-  List<ShelfFolder> childFoldersOf(String? parentId) {
-    final list = folders.where((f) => f.parentId == parentId).toList()
-      ..sort((a, b) {
-        final cmp = a.sortOrder.compareTo(b.sortOrder);
-        return cmp != 0 ? cmp : a.createdAt.compareTo(b.createdAt);
-      });
-    return List<ShelfFolder>.unmodifiable(list);
-  }
+  ShelfTodo? todoById(String? id) => id == null ? null : _index.todoById[id];
 
-  List<ShelfTodo> directTodosOf(String? folderId) {
-    final list = todos.where((t) => t.folderId == folderId).toList()
-      ..sort((a, b) {
-        final cmp = a.sortOrder.compareTo(b.sortOrder);
-        return cmp != 0 ? cmp : a.createdAt.compareTo(b.createdAt);
-      });
-    return List<ShelfTodo>.unmodifiable(list);
-  }
+  List<ShelfFolder> childFoldersOf(String? parentId) =>
+      _index.childrenByParent[parentId] ?? const <ShelfFolder>[];
 
-  List<ShelfFolder> breadcrumbPath(String? folderId) {
-    if (folderId == null) return const <ShelfFolder>[];
-    final path = <ShelfFolder>[];
-    final visited = <String>{};
-    String? cursor = folderId;
-    while (cursor != null && visited.add(cursor)) {
-      final f = folderById(cursor);
-      if (f == null) break;
-      path.add(f);
-      cursor = f.parentId;
-    }
-    return List<ShelfFolder>.unmodifiable(path.reversed);
-  }
+  List<ShelfTodo> directTodosOf(String? folderId) =>
+      _index.todosByFolder[folderId] ?? const <ShelfTodo>[];
 
-  /// 收集以 [rootFolderId] 为根的子树全部文件夹 ID（带防环保护）。
+  List<ShelfFolder> breadcrumbPath(String? folderId) =>
+      _index.breadcrumbPath(folderId);
+
+  /// 收集以 [rootFolderId] 为根的子树全部文件夹 ID（带防环保护，O(Subtree)）。
   Set<String> subtreeFolderIds(String rootFolderId) {
+    final idx = _index;
     final result = <String>{};
     final queue = <String>[rootFolderId];
     while (queue.isNotEmpty) {
       final current = queue.removeLast();
       if (!result.add(current)) continue;
-      for (final f in folders) {
-        if (f.parentId == current && !result.contains(f.id)) {
-          queue.add(f.id);
+      final children = idx.childrenByParent[current];
+      if (children != null) {
+        for (final f in children) {
+          if (!result.contains(f.id)) {
+            queue.add(f.id);
+          }
         }
       }
     }
@@ -231,10 +444,11 @@ class FileShelfState {
   /// 判断 [candidateId] 是否为 [ancestorId] 的后代（包含自身返回 false，仅后代返回 true）。
   bool isDescendantOf(String candidateId, String ancestorId) {
     if (candidateId == ancestorId) return false;
+    final map = _index.folderById;
     final visited = <String>{};
     String? cursor = candidateId;
     while (cursor != null && visited.add(cursor)) {
-      final f = folderById(cursor);
+      final f = map[cursor];
       if (f == null) break;
       if (f.parentId == ancestorId) return true;
       cursor = f.parentId;
@@ -242,19 +456,9 @@ class FileShelfState {
     return false;
   }
 
-  /// 自下而上递归统计 [folderId] 及其所有嵌套子文件夹内的待办完成进度。
-  ({int done, int total}) recursiveProgressOf(String folderId) {
-    final ids = subtreeFolderIds(folderId);
-    var done = 0;
-    var total = 0;
-    for (final t in todos) {
-      if (t.folderId != null && ids.contains(t.folderId)) {
-        total++;
-        if (t.done) done++;
-      }
-    }
-    return (done: done, total: total);
-  }
+  /// 自下而上递归统计 [folderId] 及其所有嵌套子文件夹内的待办完成进度（O(1) 命中索引）。
+  ({int done, int total}) recursiveProgressOf(String folderId) =>
+      _index.recursiveProgressById[folderId] ?? (done: 0, total: 0);
 
   /// 仅当文件夹（含子级）存在待办且全部完成时，母级文件夹才自动标为完成。
   bool isFolderCompleted(String folderId) {
@@ -262,13 +466,44 @@ class FileShelfState {
     return p.total > 0 && p.done == p.total;
   }
 
-  ({int done, int total}) get overallProgress {
+  ({int done, int total}) get overallProgress => _index.overallProgress;
+
+  /// 生成用于匹配「今日挑战」的本地日期键（`YYYY-MM-DD`）。
+  static String dateKeyOf(DateTime date) {
+    final y = date.year.toString().padLeft(4, '0');
+    final m = date.month < 10 ? '0${date.month}' : '${date.month}';
+    final d = date.day < 10 ? '0${date.day}' : '${date.day}';
+    return '$y-$m-$d';
+  }
+
+  /// 查询指定日期的「今日挑战」待办列表（按加入顺序排列，O(1) 命中索引）。
+  List<ShelfTodo> challengeTodosForDate(DateTime date) =>
+      _index.challengeByDateKey[dateKeyOf(date)] ?? const <ShelfTodo>[];
+
+  /// 判断待办是否已加入指定日期的「今日挑战」（O(1)）。
+  bool isTodoInChallenge(String todoId, DateTime date) =>
+      _index.todoById[todoId]?.challengeDate == dateKeyOf(date);
+
+  /// 统计指定日期「今日挑战」的完成进度。
+  ({int done, int total}) challengeProgressForDate(DateTime date) {
+    final list = challengeTodosForDate(date);
     var done = 0;
-    for (final t in todos) {
+    for (final t in list) {
       if (t.done) done++;
     }
-    return (done: done, total: todos.length);
+    return (done: done, total: list.length);
   }
+
+  /// 格式化待办所属文件夹路径，供「今日挑战」路径头部展示（O(1) 缓存）。
+  String folderPathLabel(String? folderId) => _index.folderPathLabel(folderId);
+
+  /// 查询指定日期已归组的「今日挑战」路径树（O(1) 记忆化）。
+  List<ChallengePathGroup> challengePathGroupsForDate(DateTime date) =>
+      _index.challengePathGroupsForDateKey(dateKeyOf(date));
+
+  /// 将挑战待办按所属文件夹路径归组（保留首次出现顺序，孤立目录自动回退根目录）。
+  List<ChallengePathGroup> groupChallengeTodosByPath(List<ShelfTodo> items) =>
+      _index.groupItems(items);
 
   String toJsonString() => jsonEncode(<String, Object?>{
     'folders': folders.map((f) => f.toJson()).toList(growable: false),

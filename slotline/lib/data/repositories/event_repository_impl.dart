@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:drift/drift.dart';
 
@@ -13,11 +14,22 @@ import 'event_repository.dart';
 
 /// Drift 唯一默认实现（§5.5）。写操作包 transaction，读依赖 watch 推流。
 class DriftEventRepository implements EventRepository {
-  DriftEventRepository(this._db, {AppSettings? settings})
-    : _settings = settings ?? const AppSettings();
+  DriftEventRepository(
+    this._db, {
+    this.settings,
+    this.settingsReader,
+    this.onMutated,
+  });
 
   final AppDatabase _db;
-  final AppSettings _settings;
+  final AppSettings? settings;
+  final AppSettings Function()? settingsReader;
+  final void Function()? onMutated;
+
+  void _notifyMutated() => onMutated?.call();
+
+  AppSettings get _currentSettings =>
+      settingsReader?.call() ?? settings ?? const AppSettings();
 
   static const _minMinutes = AppConstants.minEventMinutes;
 
@@ -83,31 +95,59 @@ class DriftEventRepository implements EventRepository {
   }
 
   @override
-  Future<void> createEvent(Event event) {
+  Future<void> createEvent(Event event) async {
     _validate(event.startTime, event.endTime);
-    return _db.transaction(() => _db.into(_eventsTable).insert(_toRow(event)));
+    await _db.transaction(() => _db.into(_eventsTable).insert(_toRow(event)));
+    _notifyMutated();
   }
 
   @override
-  Future<void> updateEvent(Event event) {
+  Future<void> updateEvent(Event event) async {
     _validate(event.startTime, event.endTime);
     final query = _db.update(_eventsTable)..where((t) => t.id.equals(event.id));
-    return _db.transaction(() => query.write(_toRow(event)));
+    await _db.transaction(() => query.write(_toRow(event)));
+    _notifyMutated();
   }
 
   @override
-  Future<void> deleteEvent(String id) {
+  Future<void> updateEvents(List<Event> events) async {
+    if (events.isEmpty) return;
+    if (events.length == 1) return updateEvent(events.first);
+    for (final event in events) {
+      _validate(event.startTime, event.endTime);
+    }
+    await _db.batch((batch) {
+      for (final event in events) {
+        batch.update(
+          _eventsTable,
+          _toRow(event),
+          where: ($EventsTable t) => t.id.equals(event.id),
+        );
+      }
+    });
+    _notifyMutated();
+  }
+
+  @override
+  Future<void> deleteEvent(String id) async {
     final query = _db.delete(_eventsTable)..where((t) => t.id.equals(id));
-    return _db.transaction(() => query.go());
+    await _db.transaction(() => query.go());
+    _notifyMutated();
   }
 
   @override
-  Future<void> reschedule(String id, DateTime start, DateTime end) {
+  Future<void> deleteEvents(List<String> ids) async {
+    if (ids.isEmpty) return;
+    if (ids.length == 1) return deleteEvent(ids.first);
+    final query = _db.delete(_eventsTable)..where((t) => t.id.isIn(ids));
+    await _db.transaction(() => query.go());
+    _notifyMutated();
+  }
+
+  @override
+  Future<void> reschedule(String id, DateTime start, DateTime end) async {
     _validate(start, end);
-    return _db.transaction(() async {
-      final find = _db.select(_eventsTable)..where((t) => t.id.equals(id));
-      final row = await find.getSingleOrNull();
-      if (row == null) return;
+    await _db.transaction(() async {
       final update = _db.update(_eventsTable)..where((t) => t.id.equals(id));
       await update.write(
         EventsCompanion(
@@ -117,43 +157,170 @@ class DriftEventRepository implements EventRepository {
         ),
       );
     });
+    _notifyMutated();
   }
 
   @override
-  Future<void> restore(Event before) => _db.transaction(() async {
-    final find = _db.select(_eventsTable)..where((t) => t.id.equals(before.id));
-    if (await find.getSingleOrNull() != null) {
-      final update = _db.update(_eventsTable)
-        ..where((t) => t.id.equals(before.id));
-      await update.write(_toRow(before));
-    } else {
-      await _db.into(_eventsTable).insert(_toRow(before));
+  Future<void> rescheduleBatch(
+    Map<String, ({DateTime start, DateTime end})> updates,
+  ) async {
+    if (updates.isEmpty) return;
+    if (updates.length == 1) {
+      final entry = updates.entries.first;
+      return reschedule(entry.key, entry.value.start, entry.value.end);
     }
-  });
+    for (final range in updates.values) {
+      _validate(range.start, range.end);
+    }
+    final now = DateTime.now();
+    await _db.batch((batch) {
+      for (final entry in updates.entries) {
+        batch.update(
+          _eventsTable,
+          EventsCompanion(
+            startTime: Value(entry.value.start),
+            endTime: Value(entry.value.end),
+            updatedAt: Value(now),
+          ),
+          where: ($EventsTable t) => t.id.equals(entry.key),
+        );
+      }
+    });
+    _notifyMutated();
+  }
 
   @override
-  Future<String> exportJson() async {
-    final rows = await _db.select(_eventsTable).get();
-    final events = (rows.map(_toModel).toList())
-      ..sort((a, b) => a.startTime.compareTo(b.startTime));
-    final now = DateTime.now();
-    return const JsonEncoder.withIndent('  ').convert(<String, Object?>{
-      'schemaVersion': EventJsonCodec.schemaVersion,
-      'appVersion': EventJsonCodec.appVersion,
-      'exportedAt': TimeUtils.wallClockIso(now),
-      'timeZone': DateTime.now().timeZoneName,
-      'settings': _settings.toJsonMap(),
-      'events': events.map(EventJsonCodec.eventToJson).toList(),
+  Future<void> restore(Event before) async {
+    await _db.transaction(() async {
+      final find = _db.select(_eventsTable)..where((t) => t.id.equals(before.id));
+      if (await find.getSingleOrNull() != null) {
+        final update = _db.update(_eventsTable)
+          ..where((t) => t.id.equals(before.id));
+        await update.write(_toRow(before));
+      } else {
+        await _db.into(_eventsTable).insert(_toRow(before));
+      }
+    });
+    _notifyMutated();
+  }
+
+  @override
+  Future<List<Event>> getAllEvents() async {
+    final rows = await (_db.select(_eventsTable)
+          ..orderBy(<OrderClauseGenerator<$EventsTable>>[
+            (t) => OrderingTerm.asc(t.startTime),
+          ]))
+        .get();
+    return rows.map(_toModel).toList(growable: false);
+  }
+
+  @override
+  Future<int> replaceAllEvents(List<Event> events) async {
+    final valid = <Event>[];
+    for (final e in events) {
+      if (isValidEventRange(e.startTime, e.endTime)) {
+        valid.add(e);
+      }
+    }
+    return _db.transaction(() async {
+      await _db.delete(_eventsTable).go();
+      if (valid.isEmpty) return 0;
+      await _db.batch((batch) {
+        batch.insertAll(
+          _eventsTable,
+          valid.map(_toRow).toList(growable: false),
+          mode: InsertMode.insertOrReplace,
+        );
+      });
+      return valid.length;
     });
   }
 
-  /// 首启灌入示例记录，便于直接对照 `外观稿/备案5.html` 验收外观
-  Future<void> seedIfEmpty(DateTime day) async {
-    final probe = _db.select(_eventsTable)..limit(1);
-    if (await probe.getSingleOrNull() != null) return;
-    for (final e in demoEvents(day)) {
-      await createEvent(e);
+  @override
+  Future<({int imported, int skipped})> mergeEvents(
+    List<Event> events, {
+    bool overwriteExisting = false,
+  }) async {
+    if (events.isEmpty) return (imported: 0, skipped: 0);
+    return _db.transaction(() async {
+      final existingRows = await _db.select(_eventsTable).get();
+      final existingIds = existingRows.map((r) => r.id).toSet();
+      final toWrite = <EventsCompanion>[];
+      var skipped = 0;
+      final seenIncoming = <String>{};
+      for (final e in events) {
+        if (!isValidEventRange(e.startTime, e.endTime) ||
+            e.id.trim().isEmpty ||
+            !seenIncoming.add(e.id)) {
+          skipped++;
+          continue;
+        }
+        if (existingIds.contains(e.id) && !overwriteExisting) {
+          skipped++;
+          continue;
+        }
+        toWrite.add(_toRow(e));
+      }
+      if (toWrite.isNotEmpty) {
+        await _db.batch((batch) {
+          batch.insertAll(
+            _eventsTable,
+            toWrite,
+            mode: overwriteExisting
+                ? InsertMode.insertOrReplace
+                : InsertMode.insertOrIgnore,
+          );
+        });
+      }
+      return (imported: toWrite.length, skipped: skipped);
+    });
+  }
+
+  @override
+  Future<int> deleteAllEvents() =>
+      _db.transaction(() => _db.delete(_eventsTable).go());
+
+  @override
+  Future<String> exportJson() async {
+    final events = await getAllEvents();
+    final now = DateTime.now();
+    final payload = <String, Object?>{
+      'schemaVersion': EventJsonCodec.schemaVersion,
+      'appVersion': EventJsonCodec.appVersion,
+      'exportedAt': TimeUtils.wallClockIso(now),
+      'timeZone': now.timeZoneName,
+      'settings': _currentSettings.toJsonMap(),
+      'events': events.map(EventJsonCodec.eventToJson).toList(growable: false),
+    };
+    // 当记录数较多时在后台 Isolate 格式化 JSON，避免阻塞 UI 渲染线程。
+    if (events.length >= 60) {
+      return _encodePayloadOffThread(payload);
     }
+    return const JsonEncoder.withIndent('  ').convert(payload);
+  }
+
+  /// 独立静态出口，确保 Dart VM 不会过捕获外层 `this`（含 AppDatabase）。
+  static Future<String> _encodePayloadOffThread(Map<String, Object?> payload) {
+    return Isolate.run(
+      () => const JsonEncoder.withIndent('  ').convert(payload),
+    );
+  }
+
+  /// 首启灌入示例记录，便于直接对照 `外观稿/备案5.html` 验收外观。
+  /// 使用单次事务内探测 + batch 写入，杜绝并发重复灌数并显著降低首次建库 I/O 耗时。
+  Future<void> seedIfEmpty(DateTime day) async {
+    await _db.transaction(() async {
+      final probe = _db.select(_eventsTable)..limit(1);
+      if (await probe.getSingleOrNull() != null) return;
+      final rows = demoEvents(day).map(_toRow).toList(growable: false);
+      await _db.batch((batch) {
+        batch.insertAll(
+          _eventsTable,
+          rows,
+          mode: InsertMode.insertOrIgnore,
+        );
+      });
+    });
   }
 
   static List<Event> demoEvents(DateTime day) {

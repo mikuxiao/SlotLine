@@ -431,7 +431,8 @@ class CalendarBodyState extends ConsumerState<CalendarBody> {
   @override
   Widget build(BuildContext context) {
     final tokens = context.timelineTokens;
-    final selection = ref.watch(inlineInputProvider)?.selection;
+    // 仅订阅选区几何而非草稿文本，输入标题每敲一字 0 次重建 CalendarBody。
+    final selection = ref.watch(inlineInputProvider.select((s) => s?.selection));
     final enabled = widget.scrollEnabled && _pinchDistance == null;
     ref.listen<Set<String>>(
       expandedBandsProvider(widget.day),
@@ -456,103 +457,113 @@ class CalendarBodyState extends ConsumerState<CalendarBody> {
               child: Stack(
                 fit: StackFit.expand,
                 children: <Widget>[
-                  CustomPaint(
-                    foregroundPainter: _TimelineForeground(
-                      offset: _paintOffset,
-                      heightPerMinute: _heightPerMinute,
-                      visibleMinutes: _visibleMinutes,
-                      labels: TimelineLabelsPainter(
-                        heightPerMinute: _heightPerMinute,
-                        labelColor: tokens.axisLabel,
-                        now: widget.now,
-                        showNowCapsule: TimeUtils.isSameDay(
-                          widget.day,
-                          widget.now,
-                        ),
-                        capsuleColor: tokens.nowCapsule,
-                        capsuleTextColor: tokens.nowCapsuleText,
-                        textScaler: MediaQuery.textScalerOf(context),
-                        startHour: widget.startHour,
-                        endHour: widget.endHour,
-                      ),
-                      nowLine: NowLinePainter(
-                        heightPerMinute: _heightPerMinute,
-                        now: widget.now,
-                        color: tokens.nowLine,
-                        visible: TimeUtils.isSameDay(widget.day, widget.now),
-                        startHour: widget.startHour,
-                        endHour: widget.endHour,
-                      ),
+                  cv.DayView<Event>(
+                    key: plannerKey,
+                    controller: widget.controller,
+                    initialDay: widget.day,
+                    startHour: widget.startHour,
+                    endHour: widget.endHour,
+                    heightPerMinute: _heightPerMinute,
+                    scrollOffset: initialOffsetFor(widget.day),
+                    keepScrollOffset: true,
+                    scrollPhysics: enabled
+                        ? const ClampingScrollPhysics()
+                        : const NeverScrollableScrollPhysics(),
+                    pageViewPhysics: (enabled && widget.swipeDayEnabled)
+                        ? const PageScrollPhysics()
+                        : const NeverScrollableScrollPhysics(),
+                    onPageChange: (day, _) => _onDayChange(day),
+                    safeAreaOption: const cv.SafeAreaOption(
+                      top: false,
+                      bottom: false,
+                      left: false,
+                      right: false,
                     ),
-                    child: cv.DayView<Event>(
-                      key: plannerKey,
-                      controller: widget.controller,
-                      initialDay: widget.day,
-                      startHour: widget.startHour,
-                      endHour: widget.endHour,
-                      heightPerMinute: _heightPerMinute,
-                      scrollOffset: initialOffsetFor(widget.day),
-                      keepScrollOffset: true,
-                      scrollPhysics: enabled
-                          ? const ClampingScrollPhysics()
-                          : const NeverScrollableScrollPhysics(),
-                      pageViewPhysics: (enabled && widget.swipeDayEnabled)
-                          ? const PageScrollPhysics()
-                          : const NeverScrollableScrollPhysics(),
-                      onPageChange: (day, _) => _onDayChange(day),
-                      safeAreaOption: const cv.SafeAreaOption(
-                        top: false,
-                        bottom: false,
-                        left: false,
-                        right: false,
-                      ),
-                      dayTitleBuilder: cv.DayHeader.hidden,
-                      fullDayEventBuilder: (_, _) => const SizedBox.shrink(),
-                      timeLineWidth: AppConstants.timeAxisWidth,
-                      timeLineBuilder: (_) => const SizedBox.shrink(),
-                      showVerticalLine: false,
-                      verticalLineOffset: 0,
-                      hourIndicatorSettings: const cv.HourIndicatorSettings(
-                        color: Colors.transparent,
-                        height: 0,
-                        offset: 0,
-                      ),
-                      liveTimeIndicatorSettings:
-                          const cv.LiveTimeIndicatorSettings(height: 0),
-                      backgroundColor:
-                          Theme.of(context).scaffoldBackgroundColor,
-                      eventArranger: const DayOverlapArranger(),
-                      eventTileBuilder: (day, events, bounds, start, end) =>
-                          _buildDayEvent(
-                            events.single,
-                            bounds.height,
-                            bounds.width,
+                    dayTitleBuilder: cv.DayHeader.hidden,
+                    fullDayEventBuilder: (_, _) => const SizedBox.shrink(),
+                    timeLineWidth: AppConstants.timeAxisWidth,
+                    timeLineBuilder: (_) => const SizedBox.shrink(),
+                    showVerticalLine: false,
+                    verticalLineOffset: 0,
+                    hourIndicatorSettings: const cv.HourIndicatorSettings(
+                      color: Colors.transparent,
+                      height: 0,
+                      offset: 0,
+                    ),
+                    liveTimeIndicatorSettings:
+                        const cv.LiveTimeIndicatorSettings(height: 0),
+                    backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+                    eventArranger: const DayOverlapArranger(),
+                    eventTileBuilder: (day, events, bounds, start, end) =>
+                        _buildDayEvent(
+                          events.single,
+                          bounds.height,
+                          bounds.width,
+                        ),
+                    dayDetectorBuilder:
+                        ({
+                          required date,
+                          required height,
+                          required width,
+                          required heightPerMinute,
+                          required minuteSlotSize,
+                        }) => _CalendarDaySurface(
+                          day: date,
+                          events: TimeUtils.isSameDay(date, widget.day)
+                              ? widget.events
+                              : const <Event>[],
+                          height: height,
+                          width: width,
+                          heightPerMinute: heightPerMinute,
+                          snapMinutes: widget.snapMinutes,
+                          startHour: widget.startHour,
+                          endHour: widget.endHour,
+                          enabled: enabled,
+                          onOpen: _openSelection,
+                          onUpdate: _updateSelection,
+                          onAttach: _attachPosition,
+                          onDetach: _detachPosition,
+                          onScroll: _recordScroll,
+                        ),
+                  ),
+                  // 独立于 cv.DayView 的前景合成层：滚动时只重绘刻度文字与当前线，
+                  // 彻底不污染底层 DayView 与事件块合成纹理。
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: RepaintBoundary(
+                        child: CustomPaint(
+                          painter: _TimelineForeground(
+                            offset: _paintOffset,
+                            heightPerMinute: _heightPerMinute,
+                            visibleMinutes: _visibleMinutes,
+                            labels: TimelineLabelsPainter(
+                              heightPerMinute: _heightPerMinute,
+                              labelColor: tokens.axisLabel,
+                              now: widget.now,
+                              showNowCapsule: TimeUtils.isSameDay(
+                                widget.day,
+                                widget.now,
+                              ),
+                              capsuleColor: tokens.nowCapsule,
+                              capsuleTextColor: tokens.nowCapsuleText,
+                              textScaler: MediaQuery.textScalerOf(context),
+                              startHour: widget.startHour,
+                              endHour: widget.endHour,
+                            ),
+                            nowLine: NowLinePainter(
+                              heightPerMinute: _heightPerMinute,
+                              now: widget.now,
+                              color: tokens.nowLine,
+                              visible: TimeUtils.isSameDay(
+                                widget.day,
+                                widget.now,
+                              ),
+                              startHour: widget.startHour,
+                              endHour: widget.endHour,
+                            ),
                           ),
-                      dayDetectorBuilder:
-                          ({
-                            required date,
-                            required height,
-                            required width,
-                            required heightPerMinute,
-                            required minuteSlotSize,
-                          }) => _CalendarDaySurface(
-                            day: date,
-                            events: TimeUtils.isSameDay(date, widget.day)
-                                ? widget.events
-                                : const <Event>[],
-                            height: height,
-                            width: width,
-                            heightPerMinute: heightPerMinute,
-                            snapMinutes: widget.snapMinutes,
-                            startHour: widget.startHour,
-                            endHour: widget.endHour,
-                            enabled: enabled,
-                            onOpen: _openSelection,
-                            onUpdate: _updateSelection,
-                            onAttach: _attachPosition,
-                            onDetach: _detachPosition,
-                            onScroll: _recordScroll,
-                          ),
+                        ),
+                      ),
                     ),
                   ),
                   if (selection != null &&
@@ -738,14 +749,16 @@ class _CalendarDaySurfaceState extends State<_CalendarDaySurface> {
         children: [
           Positioned.fill(
             left: AppConstants.timeAxisWidth,
-            child: CustomPaint(
-              painter: GridLinesPainter(
-                heightPerMinute: widget.heightPerMinute,
-                hourColor: tokens.hourLine,
-                halfHourColor: tokens.halfHourLine,
-                trackBorderColor: tokens.trackBorder,
-                startHour: widget.startHour,
-                endHour: widget.endHour,
+            child: RepaintBoundary(
+              child: CustomPaint(
+                painter: GridLinesPainter(
+                  heightPerMinute: widget.heightPerMinute,
+                  hourColor: tokens.hourLine,
+                  halfHourColor: tokens.halfHourLine,
+                  trackBorderColor: tokens.trackBorder,
+                  startHour: widget.startHour,
+                  endHour: widget.endHour,
+                ),
               ),
             ),
           ),
@@ -1259,15 +1272,18 @@ class _TimelineForeground extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    final scrollY = offset.value;
     canvas.save();
     canvas.clipRect(Offset.zero & size);
-    canvas.translate(AppConstants.xs, -offset.value);
-    labels.paint(
+    canvas.translate(AppConstants.xs, -scrollY);
+    labels.paintVisible(
       canvas,
       Size(
         AppConstants.timeAxisWidth - AppConstants.xs * 2,
         visibleMinutes * heightPerMinute,
       ),
+      visibleTop: scrollY,
+      visibleBottom: scrollY + size.height,
     );
     canvas.translate(AppConstants.timeAxisWidth - AppConstants.xs, 0);
     nowLine.paint(
@@ -1281,5 +1297,10 @@ class _TimelineForeground extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_TimelineForeground oldDelegate) => true;
+  bool shouldRepaint(_TimelineForeground oldDelegate) =>
+      oldDelegate.offset != offset ||
+      oldDelegate.heightPerMinute != heightPerMinute ||
+      oldDelegate.visibleMinutes != visibleMinutes ||
+      labels.shouldRepaint(oldDelegate.labels) ||
+      nowLine.shouldRepaint(oldDelegate.nowLine);
 }

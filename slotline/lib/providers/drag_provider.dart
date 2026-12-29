@@ -477,14 +477,16 @@ class DragNotifier extends AutoDisposeNotifier<DragState> {
     }
 
     final repository = ref.read(eventRepositoryProvider);
+    final eventAxis = ref.read(eventAxisProvider.notifier);
     final undoStack = ref.read(undoStackProvider.notifier);
     final bus = ref.read(uiEventBusProvider);
     _scrollDelta = 0;
     _edgeScrollSide = null;
     await repository.reschedule(event.id, start, end);
-    final axis = ref.read(eventAxisProvider.notifier);
-    axis.setExplicitTime(event.id, true);
-    axis.setExplicitDuration(event.id, end.difference(start).inMinutes);
+    eventAxis.registerExplicitTimedEvent(
+      event.id,
+      end.difference(start).inMinutes,
+    );
     undoStack.push(
       UndoAction(
         before: event,
@@ -539,6 +541,8 @@ class DragNotifier extends AutoDisposeNotifier<DragState> {
 
   /// 手势被系统打断＝丢弃不写库（§12.2）
   void cancel() {
+    _settleTimer?.cancel();
+    _settleTimer = null;
     _gripOwned = false;
     _scrollDelta = 0;
     _edgeScrollSide = null;
