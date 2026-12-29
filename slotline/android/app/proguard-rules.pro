@@ -12,3 +12,9 @@
     native <methods>;
 }
 -dontwarn io.flutter.embedding.**
+
+# Room creates RoomDatabase implementations (including WorkManager's WorkDatabase_Impl)
+# by reflection during Android startup; R8 full mode strips no-arg constructors unless kept.
+-keep class * extends androidx.room.RoomDatabase {
+    <init>();
+}

@@ -63,6 +63,7 @@ final _autoBackupCoordinatorProvider = Provider<void>((ref) {
   ref.listen(fileShelfProvider, markDirty);
   ref.listen(itemMetaProvider, markDirty);
   ref.listen(stashProvider, markDirty);
+  ref.listen(shelfStashProvider, markDirty);
   ref.listen(settingsProvider, markDirty);
 
   // 仅在定时调度关键参数变动时同步 WorkManager（不影响正常标脏或上次备份时间更新）。
@@ -73,6 +74,7 @@ final _autoBackupCoordinatorProvider = Provider<void>((ref) {
         s.scheduleHour,
         s.scheduleMinute,
         s.scheduleWeekday,
+        s.customIntervalMinutes,
       ),
     ),
     (prev, next) {
@@ -89,6 +91,7 @@ final _autoBackupCoordinatorProvider = Provider<void>((ref) {
         s.scheduleHour,
         s.scheduleMinute,
         s.scheduleWeekday,
+        s.customIntervalMinutes,
         s.wifiOnly,
       ),
     ),

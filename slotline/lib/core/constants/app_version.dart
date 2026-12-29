@@ -33,10 +33,10 @@ class AppVersionInfo {
   int get hashCode => Object.hash(versionName, buildNumber);
 }
 
-/// 轻刻（SlotLine）静态版本真源（对齐 `slotline/pubspec.yaml` 的 `version: 0.2.0+2`）。
+/// 轻刻（SlotLine）静态版本真源（对齐 `slotline/pubspec.yaml` 的 `version: 0.2.1+3`）。
 abstract final class AppVersion {
-  static const String versionName = '0.2.0';
-  static const int buildNumber = 2;
+  static const String versionName = '0.2.1';
+  static const int buildNumber = 3;
 
   static const String fullVersion = '$versionName+$buildNumber';
   static const String displayTag = 'v$versionName';
