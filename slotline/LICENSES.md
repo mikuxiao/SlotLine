@@ -1,6 +1,6 @@
 # 开源软件许可声明（Third-Party Licenses）
 
-本项目所有直接与传递依赖均严格选用宽松开源许可（MIT / BSD-2-Clause / BSD-3-Clause / Apache-2.0），**不包含任何 GPL / AGPL / LGPL 或商业受限授权依赖**，可合规用于闭源商业分发。
+本项目采用 **MIT License** 开源（见仓库根目录 `LICENSE`）；所有直接与传递依赖均严格选用宽松开源许可（MIT / BSD-2-Clause / BSD-3-Clause / Apache-2.0），**不包含任何 GPL / AGPL / LGPL 或商业受限授权依赖**，可自由合规分发。
 
 ## 直接依赖清单（对齐 `pubspec.yaml`）
 
