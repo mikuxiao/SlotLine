@@ -24,6 +24,15 @@ done
 CLOUD_APK_DIR="${CLOUD_APK_DIR:-/g/我的云端硬盘/日程APK}"
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# 构建前核对 pubspec.yaml 与 app_version.dart 版本真源一致，防止发版漏同步
+PUBSPEC_VER="$(sed -n 's/^version: *\([^[:space:]]*\).*/\1/p' "$SRC/pubspec.yaml" | head -n 1 | tr -d '\r')"
+DART_VER_NAME="$(sed -n "s/.*versionName = '\([^']*\)'.*/\1/p" "$SRC/lib/core/constants/app_version.dart" 2>/dev/null | head -n 1 | tr -d '\r')"
+DART_BUILD_NUM="$(sed -n 's/.*buildNumber = \([0-9]*\).*/\1/p' "$SRC/lib/core/constants/app_version.dart" 2>/dev/null | head -n 1 | tr -d '\r')"
+if [[ -n "$PUBSPEC_VER" && -n "$DART_VER_NAME" && -n "$DART_BUILD_NUM" && "$PUBSPEC_VER" != "${DART_VER_NAME}+${DART_BUILD_NUM}" ]]; then
+  echo "!! 版本号不一致: pubspec.yaml=$PUBSPEC_VER vs app_version.dart=${DART_VER_NAME}+${DART_BUILD_NUM}" >&2
+  echo "   请运行 .\\slotline\\tool\\bump_version.ps1 同步后再构建" >&2
+  exit 1
+fi
 DST=/f/work/calendar_build/app
 # sqlite3 3.x 通过 pubspec.yaml 的 hook 镜像下载原生库，并校验固定 SHA-256。
 # 下载结果落在 $DST/.dart_tool/hooks_runner/shared，会被下面的 rm -rf 一起抹掉，

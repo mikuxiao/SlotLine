@@ -10,10 +10,10 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../core/constants/app_version.dart';
 import '../../core/utils/attachment_store.dart';
 import '../../core/utils/backup_platform_bridge.dart';
 import '../../core/utils/coalesced_prefs_writer.dart';
-import '../models/event_json.dart';
 import '../models/settings_model.dart';
 import '../repositories/event_repository.dart';
 import 'backup_contributor.dart';
@@ -279,7 +279,7 @@ class BackupEngine {
 
     final manifest = BackupManifest(
       backupId: backupId,
-      appVersion: '${EventJsonCodec.appVersion}+1',
+      appVersion: device.fullAppVersion ?? AppVersion.fullVersion,
       createdAt: now,
       devicePlatform: device.platform,
       deviceLabel: device.label,
@@ -594,6 +594,7 @@ class BackupEngine {
       CoreShelfContributor.shelfKey,
       CoreMetaContributor.metaKey,
       CoreStashContributor.stashKey,
+      CoreStashContributor.shelfStashKey,
       EntityExtensionStore.prefKey,
       UnknownExtensionVault.prefKey,
       CoreWidgetContributor.nodeKey,

@@ -364,9 +364,11 @@ class _LocalBackupPageState extends ConsumerState<LocalBackupPage> {
               ),
               const SizedBox(height: 8),
               Text(
-                settings.lastAutoBackupAt != null
-                    ? '最近自动备份：${formatBackupDateTime(settings.lastAutoBackupAt!)}'
-                    : '零存储权限，备份包含全部日程、文件栏、设置与持久化图片附件。',
+                settings.autoSchedule != AutoBackupSchedule.off
+                    ? '定时计划：${settings.scheduleBadgeLabel} · 下次 ${BackupScheduleCalculator.formatNextRunLabel(settings.nextScheduledAt())}'
+                    : (settings.lastAutoBackupAt != null
+                          ? '最近定时备份：${formatBackupDateTime(settings.lastAutoBackupAt!)}'
+                          : '零存储权限，备份包含全部日程、文件栏、设置与持久化图片附件。'),
                 style: AppTextStyles.metaText.copyWith(
                   fontSize: 12,
                   color: dark
@@ -378,7 +380,7 @@ class _LocalBackupPageState extends ConsumerState<LocalBackupPage> {
           ),
         ),
         const SizedBox(height: 18),
-        const AppSectionHeader('存储位置与自动轮转'),
+        const AppSectionHeader('存储位置与定时自动备份'),
         AppSoftCard(
           padding: const EdgeInsets.all(16),
           child: Column(
@@ -442,51 +444,56 @@ class _LocalBackupPageState extends ConsumerState<LocalBackupPage> {
                 padding: EdgeInsets.symmetric(vertical: 14),
                 child: AppSoftDivider(),
               ),
-              Text(
-                '无感自动轮转周期',
-                style: AppTextStyles.todoBody.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                '仅在数据变更后于切后台时轻触发，不驻留耗电服务；轮转仅清理自动快照，绝不删手动备份。',
-                style: AppTextStyles.metaText.copyWith(
-                  fontSize: 12,
-                  color: dark
-                      ? scheme.onSurfaceVariant
-                      : AppColors.textSecondary,
-                ),
-              ),
-              const SizedBox(height: 8),
-              AppSegmentedControl<AutoBackupSchedule>(
-                options: const <AppSegmentOption<AutoBackupSchedule>>[
-                  AppSegmentOption('关闭', AutoBackupSchedule.off),
-                  AppSegmentOption('每日自动', AutoBackupSchedule.daily),
-                  AppSegmentOption('每周自动', AutoBackupSchedule.weekly),
-                ],
-                selected: settings.autoSchedule,
-                onChanged: (next) => unawaited(
+              ScheduledBackupConfigCard(
+                title: '本地定时备份',
+                description:
+                    '使用 Android 系统级 WorkManager 定时唤醒 + 切后台过期补跑，零常驻前台服务、重启后自动续期。',
+                schedule: settings.autoSchedule,
+                scheduleHour: settings.scheduleHour,
+                scheduleMinute: settings.scheduleMinute,
+                scheduleWeekday: settings.scheduleWeekday,
+                customIntervalMinutes: settings.customIntervalMinutes,
+                onlyWhenChanged: settings.onlyWhenChanged,
+                retentionCount: settings.retentionCount,
+                retentionOptions: _retentionOptions,
+                lastAutoBackupAt: settings.lastAutoBackupAt,
+                lastAutoAttemptAt: settings.lastAutoAttemptAt,
+                lastAutoError: settings.lastAutoError,
+                nextScheduledAt: settings.nextScheduledAt(),
+                timePickerTitle: '本地定时备份时刻',
+                onScheduleChanged: (next) => unawaited(
                   ref
                       .read(localBackupSettingsProvider.notifier)
-                      .update((s) => s.copyWith(autoSchedule: next)),
+                      .update(
+                        (s) => s.copyWith(
+                          autoSchedule: next,
+                          clearLastAutoError: true,
+                        ),
+                      ),
                 ),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                '自动快照保留份数',
-                style: AppTextStyles.todoBody.copyWith(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w600,
+                onTimeChanged: (h, m) => unawaited(
+                  ref
+                      .read(localBackupSettingsProvider.notifier)
+                      .update(
+                        (s) => s.copyWith(scheduleHour: h, scheduleMinute: m),
+                      ),
                 ),
-              ),
-              const SizedBox(height: 8),
-              AppSegmentedControl<int>(
-                options: _retentionOptions
-                    .map((n) => AppSegmentOption('$n 份', n))
-                    .toList(growable: false),
-                selected: settings.retentionCount,
-                onChanged: (next) => unawaited(
+                onWeekdayChanged: (dow) => unawaited(
+                  ref
+                      .read(localBackupSettingsProvider.notifier)
+                      .update((s) => s.copyWith(scheduleWeekday: dow)),
+                ),
+                onCustomIntervalChanged: (minutes) => unawaited(
+                  ref
+                      .read(localBackupSettingsProvider.notifier)
+                      .update((s) => s.copyWith(customIntervalMinutes: minutes)),
+                ),
+                onOnlyWhenChanged: (v) => unawaited(
+                  ref
+                      .read(localBackupSettingsProvider.notifier)
+                      .update((s) => s.copyWith(onlyWhenChanged: v)),
+                ),
+                onRetentionChanged: (next) => unawaited(
                   ref
                       .read(localBackupSettingsProvider.notifier)
                       .update((s) => s.copyWith(retentionCount: next)),

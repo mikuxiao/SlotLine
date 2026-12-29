@@ -110,6 +110,36 @@ class FileShelfNotifier extends Notifier<FileShelfState> {
     _save(state.copyWith(folders: nextFolders));
   }
 
+  /// 更新指定目录（`null` 表示根目录）的专属备注；空白内容自动清空。
+  void updateFolderNotes(String? folderId, String? notes) {
+    final trimmed = notes?.trim() ?? '';
+    if (folderId == null) {
+      if ((state.rootNotes ?? '') == trimmed) return;
+      _save(
+        state.copyWith(
+          rootNotes: trimmed.isEmpty ? null : trimmed,
+          clearRootNotes: trimmed.isEmpty,
+        ),
+      );
+      return;
+    }
+    var changed = false;
+    final nextFolders = state.folders
+        .map((f) {
+          if (f.id != folderId) return f;
+          if ((f.notes ?? '') == trimmed) return f;
+          changed = true;
+          return f.copyWith(
+            notes: trimmed.isEmpty ? null : trimmed,
+            clearNotes: trimmed.isEmpty,
+          );
+        })
+        .toList(growable: false);
+    if (changed) {
+      _save(state.copyWith(folders: nextFolders));
+    }
+  }
+
   void updateTodo(ShelfTodo updated) {
     final nextTodos = state.todos
         .map((t) => t.id == updated.id ? updated : t)
@@ -161,7 +191,94 @@ class FileShelfNotifier extends Notifier<FileShelfState> {
     final nextTodos = state.todos
         .where((t) => t.folderId == null || !doomedIds.contains(t.folderId))
         .toList(growable: false);
-    _save(FileShelfState(folders: nextFolders, todos: nextTodos));
+    _save(state.copyWith(folders: nextFolders, todos: nextTodos));
+  }
+
+  /// 原子批量删除选中的文件夹（含子孙目录与下属待办）及选中的直属待办，返回被删除的全部待办 ID 集合。
+  Set<String> batchDeleteItems({
+    Set<String> folderIds = const <String>{},
+    Set<String> todoIds = const <String>{},
+  }) {
+    if (folderIds.isEmpty && todoIds.isEmpty) return const <String>{};
+    final doomedFolderIds = <String>{};
+    for (final fid in folderIds) {
+      doomedFolderIds.addAll(state.subtreeFolderIds(fid));
+    }
+    final doomedTodoIds = <String>{...todoIds};
+    for (final t in state.todos) {
+      if (t.folderId != null && doomedFolderIds.contains(t.folderId)) {
+        doomedTodoIds.add(t.id);
+      }
+    }
+    final nextFolders = state.folders
+        .where((f) => !doomedFolderIds.contains(f.id))
+        .toList(growable: false);
+    final nextTodos = state.todos
+        .where((t) => !doomedTodoIds.contains(t.id))
+        .toList(growable: false);
+    _save(state.copyWith(folders: nextFolders, todos: nextTodos));
+    return doomedTodoIds;
+  }
+
+  /// 原子批量移动选中的文件夹与待办到目标父目录（自动跳过循环父子关系）。
+  void batchMoveItems({
+    Set<String> folderIds = const <String>{},
+    Set<String> todoIds = const <String>{},
+    required String? targetFolderId,
+  }) {
+    if (folderIds.isEmpty && todoIds.isEmpty) return;
+    final movableFolderIds = <String>{};
+    for (final fid in folderIds) {
+      if (targetFolderId == fid) continue;
+      if (targetFolderId != null && state.isDescendantOf(targetFolderId, fid)) {
+        continue;
+      }
+      movableFolderIds.add(fid);
+    }
+
+    final existingFolders = state.childFoldersOf(targetFolderId);
+    var nextFolderOrder = existingFolders.isEmpty
+        ? 0
+        : existingFolders
+                  .map((f) => f.sortOrder)
+                  .reduce((a, b) => a > b ? a : b) +
+              1;
+    final nextFolders = movableFolderIds.isEmpty
+        ? state.folders
+        : state.folders
+              .map(
+                (f) => movableFolderIds.contains(f.id)
+                    ? f.copyWith(
+                        parentId: targetFolderId,
+                        clearParentId: targetFolderId == null,
+                        sortOrder: nextFolderOrder++,
+                      )
+                    : f,
+              )
+              .toList(growable: false);
+
+    final existingTodos = state.directTodosOf(targetFolderId);
+    var nextTodoOrder = existingTodos.isEmpty
+        ? 0
+        : existingTodos
+                  .map((t) => t.sortOrder)
+                  .reduce((a, b) => a > b ? a : b) +
+              1;
+    final nextTodos = todoIds.isEmpty
+        ? state.todos
+        : state.todos
+              .map(
+                (t) => todoIds.contains(t.id)
+                    ? t.copyWith(
+                        folderId: targetFolderId,
+                        clearFolderId: targetFolderId == null,
+                        sortOrder: nextTodoOrder++,
+                      )
+                    : t,
+              )
+              .toList(growable: false);
+
+    _save(state.copyWith(folders: nextFolders, todos: nextTodos));
   }
 
   void deleteTodos(Iterable<String> todoIds) {
@@ -314,6 +431,43 @@ class FileShelfNotifier extends Notifier<FileShelfState> {
         .toList(growable: false);
     _save(state.copyWith(todos: nextTodos));
     return true;
+  }
+
+  /// 从暂存面板放回一条待办到指定目录与精确位置（`anchorTodoId` 为空时追加到该目录末尾）。
+  void restoreTodoToFolder(
+    ShelfTodo todo, {
+    required String? folderId,
+    String? anchorTodoId,
+    bool after = true,
+  }) {
+    final placed = todo.copyWith(
+      folderId: folderId,
+      clearFolderId: folderId == null,
+    );
+    final siblings = state
+        .directTodosOf(folderId)
+        .where((t) => t.id != placed.id)
+        .toList();
+    var insertIndex = siblings.length;
+    if (anchorTodoId != null) {
+      final anchorIdx = siblings.indexWhere((t) => t.id == anchorTodoId);
+      if (anchorIdx >= 0) {
+        insertIndex = after ? anchorIdx + 1 : anchorIdx;
+      }
+    }
+    siblings.insert(insertIndex, placed);
+    final orderById = <String, int>{
+      for (int i = 0; i < siblings.length; i++) siblings[i].id: i,
+    };
+    final nextTodos = <ShelfTodo>[
+      for (final t in state.todos)
+        if (t.id != placed.id)
+          orderById.containsKey(t.id)
+              ? t.copyWith(sortOrder: orderById[t.id])
+              : t,
+      placed.copyWith(sortOrder: orderById[placed.id] ?? insertIndex),
+    ];
+    _save(state.copyWith(todos: nextTodos));
   }
 
   void restoreSnapshot(FileShelfState snapshot) {

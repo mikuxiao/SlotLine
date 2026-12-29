@@ -116,6 +116,7 @@ Future<void> main(List<String> args) async {
   var isReady = false;
   var isShuttingDown = false;
   Timer? reloadTimer;
+  Timer? fallbackRestartTimer;
   String? lastChangedPath;
   StreamSubscription<FileSystemEvent>? watchSub;
   StreamSubscription<List<int>>? stdinSub;
@@ -180,29 +181,55 @@ Future<void> main(List<String> args) async {
 
   final outBuffer = StringBuffer();
   void inspectOutput(List<int> chunk) {
-    if (isReady) return;
-    outBuffer.write(utf8.decode(chunk, allowMalformed: true));
+    final decoded = utf8.decode(chunk, allowMalformed: true);
+    outBuffer.write(decoded);
     final text = outBuffer.toString();
-    if (text.contains('Flutter run key commands.') ||
-        text.contains('To hot reload changes while running')) {
-      isReady = true;
-      outBuffer.clear();
-      final watchLabel = watchEnabled
-          ? 'Watching lib/ for .dart saves (auto reload key: $reloadKey).'
-          : 'Auto-watch disabled (--no-watch). Press r to hot reload.';
-      stdout.writeln('\n[hot_run] Ready ($flutterCmd). $watchLabel');
-      if (flutterCmd == 'run') {
-        unawaited(persistDevState());
+    if (!isReady) {
+      if (text.contains('Flutter run key commands.') ||
+          text.contains('To hot reload changes while running')) {
+        isReady = true;
+        outBuffer.clear();
+        final watchLabel = watchEnabled
+            ? 'Watching lib/ for .dart saves (auto reload key: $reloadKey).'
+            : 'Auto-watch disabled (--no-watch). Press r to hot reload.';
+        stdout.writeln('\n[hot_run] Ready ($flutterCmd). $watchLabel');
+        if (flutterCmd == 'run') {
+          unawaited(persistDevState());
+        }
+        if (autoRestartOnReady && !isShuttingDown) {
+          stdout.writeln(
+            '[hot_run] Detected offline Dart edits -> syncing via Hot Restart (R)...',
+          );
+          process.stdin.write('R');
+          unawaited(process.stdin.flush());
+        }
+      } else if (outBuffer.length > 4096) {
+        final tail = text.substring(text.length - 1024);
+        outBuffer
+          ..clear()
+          ..write(tail);
       }
-      if (autoRestartOnReady && !isShuttingDown) {
+      return;
+    }
+
+    // 热重载因新增字段/构造改动被 VM 拒绝或提示需热重启时，自动升级为 Hot Restart (R)。
+    if (!isShuttingDown &&
+        (text.contains('Hot reload was rejected') ||
+            text.contains('Try performing a hot restart') ||
+            text.contains('perform a hot restart') ||
+            text.contains('Some program elements were changed during reload'))) {
+      outBuffer.clear();
+      fallbackRestartTimer?.cancel();
+      fallbackRestartTimer = Timer(const Duration(milliseconds: 250), () {
+        if (!isReady || isShuttingDown) return;
         stdout.writeln(
-          '[hot_run] Detected offline Dart edits -> syncing via Hot Restart (R)...',
+          '[hot_run] Hot Reload rejected/incomplete -> auto upgrading to Hot Restart (R)...',
         );
         process.stdin.write('R');
         unawaited(process.stdin.flush());
-      }
-    } else if (outBuffer.length > 4096) {
-      final tail = text.substring(text.length - 1024);
+      });
+    } else if (outBuffer.length > 2048) {
+      final tail = text.substring(text.length - 512);
       outBuffer
         ..clear()
         ..write(tail);
@@ -265,6 +292,7 @@ Future<void> main(List<String> args) async {
       if (isShuttingDown) return;
       isShuttingDown = true;
       reloadTimer?.cancel();
+      fallbackRestartTimer?.cancel();
       pinWatchdogTimer?.cancel();
       restoreTerminal();
       final stopKey = flutterCmd == 'attach' ? 'd' : 'q';
@@ -285,6 +313,7 @@ Future<void> main(List<String> args) async {
   final exitCodeValue = await process.exitCode;
   isShuttingDown = true;
   reloadTimer?.cancel();
+  fallbackRestartTimer?.cancel();
   pinWatchdogTimer?.cancel();
   await watchSub?.cancel();
   await stdinSub.cancel();

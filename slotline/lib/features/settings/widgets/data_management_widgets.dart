@@ -9,6 +9,7 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/time_utils.dart';
+import '../../../core/widgets/app_date_time_picker.dart';
 import '../../../core/widgets/app_ui_kit.dart';
 import '../../../core/widgets/ui_scale.dart';
 import '../../../data/backup/backup_crypto.dart';
@@ -1090,5 +1091,717 @@ Future<void> runInteractiveBackupRestoreFlow({
   } catch (e) {
     if (!context.mounted) return;
     showDataSnackBar(context, '恢复失败：$e', isError: true);
+  }
+}
+
+/// 统一的定时备份配置面板（同时服务于本地备份页与网盘备份页）：
+/// - 支持关闭 / 每 6 小时 / 每 12 小时 / 每日定时 / 每周定时；
+/// - 每日/每周支持自选计划时刻（复用轻刻中文时间面板）与星期；
+/// - 支持「仅在 Wi-Fi 下自动上传」（网盘）、「仅在数据有变更时执行」与自动保留份数轮转；
+/// - 透明展示下次计划时间、上次定时结果及错误原因。
+class ScheduledBackupConfigCard extends StatelessWidget {
+  const ScheduledBackupConfigCard({
+    super.key,
+    required this.title,
+    required this.description,
+    required this.schedule,
+    required this.scheduleHour,
+    required this.scheduleMinute,
+    required this.scheduleWeekday,
+    this.customIntervalMinutes =
+        BackupScheduleCalculator.defaultCustomIntervalMinutes,
+    required this.onlyWhenChanged,
+    required this.retentionCount,
+    required this.retentionOptions,
+    required this.onScheduleChanged,
+    required this.onTimeChanged,
+    required this.onWeekdayChanged,
+    this.onCustomIntervalChanged,
+    required this.onOnlyWhenChanged,
+    required this.onRetentionChanged,
+    this.showWifiOnly = false,
+    this.wifiOnly = true,
+    this.onWifiOnlyChanged,
+    this.lastAutoBackupAt,
+    this.lastAutoAttemptAt,
+    this.lastAutoError,
+    this.nextScheduledAt,
+    this.prerequisiteHint,
+    this.timePickerTitle = '选择定时备份时间',
+  });
+
+  final String title;
+  final String description;
+  final AutoBackupSchedule schedule;
+  final int scheduleHour;
+  final int scheduleMinute;
+  final int scheduleWeekday;
+  final int customIntervalMinutes;
+  final bool onlyWhenChanged;
+  final int retentionCount;
+  final List<int> retentionOptions;
+  final ValueChanged<AutoBackupSchedule> onScheduleChanged;
+  final void Function(int hour, int minute) onTimeChanged;
+  final ValueChanged<int> onWeekdayChanged;
+  final ValueChanged<int>? onCustomIntervalChanged;
+  final ValueChanged<bool> onOnlyWhenChanged;
+  final ValueChanged<int> onRetentionChanged;
+  final bool showWifiOnly;
+  final bool wifiOnly;
+  final ValueChanged<bool>? onWifiOnlyChanged;
+  final DateTime? lastAutoBackupAt;
+  final DateTime? lastAutoAttemptAt;
+  final String? lastAutoError;
+  final DateTime? nextScheduledAt;
+  final String? prerequisiteHint;
+  final String timePickerTitle;
+
+  static const List<int> _customIntervalPresets = <int>[
+    15,
+    30,
+    60,
+    120,
+    180,
+    48 * 60,
+    72 * 60,
+  ];
+
+  Future<void> _pickClockTime(BuildContext context) async {
+    final picked = await showAppTimePicker(
+      context: context,
+      initialTime: TimeOfDay(hour: scheduleHour, minute: scheduleMinute),
+      title: timePickerTitle,
+    );
+    if (picked != null) {
+      onTimeChanged(picked.hour, picked.minute);
+    }
+  }
+
+  Future<void> _pickCustomInterval(BuildContext context) async {
+    final callback = onCustomIntervalChanged;
+    if (callback == null) return;
+    final picked = await _showCustomBackupIntervalPanel(
+      context: context,
+      initialMinutes: customIntervalMinutes,
+    );
+    if (picked != null) {
+      callback(picked);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final target = UiScale.minTouchTargetOf(context);
+    final scheme = Theme.of(context).colorScheme;
+    final dark = context.isDark;
+    final secondaryColor = dark
+        ? scheme.onSurfaceVariant
+        : AppColors.textSecondary;
+    final isEnabled = schedule != AutoBackupSchedule.off;
+    final clockText = BackupScheduleCalculator.formatClock(
+      scheduleHour,
+      scheduleMinute,
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                title,
+                style: AppTextStyles.todoBody.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            if (isEnabled)
+              DataPillBadge(
+                text: BackupScheduleCalculator.formatShortBadge(
+                  schedule: schedule,
+                  hour: scheduleHour,
+                  minute: scheduleMinute,
+                  weekday: scheduleWeekday,
+                  customIntervalMinutes: customIntervalMinutes,
+                ),
+                accent: true,
+              ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          description,
+          style: AppTextStyles.metaText.copyWith(
+            fontSize: 12,
+            height: 1.4,
+            color: secondaryColor,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: <Widget>[
+            for (final option in AutoBackupSchedule.values)
+              _ScheduleOptionChip(
+                label: option.label,
+                selected: schedule == option,
+                minHeight: math.max(38.0, target - 8),
+                onTap: () => onScheduleChanged(option),
+              ),
+          ],
+        ),
+        if (isEnabled) ...<Widget>[
+          if (schedule.usesCustomInterval &&
+              onCustomIntervalChanged != null) ...<Widget>[
+            const SizedBox(height: 12),
+            InkWell(
+              key: const Key('customBackupIntervalRow'),
+              borderRadius: BorderRadius.circular(12),
+              onTap: () => unawaited(_pickCustomInterval(context)),
+              child: Container(
+                constraints: BoxConstraints(minHeight: target),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: dark
+                      ? scheme.surfaceContainerHigh
+                      : AppColors.listCanvas,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: dark
+                        ? scheme.outlineVariant.withValues(alpha: 0.45)
+                        : AppColors.divider.withValues(alpha: 0.8),
+                  ),
+                ),
+                child: Row(
+                  children: <Widget>[
+                    Icon(
+                      Icons.timer_outlined,
+                      size: 18,
+                      color: scheme.primary,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(
+                            '自定义备份间隔',
+                            style: AppTextStyles.todoBody.copyWith(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 1),
+                          Text(
+                            '支持 15 分钟 ～ 30 天自由设置（点击输入任意数值）',
+                            style: AppTextStyles.metaText.copyWith(
+                              fontSize: 11.5,
+                              color: secondaryColor,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    DataPillBadge(
+                      text:
+                          '每 ${BackupScheduleCalculator.formatCustomInterval(customIntervalMinutes)}',
+                      accent: true,
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 18,
+                      color: dark
+                          ? scheme.onSurfaceVariant
+                          : AppColors.textMuted,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: <Widget>[
+                for (final preset in _customIntervalPresets)
+                  _ScheduleOptionChip(
+                    label:
+                        '每 ${BackupScheduleCalculator.formatCustomInterval(preset)}',
+                    selected: customIntervalMinutes == preset,
+                    minHeight: math.max(34.0, target - 12),
+                    horizontalPadding: 10,
+                    onTap: () => onCustomIntervalChanged!(preset),
+                  ),
+              ],
+            ),
+          ],
+          if (schedule.usesWeekday) ...<Widget>[
+            const SizedBox(height: 12),
+            Text(
+              '每周执行日',
+              style: AppTextStyles.todoBody.copyWith(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: <Widget>[
+                for (int dow = 1; dow <= 7; dow++)
+                  _ScheduleOptionChip(
+                    label: BackupScheduleCalculator.weekdayLabel(dow),
+                    selected: scheduleWeekday == dow,
+                    minHeight: math.max(36.0, target - 10),
+                    horizontalPadding: 11,
+                    onTap: () => onWeekdayChanged(dow),
+                  ),
+              ],
+            ),
+          ],
+          if (schedule.usesClockTime) ...<Widget>[
+            const SizedBox(height: 12),
+            InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () => unawaited(_pickClockTime(context)),
+              child: Container(
+                constraints: BoxConstraints(minHeight: target),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: dark
+                      ? scheme.surfaceContainerHigh
+                      : AppColors.listCanvas,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: dark
+                        ? scheme.outlineVariant.withValues(alpha: 0.45)
+                        : AppColors.divider.withValues(alpha: 0.8),
+                  ),
+                ),
+                child: Row(
+                  children: <Widget>[
+                    Icon(
+                      Icons.schedule_rounded,
+                      size: 18,
+                      color: scheme.primary,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(
+                            '计划备份时刻',
+                            style: AppTextStyles.todoBody.copyWith(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 1),
+                          Text(
+                            '系统会在该时刻附近自动唤醒（省电对齐）',
+                            style: AppTextStyles.metaText.copyWith(
+                              fontSize: 11.5,
+                              color: secondaryColor,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    DataPillBadge(text: clockText, accent: true),
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 18,
+                      color: dark
+                          ? scheme.onSurfaceVariant
+                          : AppColors.textMuted,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          if (showWifiOnly && onWifiOnlyChanged != null)
+            SwitchListTile.adaptive(
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                '仅在 Wi-Fi 下自动上传',
+                style: AppTextStyles.todoBody.copyWith(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              subtitle: Text(
+                '走系统网络约束，移动数据下自动推迟至连上 Wi-Fi 后上传',
+                style: AppTextStyles.metaText.copyWith(
+                  fontSize: 12,
+                  color: secondaryColor,
+                ),
+              ),
+              value: wifiOnly,
+              onChanged: onWifiOnlyChanged,
+            ),
+          SwitchListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            title: Text(
+              '仅在数据有变更时备份',
+              style: AppTextStyles.todoBody.copyWith(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            subtitle: Text(
+              '含桌面小组件与悬浮窗写入；关闭则每次到点均留存一份快照',
+              style: AppTextStyles.metaText.copyWith(
+                fontSize: 12,
+                color: secondaryColor,
+              ),
+            ),
+            value: onlyWhenChanged,
+            onChanged: onOnlyWhenChanged,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '自动快照保留份数',
+            style: AppTextStyles.todoBody.copyWith(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '超出份数时自动清理最旧的定时快照，绝不删除手动创建的备份。',
+            style: AppTextStyles.metaText.copyWith(
+              fontSize: 11.5,
+              color: secondaryColor,
+            ),
+          ),
+          const SizedBox(height: 8),
+          AppSegmentedControl<int>(
+            options: retentionOptions
+                .map((n) => AppSegmentOption('$n 份', n))
+                .toList(growable: false),
+            selected: retentionOptions.contains(retentionCount)
+                ? retentionCount
+                : retentionOptions.first,
+            onChanged: onRetentionChanged,
+          ),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: dark
+                  ? scheme.surfaceContainerHigh.withValues(alpha: 0.72)
+                  : AppColors.listCanvas,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                if (prerequisiteHint != null) ...<Widget>[
+                  Text(
+                    prerequisiteHint!,
+                    style: AppTextStyles.metaText.copyWith(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: scheme.primary,
+                    ),
+                  ),
+                ] else ...<Widget>[
+                  Text(
+                    '下次计划：${BackupScheduleCalculator.formatNextRunLabel(nextScheduledAt)}',
+                    style: AppTextStyles.metaText.copyWith(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: dark ? scheme.onSurface : AppColors.textPrimary,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 3),
+                Text(
+                  lastAutoBackupAt != null
+                      ? '上次定时成功：${formatBackupDateTime(lastAutoBackupAt!)}'
+                      : '尚无定时备份记录（系统将在计划时间自动执行）',
+                  style: AppTextStyles.metaText.copyWith(
+                    fontSize: 11.5,
+                    color: secondaryColor,
+                  ),
+                ),
+                if (lastAutoError != null &&
+                    lastAutoError!.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 5),
+                  Text(
+                    '上次异常${lastAutoAttemptAt != null ? "（${formatBackupDateTime(lastAutoAttemptAt!)}）" : ""}：$lastAutoError',
+                    style: AppTextStyles.metaText.copyWith(
+                      fontSize: 11.5,
+                      height: 1.38,
+                      color: scheme.error,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _ScheduleOptionChip extends StatelessWidget {
+  const _ScheduleOptionChip({
+    required this.label,
+    required this.selected,
+    required this.minHeight,
+    required this.onTap,
+    this.horizontalPadding = 13,
+  });
+
+  final String label;
+  final bool selected;
+  final double minHeight;
+  final double horizontalPadding;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final dark = context.isDark;
+    final bg = selected
+        ? scheme.primary.withValues(alpha: dark ? 0.24 : 0.14)
+        : (dark ? scheme.surfaceContainerHigh : AppColors.listCanvas);
+    final borderColor = selected
+        ? scheme.primary
+        : (dark
+              ? scheme.outlineVariant.withValues(alpha: 0.45)
+              : AppColors.divider.withValues(alpha: 0.85));
+    final fg = selected
+        ? scheme.primary
+        : (dark ? scheme.onSurface : AppColors.textPrimary);
+
+    return Material(
+      color: bg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: borderColor, width: selected ? 1.4 : 1.0),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: minHeight),
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: horizontalPadding,
+              vertical: 6,
+            ),
+            child: Center(
+              widthFactor: 1,
+              child: Text(
+                label,
+                style: AppTextStyles.metaText.copyWith(
+                  fontSize: 12.5,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: fg,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+enum _CustomIntervalUnit {
+  minutes('分钟', 1, 15, 720),
+  hours('小时', 60, 1, 168),
+  days('天', 24 * 60, 1, 30);
+
+  const _CustomIntervalUnit(
+    this.label,
+    this.minutesPerUnit,
+    this.minValue,
+    this.maxValue,
+  );
+
+  final String label;
+  final int minutesPerUnit;
+  final int minValue;
+  final int maxValue;
+}
+
+Future<int?> _showCustomBackupIntervalPanel({
+  required BuildContext context,
+  required int initialMinutes,
+}) async {
+  final safeInitial = BackupScheduleCalculator.clampCustomMinutes(
+    initialMinutes,
+  );
+  _CustomIntervalUnit unit;
+  int value;
+  if (safeInitial % (24 * 60) == 0) {
+    unit = _CustomIntervalUnit.days;
+    value = (safeInitial ~/ (24 * 60)).clamp(1, 30);
+  } else if (safeInitial % 60 == 0 && safeInitial ~/ 60 <= 168) {
+    unit = _CustomIntervalUnit.hours;
+    value = (safeInitial ~/ 60).clamp(1, 168);
+  } else {
+    unit = _CustomIntervalUnit.minutes;
+    value = safeInitial.clamp(15, 720);
+  }
+
+  final ctrl = TextEditingController(text: '$value');
+  String? errorText;
+  try {
+    return await showAppFloatingPanel<int>(
+      context: context,
+      barrierLabel: '关闭自定义定时备份间隔面板',
+      maxWidth: 380,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final target = UiScale.minTouchTargetOf(ctx);
+          final scheme = Theme.of(ctx).colorScheme;
+          final dark = ctx.isDark;
+
+          void applyAndSubmit() {
+            final parsed = int.tryParse(ctrl.text.trim());
+            if (parsed == null || parsed <= 0) {
+              setModalState(() => errorText = '请输入正整数');
+              return;
+            }
+            if (parsed < unit.minValue || parsed > unit.maxValue) {
+              setModalState(
+                () => errorText =
+                    '${unit.label}范围需在 ${unit.minValue} ~ ${unit.maxValue} 之间',
+              );
+              return;
+            }
+            final totalMinutes = BackupScheduleCalculator.clampCustomMinutes(
+              parsed * unit.minutesPerUnit,
+            );
+            Navigator.of(sheetContext).pop(totalMinutes);
+          }
+
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              AppFloatingPanelHeader(
+                icon: Icons.timer_outlined,
+                title: '自定义定时备份间隔',
+                onClose: () => Navigator.of(sheetContext).pop(),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    AppSegmentedControl<_CustomIntervalUnit>(
+                      options: const <AppSegmentOption<_CustomIntervalUnit>>[
+                        AppSegmentOption('分钟', _CustomIntervalUnit.minutes),
+                        AppSegmentOption('小时', _CustomIntervalUnit.hours),
+                        AppSegmentOption('天', _CustomIntervalUnit.days),
+                      ],
+                      selected: unit,
+                      onChanged: (nextUnit) {
+                        setModalState(() {
+                          unit = nextUnit;
+                          final cur = int.tryParse(ctrl.text.trim());
+                          final clamped = (cur ?? nextUnit.minValue).clamp(
+                            nextUnit.minValue,
+                            nextUnit.maxValue,
+                          );
+                          ctrl.text = '$clamped';
+                          ctrl.selection = TextSelection.collapsed(
+                            offset: ctrl.text.length,
+                          );
+                          errorText = null;
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      key: const Key('customBackupIntervalInput'),
+                      controller: ctrl,
+                      autofocus: true,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: <TextInputFormatter>[
+                        FilteringTextInputFormatter.digitsOnly,
+                      ],
+                      decoration: InputDecoration(
+                        labelText: '间隔数值（${unit.minValue} ~ ${unit.maxValue}）',
+                        suffixText: unit.label,
+                        errorText: errorText,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      onChanged: (_) {
+                        if (errorText != null) {
+                          setModalState(() => errorText = null);
+                        }
+                      },
+                      onSubmitted: (_) => applyAndSubmit(),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      '受 Android 系统省电机制限制，后台周期最短支持 15 分钟。',
+                      style: AppTextStyles.metaText.copyWith(
+                        fontSize: 11.5,
+                        color: dark
+                            ? scheme.onSurfaceVariant
+                            : AppColors.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: <Widget>[
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            minimumSize: Size(target, target),
+                          ),
+                          onPressed: () => Navigator.of(sheetContext).pop(),
+                          child: const Text('取消'),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton(
+                          key: const Key('customBackupIntervalSaveBtn'),
+                          style: FilledButton.styleFrom(
+                            minimumSize: Size(target, target),
+                          ),
+                          onPressed: applyAndSubmit,
+                          child: const Text('确定'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  } finally {
+    ctrl.dispose();
   }
 }

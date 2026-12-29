@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:path_provider/path_provider.dart';
 
+import '../../core/constants/app_version.dart';
 import '../../core/utils/backup_platform_bridge.dart';
 import 'backup_crypto.dart';
 import 'backup_models.dart';
@@ -288,7 +289,7 @@ class SafFolderBackupTransport extends BackupTransport {
           sizeBytes: d.size,
           createdAt: d.lastModified,
           isEncrypted: d.name.endsWith('.slbak.enc'),
-          isAuto: d.name.startsWith('slotline-auto-'),
+          isAuto: _isAutoBackupFileName(d.name),
           source: BackupSnapshotSource.safFolder,
           documentUri: d.documentUri,
         ),
@@ -480,7 +481,10 @@ class WebDavBackupTransport extends BackupTransport {
         final token = base64Encode(utf8.encode('$user:$pass'));
         request.headers.set(HttpHeaders.authorizationHeader, 'Basic $token');
       }
-      request.headers.set(HttpHeaders.userAgentHeader, 'SlotLine/0.1.0 WebDAV');
+      request.headers.set(
+        HttpHeaders.userAgentHeader,
+        AppVersion.webDavUserAgent,
+      );
       for (final h in headers.entries) {
         request.headers.set(h.key, h.value);
       }
@@ -736,7 +740,7 @@ class WebDavBackupTransport extends BackupTransport {
           sizeBytes: size,
           createdAt: modified,
           isEncrypted: fileName.endsWith('.slbak.enc'),
-          isAuto: fileName.startsWith('slotline-auto-'),
+          isAuto: _isAutoBackupFileName(fileName),
           source: BackupSnapshotSource.webDav,
           remoteHref: resolved.toString(),
         ),
@@ -758,4 +762,10 @@ class WebDavBackupTransport extends BackupTransport {
 bool _isBackupFileName(String name) {
   final lower = name.toLowerCase();
   return lower.endsWith('.slotline.zip') || lower.endsWith('.slbak.enc');
+}
+
+bool _isAutoBackupFileName(String name) {
+  final lower = name.toLowerCase();
+  return lower.startsWith('slotline-auto-') ||
+      lower.startsWith('slotline-cloud-auto-');
 }

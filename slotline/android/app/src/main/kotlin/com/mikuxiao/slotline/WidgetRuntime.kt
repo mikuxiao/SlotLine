@@ -36,6 +36,8 @@ internal object WidgetRuntime {
     }
 
     fun attach(value: FlutterEngine, context: Context) {
+        val appContext = context.applicationContext
+        BackupPlatformBridge.attachEngine(value, appContext)
         if (engine === value) return
         engine = value
         ready = false
@@ -53,7 +55,7 @@ internal object WidgetRuntime {
                     result.success(route)
                 }
                 "publish" -> {
-                    AgendaWidget.publish(context.applicationContext, call.arguments as Map<*, *>)
+                    AgendaWidget.publish(appContext, call.arguments as Map<*, *>)
                     result.success(null)
                 }
                 "pin" -> result.success(AgendaWidget.pin(context))

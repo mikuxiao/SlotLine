@@ -29,7 +29,6 @@ class MainActivity : FlutterActivity() {
 
     private val agenda = FloatingAgenda(this)
     private val ioExecutor = Executors.newSingleThreadExecutor()
-    private val backupBridge = BackupPlatformBridge(this, ioExecutor)
     private var pendingImageResult: MethodChannel.Result? = null
 
     override fun provideFlutterEngine(context: Context): FlutterEngine? = WidgetRuntime.engine
@@ -85,7 +84,7 @@ class MainActivity : FlutterActivity() {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         if (WidgetRuntime.activity === this) {
             WidgetRuntime.activity = null
-            backupBridge.disconnect(flutterEngine.dartExecutor.binaryMessenger)
+            BackupPlatformBridge.detachActivity(this)
             for (name in listOf(MEDIA_CHANNEL, "slotline/agenda")) {
                 MethodChannel(flutterEngine.dartExecutor.binaryMessenger, name).setMethodCallHandler(null)
             }
@@ -133,7 +132,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         agenda.connect(flutterEngine.dartExecutor.binaryMessenger)
-        backupBridge.connect(flutterEngine.dartExecutor.binaryMessenger)
+        BackupPlatformBridge.attachActivity(this)
         WidgetRuntime.attach(flutterEngine, applicationContext)
         WidgetRuntime.activity = this
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MEDIA_CHANNEL)
@@ -173,7 +172,7 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (backupBridge.onActivityResult(requestCode, resultCode, data)) return
+        if (BackupPlatformBridge.onActivityResult(requestCode, resultCode, data)) return
         if (requestCode != REQ_PICK_IMAGE) return
         val callback = pendingImageResult ?: return
         pendingImageResult = null

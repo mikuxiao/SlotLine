@@ -25,6 +25,8 @@ class CloudBackupPage extends ConsumerStatefulWidget {
 }
 
 class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
+  static const List<int> _cloudRetentionOptions = <int>[3, 7, 15, 30];
+
   late final TextEditingController _urlCtrl;
   late final TextEditingController _pathCtrl;
   late final TextEditingController _userCtrl;
@@ -717,6 +719,79 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
             ],
           ),
         ),
+        const SizedBox(height: 18),
+        const AppSectionHeader('定时自动上传'),
+        AppSoftCard(
+          padding: const EdgeInsets.all(16),
+          child: ScheduledBackupConfigCard(
+            title: '网盘定时备份',
+            description:
+                '通过 Android 系统级 WorkManager 后台定时上传 + 切后台过期补跑；端到端加密在本地完成后仅上传密文流，网络失败自动指数退避重试。',
+            schedule: cfg.autoSchedule,
+            scheduleHour: cfg.scheduleHour,
+            scheduleMinute: cfg.scheduleMinute,
+            scheduleWeekday: cfg.scheduleWeekday,
+            customIntervalMinutes: cfg.customIntervalMinutes,
+            onlyWhenChanged: cfg.onlyWhenChanged,
+            showWifiOnly: true,
+            wifiOnly: cfg.wifiOnly,
+            retentionCount: cfg.retentionCount,
+            retentionOptions: _cloudRetentionOptions,
+            lastAutoBackupAt: cfg.lastAutoBackupAt,
+            lastAutoAttemptAt: cfg.lastAutoAttemptAt,
+            lastAutoError: cfg.lastAutoError,
+            nextScheduledAt: cfg.nextScheduledAt(),
+            prerequisiteHint: !cfg.isConfigured
+                ? '请先在上方保存 WebDAV 服务器地址，定时上传将自动生效'
+                : (cfg.encryptCloud && !_hasEncPassphrase
+                      ? '请先在上方设置网盘端到端加密密码，定时上传将自动生效'
+                      : null),
+            timePickerTitle: '网盘定时上传时刻',
+            onScheduleChanged: (next) async {
+              await _saveConfig(showFeedback: false);
+              await ref
+                  .read(cloudBackupSettingsProvider.notifier)
+                  .update(
+                    (s) => s.copyWith(
+                      autoSchedule: next,
+                      clearLastAutoError: true,
+                    ),
+                  );
+            },
+            onTimeChanged: (h, m) => unawaited(
+              ref
+                  .read(cloudBackupSettingsProvider.notifier)
+                  .update(
+                    (s) => s.copyWith(scheduleHour: h, scheduleMinute: m),
+                  ),
+            ),
+            onWeekdayChanged: (dow) => unawaited(
+              ref
+                  .read(cloudBackupSettingsProvider.notifier)
+                  .update((s) => s.copyWith(scheduleWeekday: dow)),
+            ),
+            onCustomIntervalChanged: (minutes) => unawaited(
+              ref
+                  .read(cloudBackupSettingsProvider.notifier)
+                  .update((s) => s.copyWith(customIntervalMinutes: minutes)),
+            ),
+            onWifiOnlyChanged: (v) => unawaited(
+              ref
+                  .read(cloudBackupSettingsProvider.notifier)
+                  .update((s) => s.copyWith(wifiOnly: v)),
+            ),
+            onOnlyWhenChanged: (v) => unawaited(
+              ref
+                  .read(cloudBackupSettingsProvider.notifier)
+                  .update((s) => s.copyWith(onlyWhenChanged: v)),
+            ),
+            onRetentionChanged: (next) => unawaited(
+              ref
+                  .read(cloudBackupSettingsProvider.notifier)
+                  .update((s) => s.copyWith(retentionCount: next)),
+            ),
+          ),
+        ),
         if (pluginTransports.isNotEmpty) ...<Widget>[
           const SizedBox(height: 18),
           const AppSectionHeader('已安装网盘插件通道'),
@@ -819,14 +894,33 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
                                     ),
                                   ),
                                   const SizedBox(height: 3),
-                                  Text(
-                                    '${formatBackupDateTime(_remoteSnapshots[i].createdAt)} · ${formatByteSize(_remoteSnapshots[i].sizeBytes)}',
-                                    style: AppTextStyles.metaText.copyWith(
-                                      fontSize: 11.5,
-                                      color: dark
-                                          ? scheme.onSurfaceVariant
-                                          : AppColors.textSecondary,
-                                    ),
+                                  Wrap(
+                                    spacing: 6,
+                                    runSpacing: 4,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: <Widget>[
+                                      Text(
+                                        '${formatBackupDateTime(_remoteSnapshots[i].createdAt)} · ${formatByteSize(_remoteSnapshots[i].sizeBytes)}',
+                                        style: AppTextStyles.metaText.copyWith(
+                                          fontSize: 11.5,
+                                          color: dark
+                                              ? scheme.onSurfaceVariant
+                                              : AppColors.textSecondary,
+                                        ),
+                                      ),
+                                      DataPillBadge(
+                                        text: _remoteSnapshots[i].isAuto
+                                            ? '定时'
+                                            : '手动',
+                                        accent: !_remoteSnapshots[i].isAuto,
+                                      ),
+                                      if (_remoteSnapshots[i].isEncrypted)
+                                        const DataPillBadge(
+                                          text: '加密',
+                                          accent: true,
+                                        ),
+                                    ],
                                   ),
                                 ],
                               ),

@@ -99,6 +99,15 @@ final weekStripVisibleProvider =
 /// 时段/行为链内联输入栏激活状态，避免与右下角悬浮入口重叠遮挡。
 final axisInlineEditingProvider = StateProvider<bool>((ref) => false);
 
+/// 时间轴/清单顶部多选激活态（供顶栏多选按钮局部高亮）。
+final timelineBatchModeActiveProvider = StateProvider<bool>((ref) => false);
+
+/// 时间轴顶栏多选按钮点击信号（递增触发清单视图进入/退出多选）。
+final timelineBatchToggleSignalProvider = StateProvider<int>((ref) => 0);
+
+/// 从刻度轴点击顶栏多选时自动切到清单并开启多选的一次性请求标记。
+final pendingTimelineEnterBatchProvider = StateProvider<bool>((ref) => false);
+
 /// 当前激活的节点分类 ID：`null` 代表「全部日程」，[NodeCategory.uncategorizedId] 代表「未归类」。
 final activeNodeCategoryProvider = StateProvider<String?>((ref) => null);
 

@@ -1,11 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../core/constants/app_version.dart';
 import '../core/utils/attachment_store.dart';
 import '../core/utils/backup_platform_bridge.dart';
 import '../core/utils/coalesced_prefs_writer.dart';
@@ -45,6 +46,16 @@ abstract final class BackupSecretKeys {
 final backupPlatformBridgeProvider = Provider<BackupPlatformBridge>(
   (ref) => BackupPlatformBridge(),
 );
+
+/// 应用版本真源 Provider：初始使用静态 [AppVersion.fallback]，在 Android 运行时自动同步原生 PackageInfo。
+final appVersionInfoProvider = FutureProvider<AppVersionInfo>((ref) async {
+  try {
+    final device = await ref.read(backupPlatformBridgeProvider).getDeviceInfo();
+    return device.toVersionInfo();
+  } catch (_) {
+    return AppVersion.fallback;
+  }
+});
 
 final attachmentStoreProvider = Provider<AttachmentStore>(
   (ref) => AttachmentStore(),
@@ -191,12 +202,21 @@ class StorageUsageSummary {
   int get totalBytes => databaseBytes + localBackupsBytes + attachmentsBytes;
 }
 
-/// 轻刻数据管理总控器：统一编排完整备份、本地/SAF 轮转、WebDAV 加密同步、外部格式导入导出与全量状态刷新。
+/// 定时备份单次执行结果分类（同步回传给 Android WorkManager 决策是否指数退避重试）。
+enum ScheduledBackupOutcome { success, skipped, retry, failed }
+
+/// 轻刻数据管理总控器：统一编排完整备份、本地/SAF 轮转、WebDAV 加密同步、真后台定时调度与全量状态刷新。
 class BackupController {
   BackupController(this._ref);
 
+  static const MethodChannel workerChannel = MethodChannel(
+    'slotline/backup_worker',
+  );
+  static const Duration _workerEarlyTolerance = Duration(minutes: 20);
+
   final Ref _ref;
-  bool _autoBackupRunning = false;
+  bool _localAutoBackupRunning = false;
+  bool _cloudAutoBackupRunning = false;
 
   BackupEngine get engine => _ref.read(backupEngineProvider);
   BackupPlatformBridge get bridge => _ref.read(backupPlatformBridgeProvider);
@@ -205,18 +225,59 @@ class BackupController {
   PrivateLocalBackupTransport get privateLocalTransport =>
       _ref.read(privateLocalTransportProvider);
 
-  /// 标记业务数据已产生变更，供下次退后台或定时触发节流自动备份。
+  /// 标记业务数据已产生变更（涵盖主界面、桌面小组件与悬浮窗写入），供下次定时或切后台补跑使用。
   void markDirty() {
-    final current = _ref.read(localBackupSettingsProvider);
-    if (current.autoSchedule == AutoBackupSchedule.off ||
-        current.dirtySinceLastBackup) {
-      return;
+    final local = _ref.read(localBackupSettingsProvider);
+    if (local.autoSchedule != AutoBackupSchedule.off &&
+        !local.dirtySinceLastBackup) {
+      unawaited(
+        _ref
+            .read(localBackupSettingsProvider.notifier)
+            .update((s) => s.copyWith(dirtySinceLastBackup: true)),
+      );
     }
-    unawaited(
-      _ref
-          .read(localBackupSettingsProvider.notifier)
-          .update((s) => s.copyWith(dirtySinceLastBackup: true)),
-    );
+    final cloud = _ref.read(cloudBackupSettingsProvider);
+    if (cloud.isAutoScheduled && !cloud.dirtySinceLastBackup) {
+      unawaited(
+        _ref
+            .read(cloudBackupSettingsProvider.notifier)
+            .update((s) => s.copyWith(dirtySinceLastBackup: true)),
+      );
+    }
+  }
+
+  /// 将最新本地与网盘定时配置同步至 Android 原生 WorkManager。
+  Future<void> syncNativeBackupSchedules({bool forceReschedule = false}) async {
+    try {
+      await bridge.syncScheduledBackup(
+        local: _ref.read(localBackupSettingsProvider),
+        cloud: _ref.read(cloudBackupSettingsProvider),
+        forceReschedule: forceReschedule,
+      );
+    } catch (_) {
+      // 平台不支持或测试环境静默忽略
+    }
+  }
+
+  /// 响应 Android WorkManager 无头后台唤醒请求。
+  Future<Map<String, Object?>> handleWorkerMethodCall(MethodCall call) async {
+    if (call.method != 'runScheduledBackup') {
+      throw MissingPluginException();
+    }
+    final args = (call.arguments as Map?) ?? const <Object?, Object?>{};
+    final target = (args['target'] as String?) ?? '';
+    final ({ScheduledBackupOutcome outcome, String message}) res;
+    if (target == 'local') {
+      res = await runScheduledLocalBackup(fromWorker: true);
+    } else if (target == 'cloud') {
+      res = await runScheduledCloudBackup(fromWorker: true);
+    } else {
+      res = (outcome: ScheduledBackupOutcome.skipped, message: '未知备份目标');
+    }
+    return <String, Object?>{
+      'outcome': res.outcome.name,
+      'message': res.message,
+    };
   }
 
   /// 恢复或清空完成后统一刷新全量 Riverpod 状态并重建桌面小组件缓存。
@@ -226,6 +287,7 @@ class BackupController {
     _ref.invalidate(fileShelfProvider);
     _ref.invalidate(itemMetaProvider);
     _ref.invalidate(stashProvider);
+    _ref.invalidate(shelfStashProvider);
     _ref.invalidate(timelineViewModeProvider);
     _ref.invalidate(lastChecklistModeProvider);
     _ref.invalidate(weekStripVisibleProvider);
@@ -462,20 +524,28 @@ class BackupController {
       bytes: pkg.bytes,
       isAuto: isAuto,
     );
+    final now = DateTime.now();
     if (isAuto) {
       await transport.pruneAutoSnapshots(cfg.retentionCount);
       await _ref
           .read(localBackupSettingsProvider.notifier)
           .update(
             (s) => s.copyWith(
-              lastAutoBackupAt: DateTime.now(),
+              lastAutoBackupAt: now,
+              lastAutoAttemptAt: now,
+              clearLastAutoError: true,
               dirtySinceLastBackup: false,
             ),
           );
     } else {
       await _ref
           .read(localBackupSettingsProvider.notifier)
-          .update((s) => s.copyWith(dirtySinceLastBackup: false));
+          .update(
+            (s) => s.copyWith(
+              clearLastAutoError: true,
+              dirtySinceLastBackup: false,
+            ),
+          );
     }
     return entry;
   }
@@ -506,32 +576,177 @@ class BackupController {
     return privateLocalTransport.deleteSnapshot(entry);
   }
 
-  /// 节流自动轮转触发点（应用退后台或启动后轻触发，不驻留耗电后台服务）。
-  Future<void> maybeRunAutoBackup() async {
-    if (_autoBackupRunning) return;
+  /// 执行一次本地定时备份（支持 WorkManager 准点唤醒与切后台过期补跑）。
+  Future<({ScheduledBackupOutcome outcome, String message})>
+  runScheduledLocalBackup({bool fromWorker = false}) async {
+    if (_localAutoBackupRunning) {
+      return (outcome: ScheduledBackupOutcome.skipped, message: '本地备份正在进行中');
+    }
     final cfg = _ref.read(localBackupSettingsProvider);
-    final interval = cfg.autoSchedule.minInterval;
-    if (interval == null) return;
+    if (cfg.autoSchedule == AutoBackupSchedule.off) {
+      return (outcome: ScheduledBackupOutcome.skipped, message: '本地定时备份未开启');
+    }
     final now = DateTime.now();
-    final last = cfg.lastAutoBackupAt;
-    if (last != null && now.difference(last) < interval) return;
-    if (last != null && !cfg.dirtySinceLastBackup) return;
-    // 若开启本地加密但无本机缓存密码，则不静默报错中断
+    final due = BackupScheduleCalculator.isDueForRun(
+      schedule: cfg.autoSchedule,
+      hour: cfg.scheduleHour,
+      minute: cfg.scheduleMinute,
+      weekday: cfg.scheduleWeekday,
+      customIntervalMinutes: cfg.customIntervalMinutes,
+      lastRunAt: cfg.lastAutoBackupAt,
+      now: now,
+      earlyTolerance: fromWorker ? _workerEarlyTolerance : Duration.zero,
+    );
+    if (!due) {
+      return (outcome: ScheduledBackupOutcome.skipped, message: '未到下次本地备份计划时间');
+    }
+    if (cfg.onlyWhenChanged &&
+        cfg.lastAutoBackupAt != null &&
+        !cfg.dirtySinceLastBackup) {
+      return (outcome: ScheduledBackupOutcome.skipped, message: '数据无新变更，已跳过');
+    }
     if (cfg.encryptLocal) {
       final pass = await bridge.secureRead(
         BackupSecretKeys.localEncryptPassphrase,
       );
-      if (pass == null || pass.isEmpty) return;
+      if (pass == null || pass.isEmpty) {
+        const msg = '已开启本地加密，但本机密钥库未找到备份密码';
+        await _ref
+            .read(localBackupSettingsProvider.notifier)
+            .update(
+              (s) => s.copyWith(lastAutoAttemptAt: now, lastAutoError: msg),
+            );
+        return (outcome: ScheduledBackupOutcome.failed, message: msg);
+      }
     }
 
-    _autoBackupRunning = true;
+    _localAutoBackupRunning = true;
     try {
       await createLocalBackupNow(isAuto: true);
-    } catch (_) {
-      // 自动备份静默容错，绝不干扰前台体验
+      return (outcome: ScheduledBackupOutcome.success, message: '本地定时备份完成');
+    } catch (e) {
+      final err = _compactError(e);
+      await _ref
+          .read(localBackupSettingsProvider.notifier)
+          .update(
+            (s) => s.copyWith(
+              lastAutoAttemptAt: DateTime.now(),
+              lastAutoError: err,
+            ),
+          );
+      return (outcome: ScheduledBackupOutcome.failed, message: err);
     } finally {
-      _autoBackupRunning = false;
+      _localAutoBackupRunning = false;
     }
+  }
+
+  /// 执行一次网盘定时加密上传（支持 WorkManager 准点唤醒与切后台过期补跑）。
+  Future<({ScheduledBackupOutcome outcome, String message})>
+  runScheduledCloudBackup({bool fromWorker = false}) async {
+    if (_cloudAutoBackupRunning) {
+      return (outcome: ScheduledBackupOutcome.skipped, message: '网盘备份正在进行中');
+    }
+    final cfg = _ref.read(cloudBackupSettingsProvider);
+    if (!cfg.isAutoScheduled) {
+      return (outcome: ScheduledBackupOutcome.skipped, message: '网盘定时备份未开启');
+    }
+    final now = DateTime.now();
+    final due = BackupScheduleCalculator.isDueForRun(
+      schedule: cfg.autoSchedule,
+      hour: cfg.scheduleHour,
+      minute: cfg.scheduleMinute,
+      weekday: cfg.scheduleWeekday,
+      customIntervalMinutes: cfg.customIntervalMinutes,
+      lastRunAt: cfg.lastAutoBackupAt,
+      now: now,
+      earlyTolerance: fromWorker ? _workerEarlyTolerance : Duration.zero,
+    );
+    if (!due) {
+      return (outcome: ScheduledBackupOutcome.skipped, message: '未到下次网盘备份计划时间');
+    }
+    if (cfg.onlyWhenChanged &&
+        cfg.lastAutoBackupAt != null &&
+        !cfg.dirtySinceLastBackup) {
+      return (outcome: ScheduledBackupOutcome.skipped, message: '数据无新变更，已跳过');
+    }
+    // 切后台兜底触发时手动检查 Wi-Fi 约束；WorkManager 路径已由系统约束保证，仍保留兜底校验。
+    if (cfg.wifiOnly && !fromWorker) {
+      final onWifi = await bridge.isOnUnmeteredNetwork();
+      if (!onWifi) {
+        return (
+          outcome: ScheduledBackupOutcome.skipped,
+          message: '当前非 Wi-Fi 网络，已等待 Wi-Fi 时上传',
+        );
+      }
+    }
+    if (cfg.encryptCloud) {
+      final pass = await readCloudEncryptionPassphrase();
+      if (pass == null || pass.isEmpty) {
+        const msg = '已开启端到端加密，请先在网盘备份页设置备份密码';
+        await _ref
+            .read(cloudBackupSettingsProvider.notifier)
+            .update(
+              (s) => s.copyWith(lastAutoAttemptAt: now, lastAutoError: msg),
+            );
+        return (outcome: ScheduledBackupOutcome.failed, message: msg);
+      }
+    }
+
+    _cloudAutoBackupRunning = true;
+    try {
+      await uploadCloudBackupNow(isAuto: true);
+      return (outcome: ScheduledBackupOutcome.success, message: '网盘定时备份完成');
+    } catch (e) {
+      final err = _compactError(e);
+      await _ref
+          .read(cloudBackupSettingsProvider.notifier)
+          .update(
+            (s) => s.copyWith(
+              lastAutoAttemptAt: DateTime.now(),
+              lastAutoError: err,
+            ),
+          );
+      final transient = _isTransientNetworkError(e);
+      return (
+        outcome: transient
+            ? ScheduledBackupOutcome.retry
+            : ScheduledBackupOutcome.failed,
+        message: err,
+      );
+    } finally {
+      _cloudAutoBackupRunning = false;
+    }
+  }
+
+  /// 生命周期切后台/回前台兜底补跑（应对国产 ROM 限制后台调度，到期才触发、绝不重复连跑）。
+  Future<void> maybeRunAutoBackupsOnLifecycle() async {
+    await runScheduledLocalBackup(fromWorker: false);
+    await runScheduledCloudBackup(fromWorker: false);
+  }
+
+  /// 兼容旧调用点。
+  Future<void> maybeRunAutoBackup() => maybeRunAutoBackupsOnLifecycle();
+
+  static String _compactError(Object e) {
+    final text = e
+        .toString()
+        .replaceFirst(RegExp(r'^(Bad state:|StateError:|Exception:)\s*'), '')
+        .trim();
+    return text.length > 96 ? '${text.substring(0, 96)}…' : text;
+  }
+
+  static bool _isTransientNetworkError(Object e) {
+    if (e is SocketException ||
+        e is TimeoutException ||
+        e is HandshakeException ||
+        e is HttpException) {
+      return true;
+    }
+    final msg = e.toString();
+    return msg.contains('HTTP 5') ||
+        msg.contains('HTTP 429') ||
+        msg.contains('SocketException') ||
+        msg.contains('TimeoutException');
   }
 
   // ---------------------------------------------------------------------------
@@ -559,6 +774,7 @@ class BackupController {
       buildActiveCloudTransport().listSnapshots();
 
   Future<BackupSnapshotEntry> uploadCloudBackupNow({
+    bool isAuto = false,
     String? passphraseOverride,
   }) async {
     final cfg = _ref.read(cloudBackupSettingsProvider);
@@ -573,18 +789,44 @@ class BackupController {
       encrypt: cfg.encryptCloud,
       passphrase: passphrase,
       passwordHint: cfg.passwordHint,
-      auto: false,
-      filePrefix: 'slotline-cloud',
+      auto: isAuto,
+      filePrefix: isAuto ? 'slotline-cloud-auto' : 'slotline-cloud',
     );
     final transport = buildActiveCloudTransport(cfg);
     final uploaded = await transport.uploadBytes(
       fileName: pkg.suggestedFileName,
       bytes: pkg.bytes,
-      isAuto: false,
+      isAuto: isAuto,
     );
-    await _ref
-        .read(cloudBackupSettingsProvider.notifier)
-        .update((s) => s.copyWith(lastSyncAt: DateTime.now()));
+    final now = DateTime.now();
+    if (isAuto) {
+      try {
+        await transport.pruneAutoSnapshots(cfg.retentionCount);
+      } catch (_) {
+        // 远端轮转清理失败不回滚已成功上传的快照
+      }
+      await _ref
+          .read(cloudBackupSettingsProvider.notifier)
+          .update(
+            (s) => s.copyWith(
+              lastSyncAt: now,
+              lastAutoBackupAt: now,
+              lastAutoAttemptAt: now,
+              clearLastAutoError: true,
+              dirtySinceLastBackup: false,
+            ),
+          );
+    } else {
+      await _ref
+          .read(cloudBackupSettingsProvider.notifier)
+          .update(
+            (s) => s.copyWith(
+              lastSyncAt: now,
+              clearLastAutoError: true,
+              dirtySinceLastBackup: false,
+            ),
+          );
+    }
     return uploaded;
   }
 

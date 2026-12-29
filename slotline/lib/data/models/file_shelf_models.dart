@@ -9,6 +9,7 @@ class ShelfFolder {
     this.parentId,
     required this.name,
     this.colorArgb = 0xFF4A90D9,
+    this.notes,
     this.sortOrder = 0,
     required this.createdAt,
   });
@@ -17,6 +18,8 @@ class ShelfFolder {
   final String? parentId;
   final String name;
   final int colorArgb;
+  /// 文件夹专属备注/说明。
+  final String? notes;
   final int sortOrder;
   final DateTime createdAt;
 
@@ -26,6 +29,8 @@ class ShelfFolder {
     bool clearParentId = false,
     String? name,
     int? colorArgb,
+    String? notes,
+    bool clearNotes = false,
     int? sortOrder,
     DateTime? createdAt,
   }) => ShelfFolder(
@@ -33,6 +38,7 @@ class ShelfFolder {
     parentId: clearParentId ? null : (parentId ?? this.parentId),
     name: name ?? this.name,
     colorArgb: colorArgb ?? this.colorArgb,
+    notes: clearNotes ? null : (notes ?? this.notes),
     sortOrder: sortOrder ?? this.sortOrder,
     createdAt: createdAt ?? this.createdAt,
   );
@@ -42,6 +48,7 @@ class ShelfFolder {
     'parentId': parentId,
     'name': name,
     'colorArgb': colorArgb,
+    if (notes != null && notes!.trim().isNotEmpty) 'notes': notes,
     'sortOrder': sortOrder,
     'createdAt': createdAt.toIso8601String(),
   };
@@ -52,6 +59,7 @@ class ShelfFolder {
     name: (json['name'] as String?) ?? '',
     colorArgb:
         (json['colorArgb'] as num?)?.toInt() ?? AppColors.eventPaletteArgb[0],
+    notes: json['notes'] as String?,
     sortOrder: (json['sortOrder'] as num?)?.toInt() ?? 0,
     createdAt:
         DateTime.tryParse((json['createdAt'] as String?) ?? '') ??
@@ -387,6 +395,7 @@ class FileShelfState {
   const FileShelfState({
     this.folders = const <ShelfFolder>[],
     this.todos = const <ShelfTodo>[],
+    this.rootNotes,
   });
 
   static const empty = FileShelfState();
@@ -395,6 +404,8 @@ class FileShelfState {
 
   final List<ShelfFolder> folders;
   final List<ShelfTodo> todos;
+  /// 文件栏根目录专属备注/说明。
+  final String? rootNotes;
 
   _FileShelfIndex get _index =>
       _indexCache[this] ?? (_indexCache[this] = _FileShelfIndex(this));
@@ -402,10 +413,28 @@ class FileShelfState {
   FileShelfState copyWith({
     List<ShelfFolder>? folders,
     List<ShelfTodo>? todos,
+    String? rootNotes,
+    bool clearRootNotes = false,
   }) => FileShelfState(
     folders: folders ?? this.folders,
     todos: todos ?? this.todos,
+    rootNotes: clearRootNotes ? null : (rootNotes ?? this.rootNotes),
   );
+
+  /// 读取指定目录（`null` 表示根目录）的专属备注。
+  String? notesOfFolder(String? folderId) =>
+      folderId == null ? rootNotes : folderById(folderId)?.notes;
+
+  /// 收集指定文件夹（含全部嵌套子文件夹）下的所有待办项。
+  List<ShelfTodo> subtreeTodosOf(String folderId) {
+    final ids = subtreeFolderIds(folderId);
+    if (ids.isEmpty) return const <ShelfTodo>[];
+    final result = <ShelfTodo>[];
+    for (final fid in ids) {
+      result.addAll(directTodosOf(fid));
+    }
+    return result;
+  }
 
   ShelfFolder? folderById(String? id) =>
       id == null ? null : _index.folderById[id];
@@ -508,6 +537,8 @@ class FileShelfState {
   String toJsonString() => jsonEncode(<String, Object?>{
     'folders': folders.map((f) => f.toJson()).toList(growable: false),
     'todos': todos.map((t) => t.toJson()).toList(growable: false),
+    if (rootNotes != null && rootNotes!.trim().isNotEmpty)
+      'rootNotes': rootNotes,
   });
 
   static FileShelfState fromJsonString(String? raw) {
@@ -517,6 +548,7 @@ class FileShelfState {
       if (decoded is! Map<String, Object?>) return empty;
       final rawFolders = decoded['folders'];
       final rawTodos = decoded['todos'];
+      final rawRootNotes = decoded['rootNotes'] as String?;
       return FileShelfState(
         folders: rawFolders is List
             ? rawFolders
@@ -534,6 +566,9 @@ class FileShelfState {
                   .where((t) => t.id.isNotEmpty)
                   .toList(growable: false)
             : const <ShelfTodo>[],
+        rootNotes: rawRootNotes != null && rawRootNotes.trim().isNotEmpty
+            ? rawRootNotes
+            : null,
       );
     } catch (_) {
       return empty;

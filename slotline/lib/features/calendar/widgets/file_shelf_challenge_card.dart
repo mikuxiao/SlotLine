@@ -9,6 +9,7 @@ import '../../../core/constants/colors.dart';
 import '../../../core/theme/app_motion.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../data/models/file_shelf_models.dart';
+import '../../../data/models/item_meta_model.dart';
 import 'checkin_stats_sheet.dart';
 import 'progress_overview_card.dart';
 
@@ -34,6 +35,15 @@ class FileShelfChallengeCard extends StatelessWidget {
     required this.onTapTodo,
     required this.onRemoveChallenge,
     this.onTapFolderPath,
+    this.onTapCategory,
+    this.onClearFolder,
+    this.onTapNotes,
+    this.hasDirectoryNotes = false,
+    this.filterPriority,
+    this.filterTag,
+    this.onClearPriorityFilter,
+    this.onClearTagFilter,
+    this.deckColorStyle = DeckColorStyle.sidebarClassic,
   });
 
   final FileShelfState shelfState;
@@ -50,6 +60,15 @@ class FileShelfChallengeCard extends StatelessWidget {
   final ValueChanged<ShelfTodo> onTapTodo;
   final ValueChanged<ShelfTodo> onRemoveChallenge;
   final ValueChanged<String?>? onTapFolderPath;
+  final VoidCallback? onTapCategory;
+  final VoidCallback? onClearFolder;
+  final VoidCallback? onTapNotes;
+  final bool hasDirectoryNotes;
+  final ItemPriority? filterPriority;
+  final String? filterTag;
+  final VoidCallback? onClearPriorityFilter;
+  final VoidCallback? onClearTagFilter;
+  final DeckColorStyle deckColorStyle;
 
   @override
   Widget build(BuildContext context) {
@@ -116,6 +135,30 @@ class FileShelfChallengeCard extends StatelessWidget {
     final pillBg = dark ? scheme.surfaceContainerHigh : const Color(0xFFF3F6FA);
     final pillBorder = dark ? scheme.outlineVariant : const Color(0xFFE2E8F0);
     final pillFg = dark ? scheme.onSurface : AppColors.textPrimary;
+
+    final currentFolder = shelfState.folderById(normalizedCurrentFolderId);
+    final activeFolderVisual = currentFolder == null
+        ? null
+        : AppColors.resolveDeckVisual(
+            style: deckColorStyle,
+            accent: Color(currentFolder.colorArgb),
+            dark: dark,
+            selected: false,
+            scheme: scheme,
+          );
+    final notesBg = hasDirectoryNotes
+        ? (dark
+              ? const Color(0xFFF59E0B).withValues(alpha: 0.20)
+              : const Color(0xFFFEF3C7))
+        : pillBg;
+    final notesBorder = hasDirectoryNotes
+        ? (dark
+              ? const Color(0xFFF59E0B).withValues(alpha: 0.42)
+              : const Color(0xFFFCD34D))
+        : pillBorder;
+    final notesFg = hasDirectoryNotes
+        ? (dark ? const Color(0xFFFBBF24) : const Color(0xFFB45309))
+        : pillFg;
 
     final ringStatusText = total == 0
         ? '待加入'
@@ -317,6 +360,256 @@ class FileShelfChallengeCard extends StatelessWidget {
                                     ),
                                   ),
                                 ),
+                                if (onTapCategory != null)
+                                  if (currentFolder != null &&
+                                      activeFolderVisual != null)
+                                    Material(
+                                      key: const Key(
+                                        'fileShelfCategoryPillBtn',
+                                      ),
+                                      color: activeFolderVisual.fill,
+                                      shape: StadiumBorder(
+                                        side: BorderSide(
+                                          color:
+                                              activeFolderVisual.borderWidth > 0
+                                              ? activeFolderVisual.border
+                                              : activeFolderVisual.textColor
+                                                    .withValues(
+                                                      alpha: dark ? 0.28 : 0.16,
+                                                    ),
+                                          width:
+                                              activeFolderVisual.borderWidth > 0
+                                              ? activeFolderVisual.borderWidth
+                                              : 1.0,
+                                        ),
+                                      ),
+                                      clipBehavior: Clip.antiAlias,
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: <Widget>[
+                                          InkWell(
+                                            onTap: () {
+                                              unawaited(
+                                                HapticFeedback.selectionClick(),
+                                              );
+                                              onTapCategory!();
+                                            },
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsets.fromLTRB(
+                                                    10,
+                                                    5.5,
+                                                    6,
+                                                    5.5,
+                                                  ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: <Widget>[
+                                                  Icon(
+                                                    Icons.folder_rounded,
+                                                    size: 14,
+                                                    color: activeFolderVisual
+                                                        .iconColor,
+                                                  ),
+                                                  const SizedBox(width: 4),
+                                                  ConstrainedBox(
+                                                    constraints:
+                                                        const BoxConstraints(
+                                                          maxWidth: 104,
+                                                        ),
+                                                    child: Text(
+                                                      currentFolder.name,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: theme
+                                                          .textTheme
+                                                          .labelMedium
+                                                          ?.copyWith(
+                                                            fontWeight:
+                                                                FontWeight.w600,
+                                                            color:
+                                                                activeFolderVisual
+                                                                    .textColor,
+                                                          ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                          if (onClearFolder != null) ...<Widget>[
+                                            Container(
+                                              width: 1,
+                                              height: 11,
+                                              color: activeFolderVisual
+                                                  .textColor
+                                                  .withValues(alpha: 0.22),
+                                            ),
+                                            Tooltip(
+                                              message: '返回全部目录',
+                                              child: InkWell(
+                                                key: const Key(
+                                                  'fileShelfCategoryClearBtn',
+                                                ),
+                                                onTap: () {
+                                                  unawaited(
+                                                    HapticFeedback.selectionClick(),
+                                                  );
+                                                  onClearFolder!();
+                                                },
+                                                child: Padding(
+                                                  padding:
+                                                      const EdgeInsets.fromLTRB(
+                                                        5,
+                                                        5.5,
+                                                        8,
+                                                        5.5,
+                                                      ),
+                                                  child: Icon(
+                                                    Icons.close_rounded,
+                                                    size: 13.5,
+                                                    color: activeFolderVisual
+                                                        .textColor
+                                                        .withValues(
+                                                          alpha: 0.85,
+                                                        ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    )
+                                  else
+                                    Material(
+                                      key: const Key(
+                                        'fileShelfCategoryPillBtn',
+                                      ),
+                                      color: pillBg,
+                                      shape: StadiumBorder(
+                                        side: BorderSide(
+                                          color: pillBorder,
+                                          width: 1.0,
+                                        ),
+                                      ),
+                                      clipBehavior: Clip.antiAlias,
+                                      child: InkWell(
+                                        onTap: () {
+                                          unawaited(
+                                            HapticFeedback.selectionClick(),
+                                          );
+                                          onTapCategory!();
+                                        },
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 11,
+                                            vertical: 5.5,
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: <Widget>[
+                                              Icon(
+                                                Icons.layers_outlined,
+                                                size: 14,
+                                                color: pillFg,
+                                              ),
+                                              const SizedBox(width: 4),
+                                              Text(
+                                                '分类',
+                                                maxLines: 1,
+                                                style: theme
+                                                    .textTheme
+                                                    .labelMedium
+                                                    ?.copyWith(
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                      color: pillFg,
+                                                    ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                if (onTapNotes != null)
+                                  Material(
+                                    key: const Key('fileShelfNotesPillBtn'),
+                                    color: notesBg,
+                                    shape: StadiumBorder(
+                                      side: BorderSide(
+                                        color: notesBorder,
+                                        width: 1.0,
+                                      ),
+                                    ),
+                                    clipBehavior: Clip.antiAlias,
+                                    child: InkWell(
+                                      onTap: () {
+                                        unawaited(
+                                          HapticFeedback.selectionClick(),
+                                        );
+                                        onTapNotes!();
+                                      },
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 11,
+                                          vertical: 5.5,
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: <Widget>[
+                                            Icon(
+                                              hasDirectoryNotes
+                                                  ? Icons.sticky_note_2_rounded
+                                                  : Icons
+                                                        .sticky_note_2_outlined,
+                                              size: 14,
+                                              color: notesFg,
+                                            ),
+                                            const SizedBox(width: 4),
+                                            Text(
+                                              '备注',
+                                              maxLines: 1,
+                                              style: theme.textTheme.labelMedium
+                                                  ?.copyWith(
+                                                    fontWeight: FontWeight.w600,
+                                                    color: notesFg,
+                                                  ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                if (filterPriority != null)
+                                  _buildActiveFilterPill(
+                                    context: context,
+                                    pillKey: const Key(
+                                      'fileShelfActivePriorityFilterPill',
+                                    ),
+                                    icon: filterPriority!.flagIcon,
+                                    label: filterPriority!.label,
+                                    accent:
+                                        filterPriority!.accentColor ??
+                                        scheme.primary,
+                                    dark: dark,
+                                    onTap: onTapCategory,
+                                    onClear: onClearPriorityFilter,
+                                  ),
+                                if (filterTag != null && filterTag!.isNotEmpty)
+                                  _buildActiveFilterPill(
+                                    context: context,
+                                    pillKey: const Key(
+                                      'fileShelfActiveTagFilterPill',
+                                    ),
+                                    icon: Icons.tag_rounded,
+                                    label: filterTag!,
+                                    accent: scheme.primary,
+                                    dark: dark,
+                                    onTap: onTapCategory,
+                                    onClear: onClearTagFilter,
+                                  ),
                                 if (total > 0)
                                   Material(
                                     key: const Key(
@@ -468,6 +761,7 @@ class FileShelfChallengeCard extends StatelessWidget {
         ),
       ),
       child: Row(
+        mainAxisSize: MainAxisSize.max,
         mainAxisAlignment: MainAxisAlignment.center,
         children: <Widget>[
           Icon(
@@ -491,6 +785,87 @@ class FileShelfChallengeCard extends StatelessWidget {
               ),
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildActiveFilterPill({
+    required BuildContext context,
+    required Key pillKey,
+    required IconData icon,
+    required String label,
+    required Color accent,
+    required bool dark,
+    VoidCallback? onTap,
+    VoidCallback? onClear,
+  }) {
+    final theme = Theme.of(context);
+    final bg = dark
+        ? accent.withValues(alpha: 0.20)
+        : Color.lerp(Colors.white, accent, 0.14)!;
+    final border = accent.withValues(alpha: dark ? 0.42 : 0.34);
+    final fg = dark ? accent : Color.lerp(accent, Colors.black, 0.22)!;
+
+    return Material(
+      key: pillKey,
+      color: bg,
+      shape: StadiumBorder(side: BorderSide(color: border, width: 1.0)),
+      clipBehavior: Clip.antiAlias,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          InkWell(
+            onTap: onTap == null
+                ? null
+                : () {
+                    unawaited(HapticFeedback.selectionClick());
+                    onTap();
+                  },
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(9, 5.5, 6, 5.5),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(icon, size: 13.5, color: fg),
+                  const SizedBox(width: 4),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 92),
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: fg,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (onClear != null) ...<Widget>[
+            Container(
+              width: 1,
+              height: 11,
+              color: fg.withValues(alpha: 0.22),
+            ),
+            InkWell(
+              onTap: () {
+                unawaited(HapticFeedback.selectionClick());
+                onClear();
+              },
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(5, 5.5, 8, 5.5),
+                child: Icon(
+                  Icons.close_rounded,
+                  size: 13.5,
+                  color: fg.withValues(alpha: 0.85),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

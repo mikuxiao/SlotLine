@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/constants/app_constants.dart';
+import '../../../core/constants/app_version.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/theme/app_motion.dart';
 import '../../../core/theme/app_theme.dart';
@@ -738,13 +739,15 @@ class SettingsPage extends ConsumerWidget {
               final localCfg = cardRef.watch(localBackupSettingsProvider);
               final cloudCfg = cardRef.watch(cloudBackupSettingsProvider);
               final localBadge = localCfg.autoSchedule != AutoBackupSchedule.off
-                  ? localCfg.autoSchedule.label
+                  ? localCfg.scheduleBadgeLabel
                   : (localCfg.storageMode == LocalBackupStorageMode.safTree
                         ? '外部目录'
                         : '私有目录');
-              final cloudBadge = cloudCfg.isConfigured
-                  ? (cloudCfg.encryptCloud ? '加密就绪' : '已配置')
-                  : '未配置';
+              final cloudBadge = cloudCfg.isAutoScheduled
+                  ? cloudCfg.scheduleBadgeLabel
+                  : (cloudCfg.isConfigured
+                        ? (cloudCfg.encryptCloud ? '加密就绪' : '已配置')
+                        : '未配置');
               return AppSoftCard(
                 child: Column(
                   children: <Widget>[
@@ -766,7 +769,7 @@ class SettingsPage extends ConsumerWidget {
                       rowKey: const Key('settingsLocalBackup'),
                       icon: Icons.folder_copy_outlined,
                       title: '本地备份',
-                      subtitle: '一键备份、私有/SAF 外部目录自动轮转与历史快照恢复',
+                      subtitle: '一键备份、私有/SAF 外部目录定时轮转与历史快照恢复',
                       badgeText: localBadge,
                       accentBadge:
                           localCfg.autoSchedule != AutoBackupSchedule.off,
@@ -782,7 +785,7 @@ class SettingsPage extends ConsumerWidget {
                       rowKey: const Key('settingsCloudBackup'),
                       icon: Icons.cloud_sync_outlined,
                       title: '网盘备份',
-                      subtitle: 'WebDAV / 插件云盘端到端加密同步、恢复码护栏与网络记录',
+                      subtitle: 'WebDAV / 插件云盘端到端加密定时上传、恢复码护栏与网络记录',
                       badgeText: cloudBadge,
                       accentBadge: cloudCfg.isConfigured,
                       target: target,
@@ -846,46 +849,54 @@ class SettingsPage extends ConsumerWidget {
           ),
           const SizedBox(height: 18),
           const AppSectionHeader('关于'),
-          AppSoftCard(
-            child: Column(
-              children: <Widget>[
-                _SettingsNavRow(
-                  icon: Icons.info_outline_rounded,
-                  title: '版本',
-                  subtitle: '0.1.0+1 · 本地优先、零存储权限',
-                  badgeText: 'v0.1.0',
-                  accentBadge: true,
-                  showChevron: false,
-                  target: target,
+          Consumer(
+            builder: (context, versionRef, _) {
+              final versionInfo =
+                  versionRef.watch(appVersionInfoProvider).asData?.value ??
+                  AppVersion.fallback;
+              return AppSoftCard(
+                child: Column(
+                  children: <Widget>[
+                    _SettingsNavRow(
+                      icon: Icons.info_outline_rounded,
+                      title: '版本',
+                      subtitle: '${versionInfo.fullVersion} · 本地优先、零存储权限',
+                      badgeText: versionInfo.displayTag,
+                      accentBadge: true,
+                      showChevron: false,
+                      target: target,
+                    ),
+                    const AppSoftDivider(indent: 60, endIndent: 16),
+                    _SettingsNavRow(
+                      rowKey: const Key('settingsLicenses'),
+                      icon: Icons.description_outlined,
+                      neutralBadge: true,
+                      title: '开源许可',
+                      subtitle: '查看应用及全部依赖的开源许可协议',
+                      target: target,
+                      onTap: () => showLicensePage(
+                        context: context,
+                        applicationName: '轻刻（SlotLine）',
+                        applicationVersion: versionInfo.fullVersion,
+                        applicationLegalese:
+                            '本应用为独立开发的本地离线日历工具，不收集或上传任何日程数据。',
+                      ),
+                    ),
+                    const AppSoftDivider(indent: 60, endIndent: 16),
+                    _SettingsNavRow(
+                      icon: Icons.verified_user_outlined,
+                      neutralBadge: true,
+                      title: '独立开发声明',
+                      subtitle:
+                          '本应用为独立开发的本地日历工具，不收集或上传任何日程数据。',
+                      subtitleMaxLines: 4,
+                      showChevron: false,
+                      target: target,
+                    ),
+                  ],
                 ),
-                const AppSoftDivider(indent: 60, endIndent: 16),
-                _SettingsNavRow(
-                  rowKey: const Key('settingsLicenses'),
-                  icon: Icons.description_outlined,
-                  neutralBadge: true,
-                  title: '开源许可',
-                  subtitle: '查看应用及全部依赖的开源许可协议',
-                  target: target,
-                  onTap: () => showLicensePage(
-                    context: context,
-                    applicationName: '轻刻（SlotLine）',
-                    applicationVersion: '0.1.0+1',
-                    applicationLegalese: '本应用为独立开发的本地离线日历工具，不收集或上传任何日程数据。',
-                  ),
-                ),
-                const AppSoftDivider(indent: 60, endIndent: 16),
-                _SettingsNavRow(
-                  icon: Icons.verified_user_outlined,
-                  neutralBadge: true,
-                  title: '独立开发声明',
-                  subtitle:
-                      '本应用为独立开发的本地日历工具，不收集或上传任何日程数据，与任何第三方日历品牌无关联。',
-                  subtitleMaxLines: 4,
-                  showChevron: false,
-                  target: target,
-                ),
-              ],
-            ),
+              );
+            },
           ),
         ],
       ),

@@ -1076,25 +1076,33 @@ class _TimelineTabHost extends ConsumerWidget {
                     Positioned(
                       right: 0,
                       top: AppConstants.weekMonthTopPad,
-                      child: IconButton(
-                        key: const Key('collapseWeekStripBtn'),
-                        tooltip: '收起顶部日期栏',
-                        icon: const Icon(Icons.keyboard_arrow_up_rounded),
-                        iconSize: AppConstants.drawerMenuIconSize,
-                        style: IconButton.styleFrom(
-                          minimumSize: Size(
-                            UiScale.minTouchTargetOf(context),
-                            WeekStrip.monthRowHeightOf(context),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          _TimelineBatchToggleButton(
+                            rowHeight: WeekStrip.monthRowHeightOf(context),
                           ),
-                          padding: const EdgeInsets.all(AppConstants.sm),
-                          visualDensity: VisualDensity.standard,
-                          tapTargetSize: MaterialTapTargetSize.padded,
-                        ),
-                        onPressed: () => unawaited(
-                          ref
-                              .read(weekStripVisibleProvider.notifier)
-                              .setVisible(false),
-                        ),
+                          IconButton(
+                            key: const Key('collapseWeekStripBtn'),
+                            tooltip: '收起顶部日期栏',
+                            icon: const Icon(Icons.keyboard_arrow_up_rounded),
+                            iconSize: AppConstants.drawerMenuIconSize,
+                            style: IconButton.styleFrom(
+                              minimumSize: Size(
+                                UiScale.minTouchTargetOf(context),
+                                WeekStrip.monthRowHeightOf(context),
+                              ),
+                              padding: const EdgeInsets.all(AppConstants.sm),
+                              visualDensity: VisualDensity.standard,
+                              tapTargetSize: MaterialTapTargetSize.padded,
+                            ),
+                            onPressed: () => unawaited(
+                              ref
+                                  .read(weekStripVisibleProvider.notifier)
+                                  .setVisible(false),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                 ],
@@ -1319,6 +1327,7 @@ class _CompactDateBarState extends ConsumerState<_CompactDateBar> {
                     ),
                   ),
                 ),
+                _TimelineBatchToggleButton(rowHeight: rowHeight),
                 IconButton(
                   key: const Key('expandWeekStripBtn'),
                   tooltip: '显示顶部日期栏',
@@ -1343,6 +1352,52 @@ class _CompactDateBarState extends ConsumerState<_CompactDateBar> {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// 时间轴顶栏右上角多选切换按钮（视觉对标文件栏顶栏 `fileShelfBatchBtn`，仅局部订阅多选态）。
+class _TimelineBatchToggleButton extends ConsumerWidget {
+  const _TimelineBatchToggleButton({required this.rowHeight});
+
+  final double rowHeight;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final isBatchActive = ref.watch(timelineBatchModeActiveProvider);
+    final scheme = Theme.of(context).colorScheme;
+    final dark = context.isDark;
+
+    return IconButton(
+      key: const Key('timelineBatchBtn'),
+      tooltip: isBatchActive ? '退出批量选择' : '批量选择',
+      style: IconButton.styleFrom(
+        minimumSize: Size(40, rowHeight),
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        visualDensity: VisualDensity.standard,
+        tapTargetSize: MaterialTapTargetSize.padded,
+      ),
+      icon: Icon(
+        Icons.checklist_rounded,
+        size: AppConstants.drawerMenuIconSize,
+        color: isBatchActive
+            ? scheme.primary
+            : (dark ? scheme.onSurfaceVariant : AppColors.textSecondary),
+      ),
+      onPressed: () {
+        unawaited(HapticFeedback.selectionClick());
+        final mode = ref.read(timelineViewModeProvider);
+        if (!mode.isChecklist) {
+          ref.read(pendingTimelineEnterBatchProvider.notifier).state = true;
+          unawaited(
+            ref
+                .read(timelineViewModeProvider.notifier)
+                .setMode(TimelineViewMode.period),
+          );
+          return;
+        }
+        ref.read(timelineBatchToggleSignalProvider.notifier).state++;
+      },
     );
   }
 }

@@ -173,7 +173,9 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView>
   double _lastViewInsetBottom = 0.0;
 
   bool _isBatchMode = false;
+  bool _isBatchSwiping = false;
   final Set<String> _selectedEventIds = <String>{};
+  final Map<String, GlobalKey> _batchItemKeys = <String, GlobalKey>{};
   // 首帧仅构建当日页，避免冷启动同步构建 3 整页；首帧呈现后立即开启邻页预建。
   bool _implicitScrollingReady = false;
 
@@ -491,6 +493,15 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView>
         }
       });
     }
+    final batchActiveCtrl = ref.read(timelineBatchModeActiveProvider.notifier);
+    if (batchActiveCtrl.state) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (batchActiveCtrl.mounted && batchActiveCtrl.state) {
+          batchActiveCtrl.state = false;
+        }
+      });
+    }
+    _batchItemKeys.clear();
     _stopAutoScrollTicker();
     _autoScrollTicker.dispose();
     _crossDayTimer?.cancel();
@@ -1662,18 +1673,72 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView>
     }
   }
 
+  GlobalKey _keyForBatchItem(String eventId) =>
+      _batchItemKeys.putIfAbsent(eventId, GlobalKey.new);
+
+  void _syncTimelineBatchActiveFlag(bool active) {
+    if (!mounted) return;
+    final ctrl = ref.read(timelineBatchModeActiveProvider.notifier);
+    Future<void>.microtask(() {
+      if (mounted && ctrl.mounted && ctrl.state != active) {
+        ctrl.state = active;
+      }
+    });
+  }
+
   void _exitBatchMode() {
     _isBatchMode = false;
+    _isBatchSwiping = false;
     _selectedEventIds.clear();
+    _batchItemKeys.clear();
     _clearBatchBar();
     _syncEditingFlag(_isEditing);
+    _syncTimelineBatchActiveFlag(false);
+  }
+
+  Future<void> _toggleBatchModeFromHeader({bool enterOnly = false}) async {
+    if (_isItemDragging) {
+      _finishItemDrag(cancelled: true);
+    }
+    if (_isEditing) {
+      await _commitEditor(continueNext: false);
+      if (!mounted) return;
+    }
+    if (_isBatchMode) {
+      if (!enterOnly) {
+        setState(_exitBatchMode);
+      }
+      return;
+    }
+    if (_latestVisibleEvents.isEmpty) {
+      _showBatchSnack(message: '当前日期暂无可多选的日程');
+      return;
+    }
+    setState(() {
+      _isBatchMode = true;
+      _isBatchSwiping = false;
+      _selectedEventIds.clear();
+      _syncBatchBar();
+    });
+    _syncEditingFlag(true);
+    _syncTimelineBatchActiveFlag(true);
   }
 
   void _toggleBatchSelection(String eventId) {
+    unawaited(HapticFeedback.selectionClick());
     setState(() {
       if (!_selectedEventIds.add(eventId)) {
         _selectedEventIds.remove(eventId);
       }
+      _syncBatchBar();
+    });
+  }
+
+  void _replaceBatchSelectionFromSwipe(Set<String> nextIds) {
+    setState(() {
+      _selectedEventIds
+        ..clear()
+        ..addAll(nextIds);
       _syncBatchBar();
     });
   }
@@ -1826,7 +1891,7 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView>
           children: <Widget>[
             Expanded(
               child: Text(
-                '已选 ${_selectedEventIds.length} 项',
+                '已选 ${_selectedEventIds.length} 项 · 左侧滑选',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.labelMedium
@@ -1870,6 +1935,23 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView>
     if (widget.day == null) {
       ref.listen<DateTime>(currentDateProvider, (_, next) {
         _handleExternalDayChange(next);
+      });
+    }
+    ref.listen<int>(timelineBatchToggleSignalProvider, (prev, next) {
+      if (prev != null && prev != next) {
+        if (widget.activeTabListenable?.value == false) return;
+        unawaited(_toggleBatchModeFromHeader());
+      }
+    });
+    if (ref.read(pendingTimelineEnterBatchProvider)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (ref.read(pendingTimelineEnterBatchProvider)) {
+          ref.read(pendingTimelineEnterBatchProvider.notifier).state = false;
+          if (widget.activeTabListenable?.value != false) {
+            unawaited(_toggleBatchModeFromHeader(enterOnly: true));
+          }
+        }
       });
     }
     // 仅订阅是否有暂存条目（布尔值），增删改暂存内容不再触发 3 个日页重建
@@ -2177,7 +2259,7 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView>
         child: CustomScrollView(
           key: isPrimaryPage ? const Key('periodTimelineList') : null,
           controller: dayScrollController,
-          physics: (isInteractivePage && _isItemDragging)
+          physics: (isInteractivePage && (_isItemDragging || _isBatchSwiping))
               ? const NeverScrollableScrollPhysics()
               : null,
           slivers: <Widget>[
@@ -2413,6 +2495,14 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView>
   }
 
   Widget _wrapDragOverlay(Widget content) {
+    final minTarget = UiScale.minTouchTargetOf(context);
+    final btnInset = math.max(
+      0.0,
+      AppConstants.lg - (minTarget - AppConstants.checkCircleSize) / 2,
+    );
+    final swipeGutterWidth =
+        AppConstants.timeAxisWidth + btnInset + minTarget + 6.0;
+
     return Listener(
       key: _dragRootKey,
       behavior: HitTestBehavior.translucent,
@@ -2423,6 +2513,28 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView>
         fit: StackFit.expand,
         children: <Widget>[
           content,
+          if (_isBatchMode)
+            BatchSwipeSelectOverlay(
+              gutterWidth: swipeGutterWidth,
+              orderedIds: _latestVisibleEvents
+                  .map((e) => e.id)
+                  .toList(growable: false),
+              keyForId: (id) => _batchItemKeys[id],
+              isSelected: _selectedEventIds.contains,
+              getSelectedSnapshot: () => Set<String>.from(_selectedEventIds),
+              onToggleSingle: _toggleBatchSelection,
+              onReplaceSelection: _replaceBatchSelectionFromSwipe,
+              getScrollPosition: () {
+                final ctrl = _scrollControllers[_activePageIndex];
+                return (ctrl != null && ctrl.hasClients) ? ctrl.position : null;
+              },
+              viewportKey: _dragRootKey,
+              onSwipingChanged: (swiping) {
+                if (_isBatchSwiping != swiping && mounted) {
+                  setState(() => _isBatchSwiping = swiping);
+                }
+              },
+            ),
           if (_isItemDragging)
             ValueListenableBuilder<
               ({bool hoverDelete, bool hoverStash, CrossDaySide? crossDaySide})
@@ -3822,15 +3934,20 @@ class _PeriodTimelineViewState extends ConsumerState<PeriodTimelineView>
           ? card
           : _draggableCard(event, card),
     );
-    if (dragNode == null) return slot;
-    return _dropZone(
-      pageIndex: pageIndex,
-      isInteractivePage: isInteractivePage,
-      zoneKey: 'e:${event.id}',
-      node: dragNode,
-      anchor: event,
-      child: slot,
-    );
+    final Widget rowWidget = dragNode == null
+        ? slot
+        : _dropZone(
+            pageIndex: pageIndex,
+            isInteractivePage: isInteractivePage,
+            zoneKey: 'e:${event.id}',
+            node: dragNode,
+            anchor: event,
+            child: slot,
+          );
+    if (isInteractivePage && _isBatchMode) {
+      return KeyedSubtree(key: _keyForBatchItem(event.id), child: rowWidget);
+    }
+    return rowWidget;
   }
 
   Widget _buildQuickAddRow({

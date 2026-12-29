@@ -26,6 +26,7 @@
 | `flutter_lints` (dev) | 6.0.0 | BSD-3-Clause | 静态代码检查规则 |
 | `build_runner` (dev) | 2.17.1 | BSD-3-Clause | 代码生成驱动 |
 | `drift_dev` (dev) | 2.35.3 | MIT | Drift 编译期代码生成 |
+| `androidx.work:work-runtime-ktx` (Android) | 2.10.0 | Apache-2.0 | Android 系统级后台定时备份调度与网络约束（WorkManager） |
 
 ## 应用内查看方式
 用户可在应用内 **设置 → 关于 → 开源许可** 中随时查看 Flutter 框架与全部依赖包的完整开源许可正文。

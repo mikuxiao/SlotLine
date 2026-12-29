@@ -312,6 +312,8 @@ class CoreShelfContributor extends BackupContributor {
       payload: <String, Object?>{
         'folders': state.folders.map((f) => f.toJson()).toList(growable: false),
         'todos': state.todos.map((t) => t.toJson()).toList(growable: false),
+        if (state.rootNotes != null && state.rootNotes!.trim().isNotEmpty)
+          'rootNotes': state.rootNotes,
       },
       itemCount: state.todos.length,
     );
@@ -361,6 +363,9 @@ class CoreShelfContributor extends BackupContributor {
       FileShelfState(
         folders: folderMap.values.toList(growable: false),
         todos: todoMap.values.toList(growable: false),
+        rootNotes: (current.rootNotes?.trim().isNotEmpty ?? false)
+            ? current.rootNotes
+            : incoming.rootNotes,
       ),
     );
     await _prefs.setString(shelfKey, sanitized.toJsonString());
@@ -390,7 +395,11 @@ class CoreShelfContributor extends BackupContributor {
           return t;
         })
         .toList(growable: false);
-    return FileShelfState(folders: safeFolders, todos: safeTodos);
+    return FileShelfState(
+      folders: safeFolders,
+      todos: safeTodos,
+      rootNotes: state.rootNotes,
+    );
   }
 }
 
@@ -550,11 +559,12 @@ class CoreMetaContributor extends BackupContributor {
   }
 }
 
-/// 5. `core.stash` — 悬浮暂存面板条目。
+/// 5. `core.stash` — 悬浮暂存面板条目（含清单日程暂存与文件栏待办暂存）。
 class CoreStashContributor extends BackupContributor {
   CoreStashContributor(this._prefs);
 
   static const String stashKey = '${AppSettings.keyPrefix}stashed_events_v1';
+  static const String shelfStashKey = ShelfStashNotifier.prefKey;
 
   final SharedPreferences _prefs;
 
@@ -582,16 +592,36 @@ class CoreStashContributor extends BackupContributor {
     }
   }
 
+  List<StashedShelfTodo> _loadShelf() {
+    final raw = _prefs.getString(shelfStashKey);
+    if (raw == null || raw.isEmpty) return const <StashedShelfTodo>[];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const <StashedShelfTodo>[];
+      return decoded
+          .map(StashedShelfTodo.fromJson)
+          .whereType<StashedShelfTodo>()
+          .toList(growable: false);
+    } catch (_) {
+      return const <StashedShelfTodo>[];
+    }
+  }
+
   @override
   Future<BackupContributorExport> exportData(
     BackupOperationContext context,
   ) async {
     final items = _load();
+    final shelfItems = _loadShelf();
     return BackupContributorExport(
       payload: <String, Object?>{
         'items': items.map((e) => e.toJson()).toList(growable: false),
+        if (shelfItems.isNotEmpty)
+          'shelfItems': shelfItems
+              .map((e) => e.toJson())
+              .toList(growable: false),
       },
-      itemCount: items.length,
+      itemCount: items.length + shelfItems.length,
     );
   }
 
@@ -608,12 +638,27 @@ class CoreStashContributor extends BackupContributor {
               .whereType<StashedEvent>()
               .toList(growable: false)
         : const <StashedEvent>[];
+    final rawShelfItems = raw['shelfItems'];
+    final incomingShelf = rawShelfItems is List
+        ? rawShelfItems
+              .map(StashedShelfTodo.fromJson)
+              .whereType<StashedShelfTodo>()
+              .toList(growable: false)
+        : const <StashedShelfTodo>[];
     if (mode == RestoreMode.replace) {
       await _prefs.setString(
         stashKey,
         jsonEncode(incoming.map((e) => e.toJson()).toList(growable: false)),
       );
-      return BackupContributorImportResult(importedCount: incoming.length);
+      await _prefs.setString(
+        shelfStashKey,
+        jsonEncode(
+          incomingShelf.map((e) => e.toJson()).toList(growable: false),
+        ),
+      );
+      return BackupContributorImportResult(
+        importedCount: incoming.length + incomingShelf.length,
+      );
     }
     final current = _load();
     final existingIds = current.map((e) => e.event.id).toSet();
@@ -631,6 +676,22 @@ class CoreStashContributor extends BackupContributor {
     await _prefs.setString(
       stashKey,
       jsonEncode(merged.map((e) => e.toJson()).toList(growable: false)),
+    );
+
+    final currentShelf = _loadShelf();
+    final existingShelfIds = currentShelf.map((e) => e.todo.id).toSet();
+    final mergedShelf = List<StashedShelfTodo>.from(currentShelf);
+    for (final item in incomingShelf) {
+      if (existingShelfIds.add(item.todo.id)) {
+        mergedShelf.add(item);
+        imported++;
+      } else {
+        skipped++;
+      }
+    }
+    await _prefs.setString(
+      shelfStashKey,
+      jsonEncode(mergedShelf.map((e) => e.toJson()).toList(growable: false)),
     );
     return BackupContributorImportResult(
       importedCount: imported,

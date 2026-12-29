@@ -627,7 +627,7 @@ class OpenJsonV2ExchangeCodec extends ExchangeCodec {
   String get displayName => '开放 JSON（v2）';
 
   @override
-  String get subtitle => '人类可读结构化 JSON，含全部日程、文件栏与设置（兼容 v1 导入）';
+  String get subtitle => '可读结构化 JSON，含全部日程、文件栏与设置（兼容 v1 导入）';
 
   @override
   List<String> get fileExtensions => const <String>['.json'];

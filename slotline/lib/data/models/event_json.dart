@@ -1,3 +1,4 @@
+import '../../core/constants/app_version.dart';
 import '../../core/utils/time_utils.dart';
 import 'event_model.dart';
 
@@ -6,7 +7,7 @@ class EventJsonCodec {
   const EventJsonCodec._();
 
   static const schemaVersion = 1;
-  static const appVersion = '0.1.0';
+  static const appVersion = AppVersion.versionName;
 
   static Map<String, Object> eventToJson(Event e) => <String, Object>{
     'id': e.id,

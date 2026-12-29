@@ -5,6 +5,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../../data/backup/backup_models.dart';
+import '../constants/app_version.dart';
+
 /// SAF 文件信息条目。
 @immutable
 class SafDocumentEntry {
@@ -65,7 +68,7 @@ class SavedDocumentResult {
   final int bytes;
 }
 
-/// 设备标识与本地路径信息。
+/// 设备标识、实际安装版本与本地路径信息。
 @immutable
 class BackupDeviceInfo {
   const BackupDeviceInfo({
@@ -73,12 +76,34 @@ class BackupDeviceInfo {
     required this.label,
     this.filesDir,
     this.cacheDir,
+    this.appVersion,
+    this.buildNumber,
   });
 
   final String platform;
   final String label;
   final String? filesDir;
   final String? cacheDir;
+  final String? appVersion;
+  final int? buildNumber;
+
+  String? get fullAppVersion {
+    final ver = appVersion?.trim() ?? '';
+    if (ver.isEmpty) return null;
+    if (buildNumber != null && buildNumber! > 0) {
+      return '$ver+$buildNumber';
+    }
+    return ver;
+  }
+
+  AppVersionInfo toVersionInfo() {
+    final ver = appVersion?.trim() ?? '';
+    if (ver.isEmpty) return AppVersion.fallback;
+    final build = (buildNumber != null && buildNumber! > 0)
+        ? buildNumber!
+        : AppVersion.buildNumber;
+    return AppVersionInfo(versionName: ver, buildNumber: build);
+  }
 }
 
 /// 跨平台原生数据管理桥接（Android 走原生 SAF + FileProvider + Android Keystore；
@@ -109,6 +134,8 @@ class BackupPlatformBridge {
             label: (raw['label'] as String?) ?? 'Android',
             filesDir: raw['filesDir'] as String?,
             cacheDir: raw['cacheDir'] as String?,
+            appVersion: raw['appVersion'] as String?,
+            buildNumber: (raw['buildNumber'] as num?)?.toInt(),
           );
         }
       } on MissingPluginException {
@@ -122,7 +149,72 @@ class BackupPlatformBridge {
       label: Platform.localHostname.isNotEmpty
           ? Platform.localHostname
           : Platform.operatingSystem,
+      appVersion: AppVersion.versionName,
+      buildNumber: AppVersion.buildNumber,
     );
+  }
+
+  /// 将本地与网盘定时备份规则同步至 Android 原生 WorkManager（零危险权限、重启自动续期）。
+  Future<({bool supported, bool localScheduled, bool cloudScheduled})>
+  syncScheduledBackup({
+    required LocalBackupSettings local,
+    required CloudBackupSettings cloud,
+    bool forceReschedule = false,
+  }) async {
+    if (!isAndroid) {
+      return (supported: false, localScheduled: false, cloudScheduled: false);
+    }
+    try {
+      final raw = await _channel.invokeMapMethod<String, Object?>(
+        'syncScheduledBackup',
+        <String, Object?>{
+          'local': <String, Object?>{
+            'enabled': local.autoSchedule != AutoBackupSchedule.off,
+            'schedule': local.autoSchedule.storageKey,
+            'hour': local.scheduleHour,
+            'minute': local.scheduleMinute,
+            'weekday': local.scheduleWeekday,
+            'customIntervalMinutes': local.customIntervalMinutes,
+            'wifiOnly': false,
+            'forceReschedule': forceReschedule,
+            'lastRunMs': local.lastAutoBackupAt?.millisecondsSinceEpoch ?? 0,
+          },
+          'cloud': <String, Object?>{
+            'enabled': cloud.isAutoScheduled,
+            'schedule': cloud.autoSchedule.storageKey,
+            'hour': cloud.scheduleHour,
+            'minute': cloud.scheduleMinute,
+            'weekday': cloud.scheduleWeekday,
+            'customIntervalMinutes': cloud.customIntervalMinutes,
+            'wifiOnly': cloud.wifiOnly,
+            'forceReschedule': forceReschedule,
+            'lastRunMs': cloud.lastAutoBackupAt?.millisecondsSinceEpoch ?? 0,
+          },
+        },
+      );
+      return (
+        supported: true,
+        localScheduled: raw?['localScheduled'] == true,
+        cloudScheduled: raw?['cloudScheduled'] == true,
+      );
+    } on MissingPluginException {
+      return (supported: false, localScheduled: false, cloudScheduled: false);
+    } on PlatformException {
+      return (supported: false, localScheduled: false, cloudScheduled: false);
+    }
+  }
+
+  /// 检测当前是否处于非计费网络（如 Wi-Fi），供切后台兜底触发网盘定时备份前校验。
+  Future<bool> isOnUnmeteredNetwork() async {
+    if (!isAndroid) return true;
+    try {
+      final ok = await _channel.invokeMethod<bool>('isOnUnmeteredNetwork');
+      return ok == true;
+    } on MissingPluginException {
+      return true;
+    } on PlatformException {
+      return false;
+    }
   }
 
   /// 调用系统「另存为」文档选择器将 [sourceFilePath] 写入用户所选外部位置（零存储权限）。

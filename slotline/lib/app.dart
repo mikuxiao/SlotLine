@@ -25,24 +25,36 @@ import 'providers/settings_provider.dart';
 import 'providers/stash_provider.dart';
 
 class _AutoBackupLifecycleObserver with WidgetsBindingObserver {
-  _AutoBackupLifecycleObserver(this._onPause);
+  _AutoBackupLifecycleObserver(this._onCheckDue);
 
-  final VoidCallback _onPause;
+  final VoidCallback _onCheckDue;
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.hidden) {
-      _onPause();
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.resumed) {
+      _onCheckDue();
     }
   }
 }
 
-/// 无耗电后台保活的节流自动轮转备份协调器：仅记录脏标记并在切后台时按周期触发一次本地快照。
+/// 真后台 WorkManager 定时备份 + 生命周期过期补跑双保险协调器：
+/// - 同步挂接 `slotline/backup_worker` 通道响应 Android WorkManager 无头后台唤醒；
+/// - 监听全部业务数据源自动标脏（涵盖主界面、桌面小组件与悬浮窗改动）；
+/// - 监听本地与网盘定时规则变化自动同步至原生 WorkManager；
+/// - 切后台与回前台时兜底检查过期未跑的定时任务，应对国产 ROM 后台限制。
 final _autoBackupCoordinatorProvider = Provider<void>((ref) {
+  final controller = ref.read(backupControllerProvider);
+
+  // 必须同步注册通道，保证在 widgetBridgeProvider 发送 ready 前后台 Worker 通道已就绪。
+  BackupController.workerChannel.setMethodCallHandler(
+    controller.handleWorkerMethodCall,
+  );
+
   void markDirty(Object? prev, Object? next) {
     if (prev != next) {
-      ref.read(backupControllerProvider).markDirty();
+      controller.markDirty();
     }
   }
 
@@ -53,11 +65,50 @@ final _autoBackupCoordinatorProvider = Provider<void>((ref) {
   ref.listen(stashProvider, markDirty);
   ref.listen(settingsProvider, markDirty);
 
+  // 仅在定时调度关键参数变动时同步 WorkManager（不影响正常标脏或上次备份时间更新）。
+  ref.listen(
+    localBackupSettingsProvider.select(
+      (s) => (
+        s.autoSchedule,
+        s.scheduleHour,
+        s.scheduleMinute,
+        s.scheduleWeekday,
+      ),
+    ),
+    (prev, next) {
+      if (prev != next) {
+        unawaited(controller.syncNativeBackupSchedules());
+      }
+    },
+  );
+  ref.listen(
+    cloudBackupSettingsProvider.select(
+      (s) => (
+        s.isConfigured,
+        s.autoSchedule,
+        s.scheduleHour,
+        s.scheduleMinute,
+        s.scheduleWeekday,
+        s.wifiOnly,
+      ),
+    ),
+    (prev, next) {
+      if (prev != next) {
+        unawaited(controller.syncNativeBackupSchedules());
+      }
+    },
+  );
+
+  unawaited(controller.syncNativeBackupSchedules());
+
   final observer = _AutoBackupLifecycleObserver(() {
-    unawaited(ref.read(backupControllerProvider).maybeRunAutoBackup());
+    unawaited(controller.maybeRunAutoBackupsOnLifecycle());
   });
   WidgetsBinding.instance.addObserver(observer);
-  ref.onDispose(() => WidgetsBinding.instance.removeObserver(observer));
+  ref.onDispose(() {
+    BackupController.workerChannel.setMethodCallHandler(null);
+    WidgetsBinding.instance.removeObserver(observer);
+  });
 });
 
 /// 应用壳（§6.1）：亮／暗两套主题取 §9.1 token，主题跟随设置（默认 system）。
@@ -68,11 +119,12 @@ class CalendarApp extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     // 精确订阅主题与文字缩放模式，避免修改默认时长、吸附、打卡开关等无关设置时
     // 重建整棵 MaterialApp 根树。
+    // 先挂载定时备份协调器（注册 WorkManager 回调通道），再发小组件引擎 ready 信号。
+    ref.watch(_autoBackupCoordinatorProvider);
     if (supportsFloatingAgenda) {
       ref.watch(floatingAgendaProvider);
       ref.watch(widgetBridgeProvider);
     }
-    ref.watch(_autoBackupCoordinatorProvider);
     final (themeModeSetting, textScaleMode) = ref.watch(
       settingsProvider.select((s) => (s.themeMode, s.textScaleMode)),
     );
